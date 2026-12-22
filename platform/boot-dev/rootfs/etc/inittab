@@ -1,6 +1,7 @@
 ::sysinit:/etc/init.d/rcS
 ::respawn:/usr/bin/fos-session
 ::respawn:/usr/bin/fos-network
+::respawn:/usr/bin/fos-bluetooth
 ::respawn:/usr/bin/fos-sshd
 ::respawn:/usr/bin/fos-clock
 ::respawn:/usr/bin/fos-usb-media

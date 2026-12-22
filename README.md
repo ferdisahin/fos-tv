@@ -8,13 +8,17 @@ FOS TV is an experimental Linux TV operating system, starting with the Raspberry
 
 ## Where things stand
 
-The project is at version **0.5**, an early development milestone. The independent BusyBox-based system now boots on a Raspberry Pi 4 from microSD, with a native launcher and local media playback. The interface is currently in Turkish.
+The project is at version **0.6**, an early development milestone. The independent BusyBox-based system now boots on a Raspberry Pi 4 from microSD, with a native launcher and local media playback. The interface is currently in Turkish.
 
 Here is what I have running on the Pi so far.
 
 - A full-screen launcher with a tab bar, a featured film, app shortcuts and rows of cards, driven by a keyboard or remote.
 - A film page built from local and USB videos, with pictures decoded by a separate low-priority process.
 - Playback that resumes where it stopped, with a "continue watching" row on the home screen.
+- A complete settings section: network, Bluetooth, sound, display, general, storage, system and power.
+- Wi-Fi setup on the screen: nearby networks, passwords typed on an on-screen keyboard, saved networks and region.
+- Bluetooth setup for speakers, headphones, keyboards and remotes, with a choice of audio output.
+- A screen saver, a sleep timer, time zones, a device name and a settings reset.
 - Automatic, light, and standard performance modes with persistent settings.
 - Real system, memory, temperature, network, and storage information.
 - A local file browser and video playback with pause and seek controls.
@@ -27,7 +31,11 @@ The headless display uses a shared framebuffer. The renderer and the remote disp
 <table>
   <tr>
     <td><img src="docs/screenshots/fos-0.5-films.png" alt="Film page with cards for local videos"><br><sub>Films, shown with generated test clips</sub></td>
-    <td><img src="docs/screenshots/fos-0.5-performance.png" alt="Performance settings on FOS TV"><br><sub>Performance settings</sub></td>
+    <td><img src="docs/screenshots/fos-0.6-wifi.png" alt="Wi-Fi settings on FOS TV"><br><sub>Wi-Fi settings, shown with made-up networks</sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/fos-0.6-keyboard.png" alt="On-screen keyboard for a Wi-Fi password"><br><sub>On-screen keyboard</sub></td>
+    <td><img src="docs/screenshots/fos-0.6-bluetooth.png" alt="Bluetooth settings on FOS TV"><br><sub>Bluetooth settings, shown with made-up devices</sub></td>
   </tr>
 </table>
 
@@ -57,6 +65,7 @@ Linux
       |   +-- VNC on loopback, accessed through SSH
       |
       +-- Network and SSH services (development image)
+      +-- Wi-Fi (wpa_supplicant) and Bluetooth (BlueZ, BlueALSA)
 ```
 
 The repository contains two image-building approaches.
@@ -74,7 +83,7 @@ sudo apt-get install build-essential pkg-config \
   libsdl2-dev libsdl2-ttf-dev fonts-dejavu-core \
   libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
   gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
-  gstreamer1.0-libav gstreamer1.0-alsa libvncserver-dev
+  gstreamer1.0-libav gstreamer1.0-alsa libvncserver-dev libdbus-1-dev
 
 make
 make test
@@ -102,7 +111,7 @@ On a Mac with key-based SSH access to the Pi:
 ./tools/connect-mac.sh your-user@your-pi-address
 ```
 
-The script opens macOS Screen Sharing through an SSH tunnel. The native VNC server listens on the Pi's loopback interface, and accepts keyboard input over the tunnel. An explicitly provisioned administrator key allows the device to receive runtime updates using `tools/update-pi.sh`. Wi-Fi profiles can be configured over the same authenticated connection using `tools/configure-wifi.py`.
+The script opens macOS Screen Sharing through an SSH tunnel. The native VNC server listens on the Pi's loopback interface, and accepts keyboard input over the tunnel. An explicitly provisioned administrator key allows the device to receive runtime updates using `tools/update-pi.sh`. Wi-Fi is set up on the screen, or over the same authenticated connection using `tools/configure-wifi.py`.
 
 | Input | Action |
 | --- | --- |
@@ -134,9 +143,10 @@ The resulting image is `/path/to/output/images/sdcard.img`. A separate media-ena
 
 ## Next on the list
 
-- Verify the 0.5 interface on a physical HDMI display. It has been tested on the Pi through the remote display so far.
+- Verify the 0.6 interface on a physical HDMI display. It has been tested on the Pi through the remote display so far.
 - Measure complete cold-boot time from power-on and validate physical HDMI audio and CEC key reception.
-- Verify actual USB hotplug and Wi-Fi association, then add their setup screens.
+- Verify Wi-Fi association and Bluetooth pairing with real networks and devices. Scanning works on the Pi; joining and pairing have only been tested against simulated services.
+- Verify actual USB hotplug.
 - Add live TV sources and online media metadata.
 - Refine storage, recovery, update, and application isolation.
 

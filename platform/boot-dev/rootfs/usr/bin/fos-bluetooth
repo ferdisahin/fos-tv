@@ -1,0 +1,78 @@
+#!/bin/sh
+# Run the Bluetooth services while Bluetooth is switched on in the settings.
+set -eu
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+umask 077
+base=/usr/lib/fos/bluetooth
+export LD_LIBRARY_PATH=$base:/usr/lib/aarch64-linux-gnu:/usr/lib
+settings=/var/lib/fos/settings
+log=/run/fos/bluetooth.log
+bus=
+daemon=
+audio=
+[ -x "$base/bluetoothd" ] || exec sleep 3600
+
+running() { [ -n "$1" ] && kill -0 "$1" 2>/dev/null; }
+
+block() {
+    for entry in /sys/class/rfkill/rfkill*; do
+        [ "$(cat "$entry/type" 2>/dev/null)" != bluetooth ] || echo "$1" > "$entry/soft" 2>/dev/null || true
+    done
+}
+
+stop() {
+    for pid in $audio $daemon $bus; do
+        kill "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+    done
+    audio=
+    daemon=
+    bus=
+}
+trap stop EXIT
+trap 'exit 0' INT TERM
+
+enabled() {
+    value=1
+    [ ! -r "$settings/bluetooth" ] || read -r value < "$settings/bluetooth" || true
+    [ "$value" != 0 ]
+}
+
+# BlueZ keeps pairings below /var/lib, which is read-only here.
+for name in bluetooth bluealsa; do
+    mkdir -p "/var/lib/fos/$name"
+    chmod 700 "/var/lib/fos/$name"
+    grep -q " /var/lib/$name " /proc/mounts || mount --bind "/var/lib/fos/$name" "/var/lib/$name"
+done
+: >> "$log"
+mkdir -p /run/dbus
+chmod 755 /run/dbus
+
+while :; do
+    # The log lives in memory. Start over before it grows large.
+    [ "$(wc -c < "$log" 2>/dev/null || echo 0)" -lt 262144 ] || : > "$log"
+    if enabled; then
+        if ! running "$bus" || ! running "$daemon"; then
+            stop
+            for module in hci_uart uhid hidp; do /sbin/modprobe "$module" 2>/dev/null || true; done
+            block 0
+            rm -f /run/dbus/system_bus_socket
+            "$base/dbus-daemon" --config-file="$base/dbus.conf" --nofork --nopidfile >> "$log" 2>&1 &
+            bus=$!
+            for attempt in 1 2 3 4 5; do
+                [ ! -S /run/dbus/system_bus_socket ] || break
+                sleep 1
+            done
+            "$base/bluetoothd" -n -f "$base/bluetoothd.conf" >> "$log" 2>&1 &
+            daemon=$!
+        elif ! running "$audio"; then
+            "$base/bluealsad" --loglevel=warning -p a2dp-source >> "$log" 2>&1 &
+            audio=$!
+        fi
+    elif [ -n "$bus$daemon$audio" ]; then
+        stop
+        block 1
+    fi
+    sleep 2 &
+    wait $! || true
+done

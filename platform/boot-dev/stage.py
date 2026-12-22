@@ -40,7 +40,7 @@ shutil.copytree(HERE / "rootfs", root, dirs_exist_ok=True, symlinks=True)
 shutil.copytree(HERE / "boot", boot, dirs_exist_ok=True, symlinks=True)
 
 for directory in ("bin", "sbin", "usr/bin", "usr/sbin", "usr/lib/aarch64-linux-gnu", "proc", "sys", "dev",
-                  "run", "tmp", "root", "home", "var/lib/fos", "var/log", "boot"):
+                  "run", "tmp", "root", "home", "var/lib/fos", "var/lib/bluetooth", "var/lib/bluealsa", "var/log", "boot"):
     (root / directory).mkdir(parents=True, exist_ok=True)
 for directory in ("settings", "media", "cache", "developer/.ssh", "dev/dropbear", "diagnostics"):
     (data / directory).mkdir(parents=True, exist_ok=True)
@@ -180,6 +180,12 @@ for name in ("regulatory.db", "regulatory.db.p7s"):
     source = Path("/lib/firmware") / name
     if source.exists():
         copy_file(source)
+bluetooth = root / "usr/lib/fos/bluetooth"
+if Path("/usr/libexec/bluetooth/bluetoothd").exists():
+    subprocess.run([str(REPO / "tools/collect-bluetooth.sh"), str(root)], check=True)
+    for binary in sorted(bluetooth.iterdir()):
+        if binary.suffix != ".conf":
+            binary.chmod(0o755)
 for name in ("DejaVuSans.ttf", "DejaVuSans-Bold.ttf"):
     copy_file(Path("/usr/share/fonts/truetype/dejavu") / name)
 
@@ -213,5 +219,5 @@ if args.public_key:
     (data / "dev/enabled").touch(mode=0o600)
 if args.sample_video:
     shutil.copy2(args.sample_video, data / "media/FOS-native-test.mp4")
-(root / "etc/os-release").write_text('NAME="FOS TV"\nID=fos\nVERSION="0.4 boot candidate"\nVERSION_ID="0.4"\n')
+(root / "etc/os-release").write_text('NAME="FOS TV"\nID=fos\nVERSION="0.6 boot candidate"\nVERSION_ID="0.6"\n')
 print(f"FOS rootfs staged at {stage}; kernel {kernel}; {len(seen)} ELF dependency files")

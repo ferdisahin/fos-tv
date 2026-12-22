@@ -13,7 +13,7 @@ if [ -f "$config/wpa_supplicant.conf" ]; then
     if [ "$size" -gt 0 ] && [ "$size" -le 16384 ] &&
         grep -Eq '^[[:space:]]*network[[:space:]]*=' "$config/wpa_supplicant.conf"; then
         {
-            printf 'ctrl_interface=/run/fos/wpa\nupdate_config=0\n'
+            printf 'ctrl_interface=/run/fos/wpa\nupdate_config=1\n'
             sed '/^[[:space:]]*ctrl_interface[[:space:]]*=/d; /^[[:space:]]*update_config[[:space:]]*=/d' "$config/wpa_supplicant.conf"
         } > "$data/settings/.wpa.new"
         chmod 600 "$data/settings/.wpa.new"

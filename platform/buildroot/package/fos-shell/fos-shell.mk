@@ -1,8 +1,8 @@
 FOS_SHELL_VERSION = 0.1.0
 FOS_SHELL_SITE = $(BR2_EXTERNAL_FOS_PATH)/../../shell
 FOS_SHELL_SITE_METHOD = local
-FOS_SHELL_DEPENDENCIES = sdl2 sdl2_ttf dejavu host-pkgconf
-FOS_SHELL_PKG_MODULES = sdl2 SDL2_ttf
+FOS_SHELL_DEPENDENCIES = sdl2 sdl2_ttf dbus dejavu host-pkgconf
+FOS_SHELL_PKG_MODULES = sdl2 SDL2_ttf dbus-1
 
 ifeq ($(BR2_PACKAGE_FOS_SHELL_MEDIA),y)
 FOS_SHELL_DEPENDENCIES += gstreamer1 gst1-plugins-base gst1-plugins-good gst1-plugins-bad gst1-libav

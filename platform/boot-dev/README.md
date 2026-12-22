@@ -64,3 +64,9 @@ The same runtime has booted on a physical Raspberry Pi 4 with HDMI and a USB key
 With an explicitly provisioned administrator key, use the tools in the repository to connect a Mac, update runtime files, and provision Wi-Fi without storing a passphrase on the Mac command line.
 
 Physical USB insertion/removal, HDMI audio, CEC key reception and Wi-Fi association still need end-to-end verification. Rebuild the generic image from the updated runtime before distributing it.
+
+## Bluetooth
+
+`fos-bluetooth` runs a private D-Bus, BlueZ and BlueALSA while Bluetooth is switched on in the settings. Install `bluez`, `bluez-alsa-utils`, `libasound2-plugin-bluez`, `dbus-daemon` and `bluez-firmware` on the build system and `stage.py` includes them. `tools/collect-bluetooth.sh` collects the same files for an update of an existing device. The binaries and the adapter firmware come from Debian and are not part of this repository.
+
+Pairings are kept on the data partition. Wi-Fi and the cable stay connected at the same time, and the cable is preferred.

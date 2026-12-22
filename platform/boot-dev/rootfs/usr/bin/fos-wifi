@@ -23,7 +23,7 @@ case "${1:-}" in
         temporary=$(mktemp "${profile}.XXXXXX")
         trap 'rm -f "$temporary"' EXIT
         {
-            printf 'ctrl_interface=/run/fos/wpa\nupdate_config=0\ncountry=%s\n' "$country"
+            printf 'ctrl_interface=/run/fos/wpa\nupdate_config=1\ncountry=%s\n' "$country"
             printf 'network={\n    ssid=%s\n    psk=%s\n' "$ssid" "$psk"
             if [ -n "$sae" ]; then
                 printf '    sae_password=%s\n    key_mgmt=SAE WPA-PSK\n    ieee80211w=1\n' "$sae"
@@ -34,6 +34,7 @@ case "${1:-}" in
         } > "$temporary"
         chmod 600 "$temporary"
         mv -f "$temporary" "$profile"
+        wpa_cli -p /run/fos/wpa -i wlan0 reconfigure >/dev/null 2>&1 || true
         echo 'FOS_WIFI_PROFILE_SAVED'
         ;;
     *)

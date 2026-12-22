@@ -14,6 +14,7 @@ typedef struct {
     int lock_fd;
     bool owns_input;
     bool enabled;
+    bool typing; /* Deliver characters as text instead of shortcuts. */
 } RemoteDisplay;
 
 static void remote_close(RemoteDisplay *remote) {
@@ -113,6 +114,12 @@ static bool remote_wait(RemoteDisplay *remote, SDL_Event *event, int timeout) {
     uint32_t keysym;
     ssize_t length = recv(remote->input_fd, &keysym, sizeof(keysym), 0);
     if (length != sizeof(keysym)) return false;
+    if (remote->typing && keysym >= 0x20 && keysym < 0x7f) {
+        memset(event, 0, sizeof(*event));
+        event->type = SDL_TEXTINPUT;
+        event->text.text[0] = (char)keysym;
+        return true;
+    }
     SDL_Keycode key = remote_keysym(keysym);
     if (key == SDLK_UNKNOWN) return false;
     memset(event, 0, sizeof(*event));

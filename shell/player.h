@@ -53,6 +53,9 @@ typedef struct {
 #endif
 } Player;
 
+/* ALSA device chosen in the settings. Empty means the television. */
+static char player_audio_device[96];
+
 static void player_stop(Player *player) {
 #ifdef FOS_HAVE_GSTREAMER
     if (player->pipeline) gst_element_set_state(player->pipeline, GST_STATE_NULL);
@@ -204,7 +207,7 @@ static bool player_start_mode(Player *player, const char *path, const char *titl
     g_free(uri);
 
     // A virtual display transports video only. A physical TV uses the system audio sink.
-    const char *audio_device = getenv("FOS_ALSA_DEVICE");
+    const char *audio_device = player_audio_device[0] ? player_audio_device : getenv("FOS_ALSA_DEVICE");
     if (silent || (audio_device && *audio_device)) {
         GstElement *audio = gst_element_factory_make(silent ? "fakesink" : "alsasink", NULL);
         if (!audio) {

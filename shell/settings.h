@@ -1,0 +1,1039 @@
+#ifndef FOS_SETTINGS_H
+#define FOS_SETTINGS_H
+
+/*
+ * Settings pages. Each tab is a list of items built from the current state, so
+ * drawing, scrolling and key handling are shared. Included by main.c after ui.h.
+ */
+
+#define SIDE_X 372
+#define SIDE_W 852
+#define ITEM_H 54
+#define DIALOG_ROWS 7
+#define KEYBOARD_COLUMNS 10
+#define KEYBOARD_ACTIONS 6
+
+enum {
+    SET_NOTHING, SET_WIFI, SET_NETWORK, SET_COUNTRY, SET_BLUETOOTH, SET_DEVICE, SET_VOLUME, SET_MUTE, SET_OUTPUT,
+    SET_SAVER, SET_BACKDROP, SET_PERFORMANCE, SET_NAME, SET_ZONE, SET_CLOCK, SET_RESUME, SET_CLEAR_HISTORY,
+    SET_CLEAR_PICTURES, SET_RESET, SET_SLEEP, SET_POWEROFF, SET_RESTART, SET_SECRET, SET_PAIRING
+};
+
+static const SDL_Color quiet_ink = {88, 88, 96, 255};
+static const char *preferences[] = {"Otomatik", "Hafif", "Standart"};
+static const char *settings_tabs[SETTINGS_COUNT] = {"Ağ", "Bluetooth", "Ses", "Görüntü", "Genel", "Depolama", "Sistem", "Güç"};
+static const Icon settings_icons[SETTINGS_COUNT] = {
+    ICON_WIFI, ICON_BLUETOOTH, ICON_SPEAKER, ICON_DISPLAY, ICON_GEAR, ICON_DISK, ICON_CHIP, ICON_POWER
+};
+
+static const int saver_minutes[] = {0, 3, 5, 10, 20, 30};
+static const int sleep_minutes[] = {0, 15, 30, 60, 90, 120};
+static const char *backdrops[] = {"Canlı", "Yumuşak", "Karanlık"};
+static const struct { const char *code; const char *name; } countries[] = {
+    {"TR", "Türkiye"}, {"DE", "Almanya"}, {"AT", "Avusturya"}, {"AZ", "Azerbaycan"}, {"BE", "Belçika"}, {"FR", "Fransa"},
+    {"NL", "Hollanda"}, {"GB", "Birleşik Krallık"}, {"CH", "İsviçre"}, {"US", "ABD"},
+};
+static const struct { const char *name; const char *rule; } zones[] = {
+    {"İstanbul", "<+03>-3"}, {"Lefkoşa", "EET-2EEST,M3.5.0/3,M10.5.0/4"}, {"Atina", "EET-2EEST,M3.5.0/3,M10.5.0/4"},
+    {"Berlin", "CET-1CEST,M3.5.0,M10.5.0/3"}, {"Paris", "CET-1CEST,M3.5.0,M10.5.0/3"}, {"Londra", "GMT0BST,M3.5.0/1,M10.5.0"},
+    {"Bakü", "<+04>-4"}, {"Dubai", "<+04>-4"}, {"Tokyo", "JST-9"}, {"New York", "EST5EDT,M3.2.0,M11.1.0"},
+    {"Los Angeles", "PST8PDT,M3.2.0,M11.1.0"}, {"UTC", "UTC0"},
+};
+#define COUNT_OF(list) ((int)(sizeof(list) / sizeof((list)[0])))
+
+static void notice(Shell *shell, const char *message) {
+    snprintf(shell->notice, sizeof(shell->notice), "%s", message);
+    shell->notice_until = SDL_GetTicks64() + 4500;
+}
+
+/* Preferences */
+
+static void zone_apply(int zone) {
+    if (zone < 0) return; /* Keep the system default until a zone is chosen. */
+    SDL_setenv("TZ", zones[zone].rule, 1);
+    tzset();
+}
+
+static void options_load(Shell *shell) {
+    Options *options = &shell->options;
+    options->wifi = settings_number("wifi", 1, 0, 1);
+    options->bluetooth = settings_number("bluetooth", 1, 0, 1);
+    options->saver = settings_number("screensaver", 10, 0, 240);
+    options->backdrop = settings_number("backdrop", 0, 0, COUNT_OF(backdrops) - 1);
+    options->clock12 = settings_number("clock12", 0, 0, 1);
+    options->resume = settings_number("resume_row", 1, 0, 1);
+    options->zone = settings_number("zone", -1, 0, COUNT_OF(zones) - 1);
+    if (!settings_text("device_name", options->name, sizeof(options->name)))
+        snprintf(options->name, sizeof(options->name), "FOS TV");
+    settings_text("audio_output", options->speaker, sizeof(options->speaker));
+    zone_apply(options->zone);
+}
+
+static void option_save(Shell *shell, const char *name, int value) {
+    if (!settings_save_number(name, value)) notice(shell, "Ayar kaydedilemedi.");
+}
+
+/* The chosen speaker while it is connected, or NULL for the television. */
+static const BluetoothDevice *active_speaker(const Shell *shell) {
+    if (!shell->options.speaker[0]) return NULL;
+    for (int i = 0; i < shell->bluetooth_view.count; ++i) {
+        const BluetoothDevice *device = &shell->bluetooth_view.devices[i];
+        if (device->connected && strcmp(device->address, shell->options.speaker) == 0) return device;
+    }
+    return NULL;
+}
+
+/* Items */
+
+static Item *item_add(Shell *shell, ItemKind kind, int id, Icon icon, const char *title, const char *value) {
+    if (shell->item_count == ITEM_LIMIT) return &shell->items[ITEM_LIMIT - 1];
+    Item *item = &shell->items[shell->item_count++];
+    memset(item, 0, sizeof(*item));
+    item->kind = kind;
+    item->id = id;
+    item->icon = icon;
+    item->level = -1;
+    snprintf(item->title, sizeof(item->title), "%s", title);
+    snprintf(item->value, sizeof(item->value), "%s", value ? value : "");
+    item->height = kind == ITEM_SECTION ? 48 : kind == ITEM_NOTE ? 36 : ITEM_H + 6;
+    return item;
+}
+
+static bool item_focusable(const Item *item) {
+    return item->kind != ITEM_SECTION && item->kind != ITEM_NOTE;
+}
+
+static bool interface_address(const char *name, char *address, size_t size) {
+    struct ifaddrs *interfaces;
+    bool found = false;
+    if (getifaddrs(&interfaces) != 0) return false;
+    for (struct ifaddrs *entry = interfaces; entry && !found; entry = entry->ifa_next) {
+        if (!entry->ifa_addr || entry->ifa_addr->sa_family != AF_INET || strcmp(entry->ifa_name, name) != 0) continue;
+        found = inet_ntop(AF_INET, &((struct sockaddr_in *)entry->ifa_addr)->sin_addr, address, (socklen_t)size) != NULL;
+    }
+    freeifaddrs(interfaces);
+    return found;
+}
+
+static bool interface_carrier(const char *name) {
+    char path[96];
+    snprintf(path, sizeof(path), "/sys/class/net/%s/carrier", name);
+    FILE *file = fopen(path, "r");
+    int value = 0;
+    if (!file) return false;
+    if (fscanf(file, "%d", &value) != 1) value = 0;
+    fclose(file);
+    return value == 1;
+}
+
+static void build_network(Shell *shell) {
+    const WifiView *view = &shell->wifi_view;
+    char address[INET_ADDRSTRLEN];
+    item_add(shell, ITEM_SECTION, 0, 0, "Wi-Fi", NULL);
+    item_add(shell, ITEM_TOGGLE, SET_WIFI, ICON_WIFI, "Wi-Fi", NULL)->on = shell->options.wifi;
+    if (shell->options.wifi && view->state == WIFI_OFF) {
+        item_add(shell, ITEM_NOTE, 0, 0, SDL_GetTicks64() - shell->wifi_since > 20000 ?
+                 "Wi-Fi hizmetine ulaşılamıyor." : "Wi-Fi başlatılıyor…", NULL);
+    } else if (shell->options.wifi) {
+        for (int i = 0; i < view->count; ++i) {
+            const WifiNetwork *network = &view->networks[i];
+            bool joining = view->state == WIFI_JOINING && strcmp(view->target, network->name) == 0;
+            const char *state = joining ? "Bağlanıyor…" : network->connected ? "Bağlı" :
+                                network->signal <= -200 ? "Kapsama dışında" : network->saved >= 0 ? "Kayıtlı" :
+                                network->unsupported ? "Desteklenmiyor" : network->secure ? "" : "Açık ağ";
+            int signal = network->signal;
+            Icon icon = signal > -60 ? ICON_WIFI : signal > -72 ? ICON_WIFI_FAIR : ICON_WIFI_WEAK;
+            Item *item = item_add(shell, ITEM_ACTION, SET_NETWORK, icon, network->name, state);
+            item->index = i;
+            item->locked = network->secure;
+            item->on = network->connected;
+            item->key = catalog_key(network->name, (unsigned long long)network->ssid_length);
+        }
+        if (!view->count) item_add(shell, ITEM_NOTE, 0, 0, view->scanned ? "Yakında ağ bulunamadı." : "Ağlar aranıyor…", NULL);
+        const char *country = view->country;
+        for (int i = 0; i < COUNT_OF(countries); ++i)
+            if (strcmp(countries[i].code, view->country) == 0) country = countries[i].name;
+        item_add(shell, ITEM_ACTION, SET_COUNTRY, ICON_GLOBE, "Wi-Fi Bölgesi", country[0] ? country : "Seçilmedi");
+    }
+    item_add(shell, ITEM_SECTION, 0, 0, "Bağlantı", NULL);
+    bool cable = interface_carrier("eth0");
+    item_add(shell, ITEM_INFO, 0, ICON_GLOBE, "Ethernet", !cable ? "Kablo takılı değil" :
+             interface_address("eth0", address, sizeof(address)) ? address : "Adres alınıyor…");
+    item_add(shell, ITEM_INFO, 0, ICON_WIFI, "Wi-Fi Adresi", interface_address("wlan0", address, sizeof(address)) ? address :
+             view->current[0] ? "Adres alınıyor…" : "Bağlı değil");
+}
+
+static Icon device_icon(const BluetoothDevice *device) {
+    if (device->audio) return ICON_SPEAKER;
+    return strncmp(device->icon, "input-", 6) == 0 ? ICON_KEYBOARD : strcmp(device->icon, "video-display") == 0 ? ICON_TV : ICON_BLUETOOTH;
+}
+
+static void build_bluetooth(Shell *shell) {
+    const BluetoothView *view = &shell->bluetooth_view;
+    item_add(shell, ITEM_SECTION, 0, 0, "Bluetooth", NULL);
+    item_add(shell, ITEM_TOGGLE, SET_BLUETOOTH, ICON_BLUETOOTH, "Bluetooth", NULL)->on = shell->options.bluetooth;
+    if (!shell->options.bluetooth) {
+        item_add(shell, ITEM_NOTE, 0, 0, "Kulaklık, hoparlör, klavye ve kumanda bağlamak için aç.", NULL);
+        return;
+    }
+    if (!view->ready) {
+        item_add(shell, ITEM_NOTE, 0, 0, SDL_GetTicks64() - shell->bluetooth_since > 25000 ?
+                 "Bluetooth hizmetine ulaşılamıyor." : "Bluetooth başlatılıyor…", NULL);
+        return;
+    }
+    for (int paired = 1; paired >= 0; --paired) {
+        bool heading = false;
+        for (int i = 0; i < view->count; ++i) {
+            const BluetoothDevice *device = &view->devices[i];
+            if (device->paired != paired) continue;
+            if (!heading) item_add(shell, ITEM_SECTION, 0, 0, paired ? "Cihazların" : "Yakındaki Cihazlar", NULL);
+            heading = true;
+            bool target = view->busy && strcmp(view->target, device->name) == 0;
+            Item *item = item_add(shell, ITEM_ACTION, SET_DEVICE, device_icon(device), device->name,
+                                  target ? "Bağlanıyor…" : device->connected ? "Bağlı" : paired ? "Bağlı değil" : "");
+            item->index = i;
+            item->on = device->connected;
+            item->key = catalog_key(device->address, 0);
+        }
+        if (!paired) {
+            if (!heading) item_add(shell, ITEM_SECTION, 0, 0, "Yakındaki Cihazlar", NULL);
+            item_add(shell, ITEM_NOTE, 0, 0, "Aranıyor… Bağlamak istediğin cihazı eşleştirme moduna al.", NULL);
+        }
+    }
+}
+
+static void build_sound(Shell *shell) {
+    char value[128];
+    item_add(shell, ITEM_SECTION, 0, 0, "Ses", NULL);
+    snprintf(value, sizeof(value), "%%%d", shell->volume);
+    item_add(shell, ITEM_SLIDER, SET_VOLUME, ICON_SPEAKER, "Ses Düzeyi", value)->level = shell->volume;
+    item_add(shell, ITEM_TOGGLE, SET_MUTE, ICON_SPEAKER, "Sessiz", NULL)->on = shell->muted;
+    const char *output = "Televizyon (HDMI)";
+    bool waiting = shell->options.speaker[0] && !active_speaker(shell);
+    for (int i = 0; i < shell->bluetooth_view.count; ++i)
+        if (strcmp(shell->bluetooth_view.devices[i].address, shell->options.speaker) == 0) output = shell->bluetooth_view.devices[i].name;
+    item_add(shell, ITEM_ACTION, SET_OUTPUT, ICON_TV, "Ses Çıkışı", output);
+    if (waiting) item_add(shell, ITEM_NOTE, 0, 0, "Seçili hoparlör bağlı değil. Ses şimdilik televizyondan çıkıyor.", NULL);
+    else if (shell->remote.enabled && !active_speaker(shell))
+        item_add(shell, ITEM_NOTE, 0, 0, "Uzak ekranda ses iletilmez. Televizyon veya Bluetooth hoparlör gerekir.", NULL);
+}
+
+static void minutes_label(int minutes, char *value, size_t size) {
+    if (!minutes) snprintf(value, size, "Kapalı");
+    else if (minutes % 60 == 0) snprintf(value, size, "%d saat", minutes / 60);
+    else snprintf(value, size, "%d dakika", minutes);
+}
+
+static const char *display_driver(const Shell *shell) {
+    if (shell->remote.enabled) return "FOS native";
+    const char *driver = SDL_GetCurrentVideoDriver();
+    return driver ? driver : "unknown";
+}
+
+static void build_display(Shell *shell) {
+    char value[128];
+    int width = 0, height = 0;
+    item_add(shell, ITEM_SECTION, 0, 0, "Görüntü", NULL);
+    minutes_label(shell->options.saver, value, sizeof(value));
+    item_add(shell, ITEM_ACTION, SET_SAVER, ICON_MOON, "Ekran Koruyucu", value);
+    item_add(shell, ITEM_ACTION, SET_BACKDROP, ICON_DISPLAY, "Arka Plan", backdrops[shell->options.backdrop]);
+    item_add(shell, ITEM_ACTION, SET_PERFORMANCE, ICON_GAUGE, "Performans Modu", preferences[shell->preference]);
+    item_add(shell, ITEM_NOTE, 0, 0, shell->lite ? "Şu an animasyonlar kapalı." : "Şu an animasyonlar açık.", NULL);
+    item_add(shell, ITEM_SECTION, 0, 0, "Ekran Bilgisi", NULL);
+    SDL_GetRendererOutputSize(shell->renderer, &width, &height);
+    snprintf(value, sizeof(value), "%d × %d", width, height);
+    item_add(shell, ITEM_INFO, 0, ICON_DISPLAY, "Çözünürlük", value);
+    item_add(shell, ITEM_INFO, 0, ICON_TV, "Çıkış", shell->remote.enabled ? "Uzak ekran" : display_driver(shell));
+}
+
+static void build_general(Shell *shell) {
+    item_add(shell, ITEM_SECTION, 0, 0, "Genel", NULL);
+    item_add(shell, ITEM_ACTION, SET_NAME, ICON_TV, "Cihaz Adı", shell->options.name);
+    item_add(shell, ITEM_ACTION, SET_ZONE, ICON_GLOBE, "Saat Dilimi", zones[shell->options.zone < 0 ? 0 : shell->options.zone].name);
+    item_add(shell, ITEM_TOGGLE, SET_CLOCK, ICON_CLOCK, "24 Saat Biçimi", NULL)->on = !shell->options.clock12;
+    item_add(shell, ITEM_SECTION, 0, 0, "İzleme", NULL);
+    item_add(shell, ITEM_TOGGLE, SET_RESUME, ICON_PLAY, "Kaldığın Yerden Devam Et", NULL)->on = shell->options.resume;
+    char value[64];
+    snprintf(value, sizeof(value), shell->resume.count ? "%d video" : "Boş", shell->resume.count);
+    item_add(shell, ITEM_ACTION, SET_CLEAR_HISTORY, ICON_RESTART, "İzleme Geçmişini Temizle", value);
+    item_add(shell, ITEM_SECTION, 0, 0, "Sıfırlama", NULL);
+    item_add(shell, ITEM_ACTION, SET_RESET, ICON_RESTART, "Ayarları Sıfırla", NULL);
+}
+
+static bool pictures_path(char *path, size_t size) {
+    const char *cache = getenv("FOS_CACHE_DIR");
+    return cache && *cache && snprintf(path, size, "%s/pictures", cache) < (int)size;
+}
+
+/* Add up the cached pictures, or delete them. */
+static double pictures_visit(bool remove) {
+    char path[PATH_MAX], child[PATH_MAX];
+    DIR *directory = pictures_path(path, sizeof(path)) ? opendir(path) : NULL;
+    double bytes = 0;
+    struct dirent *entry;
+    if (!directory) return 0;
+    while ((entry = readdir(directory))) {
+        struct stat status;
+        if (entry->d_name[0] == '.' || snprintf(child, sizeof(child), "%s/%s", path, entry->d_name) >= (int)sizeof(child) ||
+            lstat(child, &status) != 0 || !S_ISREG(status.st_mode)) continue;
+        bytes += (double)status.st_size;
+        if (remove) unlink(child);
+    }
+    closedir(directory);
+    return bytes;
+}
+
+static void storage_item(Shell *shell, Icon icon, const char *title, const char *path) {
+    struct statvfs status;
+    char value[96];
+    if (statvfs(path, &status) != 0 || !status.f_blocks) return;
+    double total = (double)status.f_blocks * status.f_frsize / 1e9, left = (double)status.f_bavail * status.f_frsize / 1e9;
+    if (total < 1) snprintf(value, sizeof(value), "%.0f MB boş / %.0f MB", left * 1000, total * 1000);
+    else snprintf(value, sizeof(value), "%.1f GB boş / %.1f GB", left, total);
+    item_add(shell, ITEM_INFO, 0, icon, title, value)->level = (int)((1 - left / total) * 100);
+}
+
+static void build_storage(Shell *shell) {
+    char root[PATH_MAX], line[1024], device[256], mount[512], value[64];
+    library_root(root, sizeof(root));
+    item_add(shell, ITEM_SECTION, 0, 0, "Bu Cihaz", NULL);
+    storage_item(shell, ICON_DISK, "Veri Alanı", root);
+    snprintf(value, sizeof(value), "%.1f MB", pictures_visit(false) / 1e6);
+    item_add(shell, ITEM_ACTION, SET_CLEAR_PICTURES, ICON_FILM, "Küçük Resimleri Temizle", value);
+    item_add(shell, ITEM_SECTION, 0, 0, "USB Bellekler", NULL);
+    int before = shell->item_count;
+    FILE *file = fopen("/proc/mounts", "r");
+    size_t length = strlen(root);
+    while (file && fgets(line, sizeof(line), file)) {
+        if (sscanf(line, "%255s %511s", device, mount) != 2 || strncmp(mount, root, length) != 0 ||
+            strncmp(mount + length, "/USB/", 5) != 0) continue;
+        storage_item(shell, ICON_DISK, mount + length + 5, mount);
+    }
+    if (file) fclose(file);
+    if (shell->item_count == before) item_add(shell, ITEM_NOTE, 0, 0, "Takılı USB bellek yok.", NULL);
+}
+
+static void build_system(Shell *shell) {
+    const SystemInfo *info = &shell->system;
+    char value[160];
+    item_add(shell, ITEM_SECTION, 0, 0, "Sistem", NULL);
+    item_add(shell, ITEM_INFO, 0, ICON_INFO, "FOS Sürümü", FOS_VERSION);
+    item_add(shell, ITEM_INFO, 0, ICON_CHIP, "Cihaz", info->model);
+    snprintf(value, sizeof(value), "%ld / %ld MB kullanımda", info->memory_total_mb - info->memory_available_mb, info->memory_total_mb);
+    item_add(shell, ITEM_INFO, 0, ICON_DISK, "Bellek", value)->level =
+        info->memory_total_mb > 0 ? (int)(100 - info->memory_available_mb * 100 / info->memory_total_mb) : -1;
+    if (info->temperature_c >= 0) snprintf(value, sizeof(value), "%.0f °C", info->temperature_c);
+    else snprintf(value, sizeof(value), "Bilinmiyor");
+    item_add(shell, ITEM_INFO, 0, ICON_HEAT, "İşlemci Sıcaklığı", value);
+    long uptime = info->uptime_s >= 0 ? (long)info->uptime_s : 0;
+    snprintf(value, sizeof(value), "%ld sa %ld dk", uptime / 3600, uptime / 60 % 60);
+    item_add(shell, ITEM_INFO, 0, ICON_CLOCK, "Çalışma Süresi", value);
+    item_add(shell, ITEM_INFO, 0, ICON_GEAR, "Linux Çekirdeği", info->kernel);
+    item_add(shell, ITEM_INFO, 0, ICON_GAUGE, "Grafik Motoru", shell->info.name ? shell->info.name : "Bilinmiyor");
+}
+
+static void build_power(Shell *shell) {
+    char value[64];
+    minutes_label(0, value, sizeof(value));
+    if (shell->sleep_at) {
+        long left = (long)((shell->sleep_at - SDL_GetTicks64()) / 60000) + 1;
+        snprintf(value, sizeof(value), "%ld dakika kaldı", left);
+    }
+    item_add(shell, ITEM_SECTION, 0, 0, "Güç", NULL);
+    item_add(shell, ITEM_ACTION, SET_SLEEP, ICON_MOON, "Uyku Zamanlayıcısı", value);
+    item_add(shell, ITEM_ACTION, SET_RESTART, ICON_RESTART, "Yeniden Başlat", NULL);
+    item_add(shell, ITEM_ACTION, SET_POWEROFF, ICON_POWER, "Kapat", NULL);
+}
+
+/* Rebuild the current tab. The selection follows its item when a list changes order. */
+static void settings_build(Shell *shell) {
+    static void (*const builders[SETTINGS_COUNT])(Shell *) = {
+        build_network, build_bluetooth, build_sound, build_display, build_general, build_storage, build_system, build_power
+    };
+    Item selected = {0};
+    if (shell->item < shell->item_count) selected = shell->items[shell->item];
+    int previous = shell->item;
+    shell->item_count = 0;
+    builders[shell->settings_tab](shell);
+    int y = 122, match = -1, nearest = -1;
+    for (int i = 0; i < shell->item_count; ++i) {
+        Item *item = &shell->items[i];
+        if (item->kind == ITEM_SECTION && i) y += 12;
+        item->y = y;
+        y += item->height;
+        if (!item_focusable(item)) continue;
+        if (match < 0 && item->id == selected.id && item->key == selected.key && strcmp(item->title, selected.title) == 0) match = i;
+        if (nearest < 0 || i <= previous) nearest = i;
+    }
+    shell->item = match >= 0 ? match : nearest < 0 ? 0 : nearest;
+}
+
+static float item_scroll_target(const Shell *shell) {
+    if (!shell->item_focus || shell->item >= shell->item_count) return 0;
+    const Item *item = &shell->items[shell->item];
+    int below = item->y + item->height + 70 - UI_HEIGHT;
+    return below > 0 ? (float)below : 0;
+}
+
+static void settings_tab_open(Shell *shell, int tab) {
+    shell->settings_tab = tab;
+    shell->item_focus = false;
+    shell->item = 0;
+    shell->item_count = 0;
+    shell->item_scroll = (Spring){0, 0};
+    system_read(&shell->system);
+    apply_profile(shell);
+    settings_build(shell);
+}
+
+/* Drawing */
+
+static void draw_toggle(Shell *shell, float x, float y, bool on, bool covered) {
+    SDL_Color track = on ? (SDL_Color){62, 180, 104, 255} : covered ? (SDL_Color){168, 168, 176, 255} : (SDL_Color){78, 78, 88, 255};
+    art_shape(&shell->art, SPRITE_PANEL, x, y, 52, 28, 14, track, track, 0, 1);
+    art_shape(&shell->art, SPRITE_PANEL, x + (on ? 27 : 3), y + 3, 22, 22, 11, white, white, 0, 1);
+}
+
+static void draw_item(Shell *shell, const Item *item, float y, bool focused) {
+    if (y > UI_HEIGHT || y + item->height < NAV_BOTTOM) return;
+    if (item->kind == ITEM_SECTION) {
+        text(shell, FONT_CLOCK, item->title, SIDE_X, y + 18, 0, 0, white, 1);
+        return;
+    }
+    if (item->kind == ITEM_NOTE) {
+        text(shell, FONT_SMALL, item->title, SIDE_X + 4, y + 16, 0, SIDE_W - 8, muted, 1);
+        return;
+    }
+    panel(shell, SIDE_X, y, SIDE_W, ITEM_H, 14, focused ? 1 : 0, 0, item->kind == ITEM_INFO && !focused ? 0.72f : 0.92f);
+    SDL_Color color = focused ? ink : white, quiet = focused ? quiet_ink : soft;
+    float middle = y + ITEM_H / 2.0f, right = SIDE_X + SIDE_W - 22;
+    art_icon(&shell->art, item->icon, SIDE_X + 20, y + 15, 24, item->on && item->kind == ITEM_ACTION && !focused ? amber : color, 1);
+    if (item->kind == ITEM_TOGGLE) {
+        draw_toggle(shell, right - 52, y + 13, item->on, focused);
+        right -= 70;
+    } else if (item->kind == ITEM_ACTION) {
+        art_icon(&shell->art, ICON_CHEVRON, right - 14, y + 20, 14, quiet, 1);
+        right -= 32;
+        if (item->locked) {
+            art_icon(&shell->art, ICON_LOCK, right - 16, y + 18, 18, quiet, 1);
+            right -= 32;
+        }
+    } else if (item->kind == ITEM_SLIDER) {
+        right -= text(shell, FONT_BODY, item->value, right, middle, 1, 0, color, 1);
+        right = SIDE_X + SIDE_W - 92;
+        SDL_Color track = focused ? (SDL_Color){190, 190, 198, 255} : (SDL_Color){74, 74, 84, 255};
+        fill(shell->renderer, (int)right - 360, (int)middle - 3, 360, 6, track);
+        fill(shell->renderer, (int)right - 360, (int)middle - 3, 360 * item->level / 100, 6, color);
+        art_shape(&shell->art, SPRITE_PANEL, right - 360 + 3.6f * item->level - 9, middle - 9, 18, 18, 9, color, color, 0, 1);
+        text(shell, FONT_BODY, item->title, SIDE_X + 62, middle, 0, 280, color, 1);
+        return;
+    }
+    float width = text(shell, FONT_SMALL, item->value, right, middle, 1, 420, quiet, 1);
+    float raise = item->level >= 0 ? 4 : 0;
+    text(shell, FONT_BODY, item->title, SIDE_X + 62, middle - raise, 0, (int)(right - width - SIDE_X - 86), color, 1);
+    if (item->level >= 0) {
+        fill(shell->renderer, SIDE_X + 62, (int)y + ITEM_H - 11, SIDE_W - 84, 3, focused ? (SDL_Color){190, 190, 198, 255} : (SDL_Color){74, 74, 84, 255});
+        fill(shell->renderer, SIDE_X + 62, (int)y + ITEM_H - 11, (SIDE_W - 84) * item->level / 100, 3, color);
+    }
+}
+
+static void draw_settings(Shell *shell) {
+    text(shell, FONT_HERO, "Ayarlar", PAGE_X - 2, 142, 0, 0, white, 1);
+    text(shell, FONT_BODY, shell->options.name, PAGE_X + 3, 192, 0, 270, soft, 1);
+    for (int i = 0; i < SETTINGS_COUNT; ++i) panel(shell, PAGE_X, 236 + 58.0f * i, 276, 50, 14, 0, 0, 0.85f);
+    float marker = shell->list_y.value;
+    bool focused = shell->row > 0 && !shell->item_focus;
+    if (focused) panel(shell, PAGE_X, marker, 276, 50, 14, 1, 0, 1);
+    else art_shape(&shell->art, SPRITE_PANEL, PAGE_X, marker, 276, 50, 14, (SDL_Color){70, 70, 80, 235}, (SDL_Color){58, 58, 67, 235}, 0, 1);
+    for (int i = 0; i < SETTINGS_COUNT; ++i) {
+        float y = 236 + 58.0f * i;
+        bool covered = focused && fabsf(marker - y) < 26;
+        SDL_Color color = covered ? ink : white;
+        art_icon(&shell->art, settings_icons[i], PAGE_X + 20, y + 13, 24, color, 1);
+        text(shell, FONT_BODY, settings_tabs[i], PAGE_X + 62, y + 25, 0, 0, color, 1);
+        if (covered) art_icon(&shell->art, ICON_CHEVRON, PAGE_X + 246, y + 17, 16, color, 1);
+    }
+    SDL_RenderSetClipRect(shell->renderer, &(SDL_Rect){SIDE_X - 30, NAV_BOTTOM + 4, UI_WIDTH - SIDE_X + 30, UI_HEIGHT - NAV_BOTTOM - 4});
+    for (int pass = 0; pass < 2; ++pass)
+        for (int i = 0; i < shell->item_count; ++i) {
+            bool current = shell->row > 0 && shell->item_focus && i == shell->item;
+            if (current == (pass == 1)) draw_item(shell, &shell->items[i], shell->items[i].y - shell->item_scroll.value, current);
+        }
+    SDL_RenderSetClipRect(shell->renderer, NULL);
+}
+
+static void draw_notice(Shell *shell) {
+    if (!shell->notice[0]) return;
+    float width = text_width(shell, FONT_BODY, shell->notice);
+    int box = (int)(width > 1000 ? 1000 : width) + 56;
+    box += box & 1;
+    float x = (UI_WIDTH - box) / 2.0f;
+    static const SDL_Color dark = {24, 24, 30, 252};
+    art_shape(&shell->art, SPRITE_PANEL, x, 648, box, 48, 24, dark, dark, 0, 1);
+    text(shell, FONT_BODY, shell->notice, UI_WIDTH / 2.0f, 672, 0.5f, 1000, white, 1);
+}
+
+static void draw_saver(Shell *shell) {
+    fill(shell->renderer, 0, 0, UI_WIDTH, UI_HEIGHT, (SDL_Color){0, 0, 0, 255});
+    char clock[32];
+    clock_text(shell, clock, sizeof(clock));
+    /* A new place every minute keeps still pixels from wearing the panel. */
+    unsigned minute = (unsigned)(time(NULL) / 60);
+    float x = 200 + (float)(minute * 2654435761u >> 8 & 1023) / 1023 * 880, y = 140 + (float)(minute * 40503u >> 3 & 1023) / 1023 * 440;
+    text(shell, FONT_HERO, clock, x, y, 0.5f, 0, (SDL_Color){150, 150, 158, 255}, 1);
+    text(shell, FONT_BODY, shell->options.name, x, y + 48, 0.5f, 0, (SDL_Color){84, 84, 92, 255}, 1);
+}
+
+/* Dialogs */
+
+static const char *keyboard_layers[3][4] = {
+    {"1234567890", "qwertyuiop", "asdfghjkl@", "zxcvbnm.-_"},
+    {"1234567890", "QWERTYUIOP", "ASDFGHJKL@", "ZXCVBNM.-_"},
+    {"1234567890", "!\"#$%&'()*", "+,/:;<=>?[", "\\]^`{|}~@_"},
+};
+
+static const char *keyboard_action(const Dialog *dialog, int action) {
+    switch (action) {
+        case 0: return dialog->layer == 1 ? "abc" : "ABC";
+        case 1: return dialog->layer == 2 ? "abc" : "#+=";
+        case 2: return "Boşluk";
+        case 3: return "Sil";
+        case 4: return !dialog->secret ? "Temizle" : dialog->reveal ? "Gizle" : "Göster";
+        default: return "Tamam";
+    }
+}
+
+static void draw_dialog(Shell *shell) {
+    Dialog *dialog = &shell->dialog;
+    static const SDL_Color sheet_top = {38, 38, 46, 255}, sheet_bottom = {26, 26, 32, 255};
+    fill(shell->renderer, 0, 0, UI_WIDTH, UI_HEIGHT, (SDL_Color){0, 0, 0, 168});
+    if (dialog->kind == DIALOG_KEYBOARD) {
+        const float x = 188, y = 118;
+        art_shape(&shell->art, SPRITE_PANEL, x, y, 904, 494, 24, sheet_top, sheet_bottom, 0, 1);
+        text(shell, FONT_CLOCK, dialog->title, x + 34, y + 38, 0, 836, white, 1);
+        text(shell, FONT_SMALL, dialog->text, x + 34, y + 68, 0, 836, soft, 1);
+        art_shape(&shell->art, SPRITE_PANEL, x + 32, y + 90, 840, 52, 12, (SDL_Color){14, 14, 18, 255}, (SDL_Color){14, 14, 18, 255}, 0, 1);
+        char shown[sizeof(dialog->input) * 3 + 4] = "";
+        size_t length = strlen(dialog->input), first = length > 58 ? length - 58 : 0;
+        if (dialog->secret && !dialog->reveal) for (size_t i = first; i < length; ++i) strcat(shown, "•");
+        else snprintf(shown, sizeof(shown), "%s", dialog->input + first);
+        float width = text(shell, FONT_BODY, shown, x + 50, y + 116, 0, 0, white, 1);
+        fill(shell->renderer, (int)(x + 52 + width), (int)y + 104, 2, 24, amber);
+        for (int row = 0; row < 4; ++row)
+            for (int column = 0; column < KEYBOARD_COLUMNS; ++column) {
+                float kx = x + 32 + 84.0f * column, ky = y + 160 + 62.0f * row;
+                bool current = dialog->row == row && dialog->column == column;
+                char label[2] = {keyboard_layers[dialog->layer][row][column], '\0'};
+                panel(shell, kx + 2, ky, 80, 54, 12, current ? 1 : 0, 0, 1);
+                text(shell, FONT_HEAD, label, kx + 42, ky + 27, 0.5f, 0, current ? ink : white, 1);
+            }
+        bool complete = (int)strlen(dialog->input) >= dialog->minimum;
+        for (int i = 0; i < KEYBOARD_ACTIONS; ++i) {
+            float kx = x + 32 + 140.0f * i, ky = y + 416;
+            bool current = dialog->row == 4 && dialog->column == i;
+            panel(shell, kx + 2, ky, 136, 54, 12, current ? 1 : 0, 0, 1);
+            text(shell, FONT_BODY, keyboard_action(dialog, i), kx + 70, ky + 27, 0.5f, 0,
+                 current ? ink : i == 5 ? (complete ? amber : muted) : white, 1);
+        }
+        return;
+    }
+    int visible = dialog->count > DIALOG_ROWS ? DIALOG_ROWS : dialog->count;
+    int head = dialog->text[0] ? 104 : 74, height = head + visible * 58 + 26;
+    float x = 350, y = (UI_HEIGHT - height) / 2.0f;
+    art_shape(&shell->art, SPRITE_PANEL, x, y, 580, height, 24, sheet_top, sheet_bottom, 0, 1);
+    text(shell, FONT_CLOCK, dialog->title, UI_WIDTH / 2.0f, y + 42, 0.5f, 520, white, 1);
+    text(shell, dialog->large ? FONT_TITLE : FONT_SMALL, dialog->text, UI_WIDTH / 2.0f, y + 74, 0.5f, 530, dialog->large ? white : soft, 1);
+    for (int i = 0; i < visible; ++i) {
+        int option = dialog->scroll + i;
+        float ky = y + head + 58.0f * i;
+        bool current = option == dialog->selected;
+        panel(shell, x + 26, ky, 528, 50, 14, current ? 1 : 0, 0, 1);
+        text(shell, FONT_BODY, dialog->options[option], UI_WIDTH / 2.0f, ky + 25, 0.5f, 430, current ? ink : white, 1);
+        if ((i == 0 && option > 0) || (i == visible - 1 && option + 1 < dialog->count))
+            text(shell, FONT_SMALL, i ? "↓" : "↑", x + 50, ky + 25, 0.5f, 0, current ? quiet_ink : muted, 1);
+        if (option == dialog->active) art_icon(&shell->art, ICON_CHECK, x + 510, ky + 15, 20, current ? ink : amber, 1);
+    }
+}
+
+static Dialog *dialog_open(Shell *shell, DialogKind kind, int id, const char *title, const char *message) {
+    Dialog *dialog = &shell->dialog;
+    memset(dialog, 0, sizeof(*dialog));
+    dialog->kind = kind;
+    dialog->id = id;
+    dialog->active = -1;
+    dialog->row = kind == DIALOG_KEYBOARD ? 1 : 0;
+    snprintf(dialog->title, sizeof(dialog->title), "%s", title);
+    snprintf(dialog->text, sizeof(dialog->text), "%s", message);
+    shell->remote.typing = kind == DIALOG_KEYBOARD;
+    return dialog;
+}
+
+static void dialog_close(Shell *shell) {
+    memset(&shell->dialog, 0, sizeof(shell->dialog)); /* Also wipes a typed password. */
+    shell->remote.typing = false;
+}
+
+static void dialog_option(Dialog *dialog, const char *name) {
+    if (dialog->count < DIALOG_OPTIONS) snprintf(dialog->options[dialog->count++], sizeof(dialog->options[0]), "%s", name);
+}
+
+static void dialog_select(Dialog *dialog, int option) {
+    dialog->selected = option;
+    if (option < dialog->scroll) dialog->scroll = option;
+    if (option >= dialog->scroll + DIALOG_ROWS) dialog->scroll = option - DIALOG_ROWS + 1;
+}
+
+static void dialog_confirm(Shell *shell, int id, const char *title, const char *message, const char *accept) {
+    Dialog *dialog = dialog_open(shell, DIALOG_LIST, id, title, message);
+    dialog_option(dialog, "Vazgeç");
+    dialog_option(dialog, accept);
+}
+
+static void dialog_secret(Shell *shell, const WifiNetwork *network) {
+    WifiNetwork copy = *network;
+    Dialog *dialog = dialog_open(shell, DIALOG_KEYBOARD, SET_SECRET, copy.name, "Wi-Fi parolasını gir");
+    dialog->network = copy;
+    dialog->secret = true;
+    dialog->minimum = 8;
+    dialog->limit = 64;
+}
+
+/* Actions */
+
+static int nearest_option(const int *values, int count, int value) {
+    for (int i = 0; i < count; ++i) if (values[i] >= value) return i;
+    return count - 1;
+}
+
+static void item_activate(Shell *shell, const Item *item) {
+    Options *options = &shell->options;
+    Dialog *dialog;
+    char label[64];
+    switch (item->id) {
+        case SET_WIFI:
+            options->wifi = !options->wifi;
+            shell->wifi_since = SDL_GetTicks64();
+            option_save(shell, "wifi", options->wifi);
+            break;
+        case SET_BLUETOOTH:
+            options->bluetooth = !options->bluetooth;
+            shell->bluetooth_since = SDL_GetTicks64();
+            option_save(shell, "bluetooth", options->bluetooth);
+            break;
+        case SET_NETWORK: {
+            const WifiNetwork *network = &shell->wifi_view.networks[item->index];
+            if (shell->wifi_view.state == WIFI_JOINING) notice(shell, "Önce süren bağlantının tamamlanmasını bekle.");
+            else if (network->saved >= 0) {
+                dialog = dialog_open(shell, DIALOG_LIST, SET_NETWORK, network->name, network->connected ? "Bu ağa bağlısın" : "Kayıtlı ağ");
+                dialog->network = *network;
+                if (!network->connected && network->signal > -200) dialog_option(dialog, "Bağlan");
+                if (network->secure && !network->unsupported && network->signal > -200) dialog_option(dialog, "Parolayı Değiştir");
+                dialog_option(dialog, "Ağı Unut");
+                dialog_option(dialog, "Vazgeç");
+            } else if (network->unsupported) notice(shell, "Kurumsal ve WEP ağları henüz desteklenmiyor.");
+            else if (network->secure) dialog_secret(shell, network);
+            else wifi_request(&shell->wifi, WIFI_JOIN, network, NULL);
+            break;
+        }
+        case SET_COUNTRY:
+            dialog = dialog_open(shell, DIALOG_LIST, SET_COUNTRY, "Wi-Fi Bölgesi", "Bulunduğun ülke, izin verilen kanalları belirler");
+            for (int i = 0; i < COUNT_OF(countries); ++i) {
+                dialog_option(dialog, countries[i].name);
+                if (strcmp(countries[i].code, shell->wifi_view.country) == 0) dialog->active = i;
+            }
+            dialog_select(dialog, dialog->active < 0 ? 0 : dialog->active);
+            break;
+        case SET_DEVICE: {
+            const BluetoothDevice *device = &shell->bluetooth_view.devices[item->index];
+            if (shell->bluetooth_view.busy) notice(shell, "Önce süren bağlantının tamamlanmasını bekle.");
+            else if (device->paired) {
+                dialog = dialog_open(shell, DIALOG_LIST, SET_DEVICE, device->name, device->connected ? "Bağlı" : "Bağlı değil");
+                dialog->device = *device;
+                dialog_option(dialog, device->connected ? "Bağlantıyı Kes" : "Bağlan");
+                dialog_option(dialog, "Cihazı Kaldır");
+                dialog_option(dialog, "Vazgeç");
+            } else {
+                snprintf(shell->pairing, sizeof(shell->pairing), "%s", device->address);
+                bluetooth_request(&shell->bluetooth, BLUETOOTH_PAIR, device, NULL);
+            }
+            break;
+        }
+        case SET_MUTE:
+            shell->muted = !shell->muted;
+            break;
+        case SET_OUTPUT:
+            dialog = dialog_open(shell, DIALOG_LIST, SET_OUTPUT, "Ses Çıkışı", "");
+            dialog_option(dialog, "Televizyon (HDMI)");
+            dialog->active = 0;
+            for (int i = 0; i < shell->bluetooth_view.count && dialog->count < DIALOG_OPTIONS; ++i) {
+                const BluetoothDevice *device = &shell->bluetooth_view.devices[i];
+                if (!device->paired || !device->audio) continue;
+                if (strcmp(device->address, options->speaker) == 0) dialog->active = dialog->count;
+                snprintf(dialog->values[dialog->count], sizeof(dialog->values[0]), "%s", device->address);
+                dialog_option(dialog, device->name);
+            }
+            dialog_select(dialog, dialog->active);
+            if (dialog->count == 1) snprintf(dialog->text, sizeof(dialog->text), "Hoparlör eklemek için Bluetooth sayfasını kullan");
+            break;
+        case SET_SAVER:
+            dialog = dialog_open(shell, DIALOG_LIST, SET_SAVER, "Ekran Koruyucu", "Kullanılmadığında ekranı karartır");
+            for (int i = 0; i < COUNT_OF(saver_minutes); ++i) {
+                minutes_label(saver_minutes[i], label, sizeof(label));
+                dialog_option(dialog, label);
+            }
+            dialog->active = nearest_option(saver_minutes, COUNT_OF(saver_minutes), options->saver);
+            dialog_select(dialog, dialog->active);
+            break;
+        case SET_BACKDROP:
+            dialog = dialog_open(shell, DIALOG_LIST, SET_BACKDROP, "Arka Plan", "");
+            for (int i = 0; i < COUNT_OF(backdrops); ++i) dialog_option(dialog, backdrops[i]);
+            dialog->active = options->backdrop;
+            dialog_select(dialog, dialog->active);
+            break;
+        case SET_PERFORMANCE:
+            dialog = dialog_open(shell, DIALOG_LIST, SET_PERFORMANCE, "Performans Modu", "Hafif modda animasyonlar kapanır");
+            for (int i = 0; i < PERFORMANCE_COUNT; ++i) dialog_option(dialog, preferences[i]);
+            dialog->active = (int)shell->preference;
+            dialog_select(dialog, dialog->active);
+            break;
+        case SET_NAME:
+            dialog = dialog_open(shell, DIALOG_KEYBOARD, SET_NAME, "Cihaz Adı", "Bluetooth cihazları bu adı görür");
+            snprintf(dialog->input, sizeof(dialog->input), "%s", options->name);
+            dialog->minimum = 1;
+            dialog->limit = 30;
+            break;
+        case SET_ZONE:
+            dialog = dialog_open(shell, DIALOG_LIST, SET_ZONE, "Saat Dilimi", "");
+            for (int i = 0; i < COUNT_OF(zones); ++i) dialog_option(dialog, zones[i].name);
+            dialog->active = options->zone < 0 ? 0 : options->zone;
+            dialog_select(dialog, dialog->active);
+            break;
+        case SET_CLOCK:
+            options->clock12 = !options->clock12;
+            option_save(shell, "clock12", options->clock12);
+            break;
+        case SET_RESUME:
+            options->resume = !options->resume;
+            option_save(shell, "resume_row", options->resume);
+            refresh_continued(shell);
+            break;
+        case SET_CLEAR_HISTORY:
+            dialog_confirm(shell, SET_CLEAR_HISTORY, "İzleme geçmişi silinsin mi?", "Filmler baştan başlar. Bu işlem geri alınamaz.", "Geçmişi Sil");
+            break;
+        case SET_CLEAR_PICTURES:
+            dialog_confirm(shell, SET_CLEAR_PICTURES, "Küçük resimler silinsin mi?", "Gerektiğinde yeniden oluşturulurlar.", "Temizle");
+            break;
+        case SET_RESET:
+            dialog_confirm(shell, SET_RESET, "Ayarlar sıfırlansın mı?", "Wi-Fi ağların, Bluetooth cihazların ve geçmişin korunur.", "Sıfırla");
+            break;
+        case SET_SLEEP:
+            dialog = dialog_open(shell, DIALOG_LIST, SET_SLEEP, "Uyku Zamanlayıcısı", "Süre dolunca cihaz kapanır");
+            for (int i = 0; i < COUNT_OF(sleep_minutes); ++i) {
+                minutes_label(sleep_minutes[i], label, sizeof(label));
+                dialog_option(dialog, label);
+            }
+            break;
+        case SET_POWEROFF:
+            dialog_confirm(shell, SET_POWEROFF, "Cihaz kapatılsın mı?", "", "Kapat");
+            break;
+        case SET_RESTART:
+            dialog_confirm(shell, SET_RESTART, "Cihaz yeniden başlatılsın mı?", "", "Yeniden Başlat");
+            break;
+        default: break;
+    }
+}
+
+static void settings_reset(Shell *shell) {
+    static const char *names[] = {"performance", "volume", "screensaver", "backdrop", "clock12", "resume_row", "zone", "device_name", "audio_output"};
+    char directory[PATH_MAX], path[PATH_MAX];
+    if (!settings_directory(directory, sizeof(directory), false)) return;
+    for (int i = 0; i < COUNT_OF(names); ++i)
+        if (snprintf(path, sizeof(path), "%s/%s", directory, names[i]) < (int)sizeof(path)) unlink(path);
+    SDL_setenv("TZ", "", 1);
+    unsetenv("TZ");
+    tzset();
+    options_load(shell);
+    shell->options.speaker[0] = '\0';
+    shell->preference = PERFORMANCE_AUTO;
+    shell->volume = 100;
+    shell->muted = shell->volume_dirty = false;
+    bluetooth_request(&shell->bluetooth, BLUETOOTH_RENAME, NULL, shell->options.name);
+    apply_profile(shell);
+    refresh_continued(shell);
+    notice(shell, "Ayarlar sıfırlandı.");
+}
+
+/* Carry out the choice made in a list. */
+static void dialog_accept(Shell *shell) {
+    Dialog done = shell->dialog;
+    Options *options = &shell->options;
+    int choice = done.selected;
+    const char *name = done.options[choice];
+    dialog_close(shell);
+    switch (done.id) {
+        case SET_NETWORK:
+            if (strcmp(name, "Bağlan") == 0) wifi_request(&shell->wifi, WIFI_JOIN, &done.network, NULL);
+            else if (strcmp(name, "Parolayı Değiştir") == 0) dialog_secret(shell, &done.network);
+            else if (strcmp(name, "Ağı Unut") == 0) wifi_request(&shell->wifi, WIFI_FORGET, &done.network, NULL);
+            break;
+        case SET_COUNTRY: wifi_request(&shell->wifi, WIFI_COUNTRY, NULL, countries[choice].code); break;
+        case SET_DEVICE:
+            if (choice == 0) bluetooth_request(&shell->bluetooth, done.device.connected ? BLUETOOTH_DISCONNECT : BLUETOOTH_CONNECT, &done.device, NULL);
+            else if (choice == 1) bluetooth_request(&shell->bluetooth, BLUETOOTH_REMOVE, &done.device, NULL);
+            break;
+        case SET_PAIRING: bluetooth_answer(&shell->bluetooth, choice == 0 && done.count == 2 ? "yes" : ""); break;
+        case SET_OUTPUT:
+            snprintf(options->speaker, sizeof(options->speaker), "%s", done.values[choice]);
+            if (!settings_save_text("audio_output", options->speaker)) notice(shell, "Ayar kaydedilemedi.");
+            for (int i = 0; i < shell->bluetooth_view.count; ++i) {
+                const BluetoothDevice *device = &shell->bluetooth_view.devices[i];
+                if (options->speaker[0] && !device->connected && strcmp(device->address, options->speaker) == 0)
+                    bluetooth_request(&shell->bluetooth, BLUETOOTH_CONNECT, device, NULL);
+            }
+            break;
+        case SET_SAVER:
+            options->saver = saver_minutes[choice];
+            option_save(shell, "screensaver", options->saver);
+            break;
+        case SET_BACKDROP:
+            options->backdrop = choice;
+            option_save(shell, "backdrop", choice);
+            motion_start(shell);
+            break;
+        case SET_PERFORMANCE:
+            shell->preference = (PerformancePreference)choice;
+            shell->adaptive_lite = false;
+            shell->slow_frames = 0;
+            if (!settings_save(shell->preference)) notice(shell, "Ayar kaydedilemedi.");
+            apply_profile(shell);
+            break;
+        case SET_ZONE:
+            options->zone = choice;
+            option_save(shell, "zone", choice);
+            zone_apply(choice);
+            break;
+        case SET_CLEAR_HISTORY:
+            if (choice != 1) break;
+            shell->resume.count = 0;
+            notice(shell, resume_save(&shell->resume) ? "İzleme geçmişi silindi." : "İzleme geçmişi silinemedi.");
+            refresh_continued(shell);
+            break;
+        case SET_CLEAR_PICTURES:
+            if (choice != 1) break;
+            pictures_visit(true);
+            notice(shell, "Küçük resimler temizlendi.");
+            break;
+        case SET_RESET:
+            if (choice == 1) settings_reset(shell);
+            break;
+        case SET_SLEEP:
+            shell->sleep_at = sleep_minutes[choice] ? SDL_GetTicks64() + (Uint64)sleep_minutes[choice] * 60000 : 0;
+            shell->sleep_warned = false;
+            break;
+        case SET_POWEROFF:
+        case SET_RESTART:
+            if (choice != 1) break;
+            shell->power_request = done.id == SET_POWEROFF ? FOS_EXIT_POWEROFF : FOS_EXIT_REBOOT;
+            shell->running = false;
+            break;
+        default: break;
+    }
+}
+
+static void keyboard_accept(Shell *shell) {
+    Dialog *dialog = &shell->dialog;
+    Options *options = &shell->options;
+    if ((int)strlen(dialog->input) < dialog->minimum || (dialog->id == SET_SECRET && !wifi_secret_valid(dialog->input))) {
+        snprintf(dialog->text, sizeof(dialog->text), dialog->id == SET_SECRET ? "Parola 8–63 karakter olmalı" : "Bu alan boş bırakılamaz");
+        return;
+    }
+    if (dialog->id == SET_SECRET) {
+        wifi_request(&shell->wifi, WIFI_JOIN, &dialog->network, dialog->input);
+    } else if (dialog->id == SET_PAIRING) {
+        bluetooth_answer(&shell->bluetooth, dialog->input);
+    } else {
+        snprintf(options->name, sizeof(options->name), "%.40s", dialog->input);
+        if (!settings_save_text("device_name", options->name)) notice(shell, "Ayar kaydedilemedi.");
+        bluetooth_request(&shell->bluetooth, BLUETOOTH_RENAME, NULL, options->name);
+    }
+    dialog_close(shell);
+}
+
+static void keyboard_type(Dialog *dialog, const char *value) {
+    size_t length = strlen(dialog->input);
+    for (; *value; ++value)
+        if (*value >= 32 && *value < 127 && (int)length < dialog->limit) dialog->input[length++] = *value;
+    dialog->input[length] = '\0';
+}
+
+static void keyboard_erase(Dialog *dialog) {
+    size_t length = strlen(dialog->input);
+    if (length) dialog->input[length - 1] = '\0';
+}
+
+static bool keyboard_key(Shell *shell, SDL_Keycode key) {
+    Dialog *dialog = &shell->dialog;
+    if (key == SDLK_BACKSPACE) keyboard_erase(dialog);
+    else if (key == SDLK_UP || key == SDLK_DOWN) {
+        int row = (dialog->row + (key == SDLK_UP ? 4 : 1)) % 5;
+        /* Six wide keys below ten narrow ones: keep the finger roughly in place. */
+        if (row == 4 && dialog->row != 4) dialog->column = dialog->column * KEYBOARD_ACTIONS / KEYBOARD_COLUMNS;
+        else if (row != 4 && dialog->row == 4) dialog->column = (dialog->column * 2 + 1) * KEYBOARD_COLUMNS / (KEYBOARD_ACTIONS * 2);
+        dialog->row = row;
+    } else if (key == SDLK_LEFT || key == SDLK_RIGHT) {
+        int columns = dialog->row == 4 ? KEYBOARD_ACTIONS : KEYBOARD_COLUMNS;
+        dialog->column = (dialog->column + (key == SDLK_LEFT ? columns - 1 : 1)) % columns;
+    } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER) {
+        if (dialog->row < 4) {
+            const char typed[2] = {keyboard_layers[dialog->layer][dialog->row][dialog->column], '\0'};
+            keyboard_type(dialog, typed);
+        } else switch (dialog->column) {
+            case 0: dialog->layer = dialog->layer == 1 ? 0 : 1; break;
+            case 1: dialog->layer = dialog->layer == 2 ? 0 : 2; break;
+            case 2: keyboard_type(dialog, " "); break;
+            case 3: keyboard_erase(dialog); break;
+            case 4:
+                if (dialog->secret) dialog->reveal = !dialog->reveal;
+                else dialog->input[0] = '\0';
+                break;
+            default: keyboard_accept(shell); break;
+        }
+    } else return false;
+    return true;
+}
+
+static bool dialog_key(Shell *shell, SDL_Keycode key) {
+    Dialog *dialog = &shell->dialog;
+    if (key == SDLK_ESCAPE) {
+        if (dialog->id == SET_PAIRING) bluetooth_answer(&shell->bluetooth, "");
+        dialog_close(shell);
+        return true;
+    }
+    if (dialog->kind == DIALOG_KEYBOARD) return keyboard_key(shell, key);
+    if (key == SDLK_UP && dialog->selected > 0) dialog_select(dialog, dialog->selected - 1);
+    else if (key == SDLK_DOWN && dialog->selected + 1 < dialog->count) dialog_select(dialog, dialog->selected + 1);
+    else if (is_enter(key)) dialog_accept(shell);
+    else if (key == SDLK_BACKSPACE) return dialog_key(shell, SDLK_ESCAPE);
+    else return false;
+    return true;
+}
+
+static bool settings_leave_items(Shell *shell) {
+    if (!shell->item_focus) return false;
+    shell->item_focus = false;
+    motion_start(shell);
+    return true;
+}
+
+static bool handle_settings(Shell *shell, SDL_Keycode key) {
+    int step = key == SDLK_UP ? -1 : 1;
+    if (!shell->item_focus) {
+        if (key == SDLK_UP || key == SDLK_DOWN) {
+            int next = shell->settings_tab + step;
+            if (next < 0) {
+                focus_move(shell, 0, shell->page);
+                return true;
+            }
+            if (next >= SETTINGS_COUNT) return false;
+            settings_tab_open(shell, next);
+            shell->old_row = shell->row;
+            motion_start(shell);
+            return true;
+        }
+        if (key != SDLK_RIGHT && !is_enter(key)) return false;
+        for (int i = 0; i < shell->item_count && !shell->item_focus; ++i)
+            if (item_focusable(&shell->items[i])) {
+                shell->item = i;
+                shell->item_focus = true;
+            }
+        return shell->item_focus;
+    }
+    const Item item = shell->items[shell->item];
+    if (key == SDLK_UP || key == SDLK_DOWN) {
+        for (int i = shell->item + step; i >= 0 && i < shell->item_count; i += step)
+            if (item_focusable(&shell->items[i])) {
+                shell->item = i;
+                motion_start(shell);
+                return true;
+            }
+        return false;
+    }
+    if (item.kind == ITEM_SLIDER && (key == SDLK_LEFT || key == SDLK_RIGHT)) {
+        shell->volume += key == SDLK_LEFT ? -5 : 5;
+        shell->volume = shell->volume < 0 ? 0 : shell->volume > 100 ? 100 : shell->volume;
+        shell->muted = false;
+        shell->volume_dirty = true;
+        shell->volume_changed_at = SDL_GetTicks64();
+    } else if (key == SDLK_LEFT) return settings_leave_items(shell);
+    else if (is_enter(key) && item.id) item_activate(shell, &item);
+    else return false;
+    settings_build(shell);
+    return true;
+}
+
+/* Take over news from the network and Bluetooth threads. Returns true if anything changed. */
+static bool services_sync(Shell *shell) {
+    bool changed = false;
+    int version = SDL_AtomicGet(&shell->wifi.version);
+    if (version != shell->wifi_version) {
+        static WifiView next;
+        SDL_LockMutex(shell->wifi.mutex);
+        next = shell->wifi.view;
+        SDL_UnlockMutex(shell->wifi.mutex);
+        if (next.message[0] && strcmp(next.message, shell->wifi_view.message) != 0) notice(shell, next.message);
+        if (next.state == WIFI_OFF && shell->wifi_view.state != WIFI_OFF) shell->wifi_since = SDL_GetTicks64();
+        shell->wifi_view = next;
+        shell->wifi_version = version;
+        changed = true;
+    }
+    version = SDL_AtomicGet(&shell->bluetooth.version);
+    if (version != shell->bluetooth_version) {
+        static BluetoothView next;
+        SDL_LockMutex(shell->bluetooth.mutex);
+        next = shell->bluetooth.view;
+        SDL_UnlockMutex(shell->bluetooth.mutex);
+        if (next.message[0] && strcmp(next.message, shell->bluetooth_view.message) != 0) notice(shell, next.message);
+        if (next.prompt_number != shell->bluetooth_view.prompt_number && next.prompt != PROMPT_NONE) {
+            Dialog *dialog;
+            if (next.prompt == PROMPT_ENTER) {
+                dialog = dialog_open(shell, DIALOG_KEYBOARD, SET_PAIRING, next.target, "Cihazın kodunu gir");
+                dialog->minimum = 1;
+                dialog->limit = 16;
+                dialog->row = 0;
+            } else {
+                dialog = dialog_open(shell, DIALOG_LIST, SET_PAIRING, next.prompt == PROMPT_CONFIRM ? "Kod aynı mı?" :
+                                     "Bu kodu klavyede yaz ve Enter'a bas", next.code);
+                dialog->large = true;
+                if (next.prompt == PROMPT_CONFIRM) dialog_option(dialog, "Eşleştir");
+                dialog_option(dialog, "Vazgeç");
+            }
+        } else if (next.prompt == PROMPT_NONE && shell->dialog.kind && shell->dialog.id == SET_PAIRING) {
+            dialog_close(shell);
+        }
+        if (next.ready && !shell->bluetooth_view.ready)
+            bluetooth_request(&shell->bluetooth, BLUETOOTH_RENAME, NULL, shell->options.name);
+        if (!next.ready && shell->bluetooth_view.ready) shell->bluetooth_since = SDL_GetTicks64();
+        shell->bluetooth_view = next;
+        shell->bluetooth_version = version;
+        /* A speaker that was just paired here becomes the audio output. */
+        for (int i = 0; shell->pairing[0] && i < next.count; ++i) {
+            const BluetoothDevice *device = &next.devices[i];
+            if (strcmp(device->address, shell->pairing) != 0 || !device->paired || !device->connected) continue;
+            shell->pairing[0] = '\0';
+            if (!device->audio) break;
+            snprintf(shell->options.speaker, sizeof(shell->options.speaker), "%s", device->address);
+            settings_save_text("audio_output", shell->options.speaker);
+        }
+        changed = true;
+    }
+    return changed;
+}
+
+/* Search for networks and devices only while their page is open. */
+static void services_show(Shell *shell) {
+    bool open = shell->page == PAGE_SETTINGS && !shell->player.active && !shell->saver;
+    wifi_show(&shell->wifi, open && shell->settings_tab == 0);
+    if (shell->bluetooth.thread) SDL_AtomicSet(&shell->bluetooth.visible, open && shell->settings_tab == 1);
+}
+
+#endif

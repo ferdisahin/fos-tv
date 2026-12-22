@@ -14,14 +14,18 @@
 #include "cec_input.h"
 #include "art.h"
 #include "catalog.h"
+#include "wifi.h"
+#include "bluetooth.h"
 
 #define UI_WIDTH 1280
 #define UI_HEIGHT 720
 #define TEXT_CACHE_SIZE 160
 #define FILE_ROWS 7
-#define SETTINGS_COUNT 5
+#define SETTINGS_COUNT 8
+#define ITEM_LIMIT 96
+#define DIALOG_OPTIONS 16
 #define ROW_LIMIT 24
-#define FOS_VERSION "0.5-dev"
+#define FOS_VERSION "0.6-dev"
 #define FOS_EXIT_POWEROFF 70
 #define FOS_EXIT_REBOOT 71
 
@@ -56,64 +60,63 @@ typedef struct {
     Uint64 used;
 } TextSprite;
 
+typedef enum { ITEM_SECTION, ITEM_NOTE, ITEM_INFO, ITEM_ACTION, ITEM_TOGGLE, ITEM_SLIDER } ItemKind;
+
 typedef struct {
-    SDL_mutex *mutex;
-    SDL_cond *condition;
-    SDL_Thread *thread;
-    SDL_atomic_t failed;
-    PerformancePreference pending;
-    bool dirty;
-    bool stopping;
-} SettingsWriter;
+    ItemKind kind;
+    int id;
+    int index;
+    Icon icon;
+    char title[160];
+    char value[160];
+    uint64_t key;
+    int level; /* A bar from 0 to 100, or -1. */
+    bool on;
+    bool locked;
+    int y;
+    int height;
+} Item;
 
-static int settings_writer_thread(void *context) {
-    SettingsWriter *writer = context;
-    SDL_LockMutex(writer->mutex);
-    for (;;) {
-        while (!writer->dirty && !writer->stopping) SDL_CondWait(writer->condition, writer->mutex);
-        if (!writer->dirty && writer->stopping) break;
-        PerformancePreference value = writer->pending;
-        writer->dirty = false;
-        SDL_UnlockMutex(writer->mutex);
-        SDL_AtomicSet(&writer->failed, !settings_save(value));
-        SDL_LockMutex(writer->mutex);
-    }
-    SDL_UnlockMutex(writer->mutex);
-    return 0;
-}
+typedef enum { DIALOG_NONE, DIALOG_LIST, DIALOG_KEYBOARD } DialogKind;
 
-static void queue_settings(SettingsWriter *writer, PerformancePreference value) {
-    if (!writer->thread) {
-        writer->mutex = SDL_CreateMutex();
-        writer->condition = SDL_CreateCond();
-        if (writer->mutex && writer->condition)
-            writer->thread = SDL_CreateThread(settings_writer_thread, "fos-settings", writer);
-        if (!writer->thread) {
-            if (writer->mutex) SDL_DestroyMutex(writer->mutex);
-            if (writer->condition) SDL_DestroyCond(writer->condition);
-            writer->mutex = NULL;
-            writer->condition = NULL;
-            SDL_AtomicSet(&writer->failed, 1);
-            return;
-        }
-    }
-    SDL_LockMutex(writer->mutex);
-    writer->pending = value;
-    writer->dirty = true;
-    SDL_CondSignal(writer->condition);
-    SDL_UnlockMutex(writer->mutex);
-}
+typedef struct {
+    DialogKind kind;
+    int id;
+    char title[128];
+    char text[160];
+    bool large;
+    /* List */
+    char options[DIALOG_OPTIONS][100];
+    char values[DIALOG_OPTIONS][24];
+    int count;
+    int selected;
+    int scroll;
+    int active;
+    /* Keyboard */
+    char input[72];
+    int minimum;
+    int limit;
+    bool secret;
+    bool reveal;
+    int layer;
+    int row;
+    int column;
+    /* Subject */
+    WifiNetwork network;
+    BluetoothDevice device;
+} Dialog;
 
-static void stop_settings_writer(SettingsWriter *writer) {
-    if (!writer->thread) return;
-    SDL_LockMutex(writer->mutex);
-    writer->stopping = true;
-    SDL_CondSignal(writer->condition);
-    SDL_UnlockMutex(writer->mutex);
-    SDL_WaitThread(writer->thread, NULL);
-    SDL_DestroyCond(writer->condition);
-    SDL_DestroyMutex(writer->mutex);
-}
+typedef struct {
+    int wifi;
+    int bluetooth;
+    int saver;
+    int backdrop;
+    int clock12;
+    int resume;
+    int zone;
+    char name[48];
+    char speaker[24];
+} Options;
 
 typedef struct {
     SDL_Window *window;
@@ -127,7 +130,6 @@ typedef struct {
     Uint64 cache_order;
     Art art;
     SystemInfo system;
-    SettingsWriter writer;
     Uint64 last_system_check;
     Uint64 last_library_check;
     Uint64 volume_changed_at;
@@ -173,11 +175,30 @@ typedef struct {
     int volume;
     bool muted;
     bool volume_dirty;
+    Options options;
     int settings_tab;
-    int power_selection;
+    Item items[ITEM_LIMIT];
+    int item_count;
+    int item;
+    bool item_focus;
+    Spring item_scroll;
+    Dialog dialog;
+    char notice[160];
+    Uint64 notice_until;
+    Uint64 last_input;
+    bool saver;
+    Uint64 sleep_at;
+    bool sleep_warned;
+    Wifi wifi;
+    WifiView wifi_view;
+    int wifi_version;
+    Uint64 wifi_since;
+    Bluetooth bluetooth;
+    BluetoothView bluetooth_view;
+    int bluetooth_version;
+    Uint64 bluetooth_since;
+    char pairing[24];
     int power_request;
-    bool power_confirm;
-    bool power_confirm_yes;
     int slow_frames;
     bool running;
     bool lite;
@@ -201,6 +222,10 @@ static void apply_profile(Shell *shell) {
 /* Films of the current catalogue that have a saved position, latest first. */
 static void refresh_continued(Shell *shell) {
     shell->continue_count = 0;
+    if (!shell->options.resume) {
+        layout(shell);
+        return;
+    }
     for (int i = 0; i < shell->resume.count; ++i)
         for (int j = 0; j < shell->film_count; ++j)
             if (shell->films[j].item.key == shell->resume.points[i].key) shell->continued[shell->continue_count++] = j;
@@ -274,18 +299,16 @@ static void focus_move(Shell *shell, int row, int column) {
     motion_start(shell);
 }
 
+static void settings_tab_open(Shell *shell, int tab);
+
 static void page_open(Shell *shell, int page, int row) {
     bool changed = page != shell->page;
     shell->page = page;
     memset(shell->columns, 0, sizeof(shell->columns));
     shell->columns[0] = page;
-    shell->power_confirm = false;
     if (changed) shell->page_changed = SDL_GetTicks64();
     if (is_library_page(page)) library_open(&shell->library, page == PAGE_MUSIC ? LIBRARY_AUDIO : LIBRARY_ALL);
-    if (page == PAGE_SETTINGS) {
-        system_read(&shell->system);
-        apply_profile(shell);
-    }
+    if (page == PAGE_SETTINGS) settings_tab_open(shell, shell->settings_tab);
     layout(shell);
     shell->old_row = shell->row == 0 && row == 0 ? 0 : -1;
     shell->old_column = -1;
@@ -298,12 +321,24 @@ static void page_open(Shell *shell, int page, int row) {
     motion_start(shell);
 }
 
+static bool is_enter(SDL_Keycode key) {
+    return key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_SPACE;
+}
+
+#include "settings.h"
+
 static void draw(Shell *shell, const char *snapshot) {
     Uint64 begin = SDL_GetPerformanceCounter();
     SDL_Renderer *renderer = shell->renderer;
+    if (shell->page == PAGE_SETTINGS && !shell->player.active) settings_build(shell);
     motion_step(shell, !shell->animating || shell->lite || shell->self_test);
-    if (shell->player.active) draw_player(shell);
+    if (shell->saver) draw_saver(shell);
+    else if (shell->player.active) draw_player(shell);
     else draw_page(shell);
+    if (!shell->saver) {
+        if (shell->dialog.kind) draw_dialog(shell);
+        draw_notice(shell);
+    }
 
     if (snapshot) {
         SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, UI_WIDTH, UI_HEIGHT, 32, SDL_PIXELFORMAT_ARGB8888);
@@ -326,63 +361,6 @@ static void draw(Shell *shell, const char *snapshot) {
             draw(shell, NULL);
         }
     }
-}
-
-static bool is_enter(SDL_Keycode key) {
-    return key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_SPACE;
-}
-
-static bool handle_settings(Shell *shell, SDL_Keycode key) {
-    if (shell->settings_tab == 4 && shell->power_confirm) {
-        if (key == SDLK_LEFT || key == SDLK_RIGHT) {
-            shell->power_confirm_yes = key == SDLK_RIGHT;
-            return true;
-        }
-        if (is_enter(key)) {
-            if (shell->power_confirm_yes) {
-                shell->power_request = shell->power_selection == 0 ? FOS_EXIT_POWEROFF : FOS_EXIT_REBOOT;
-                shell->running = false;
-            }
-            shell->power_confirm = false;
-            return true;
-        }
-        return false;
-    }
-    if (shell->settings_tab == 4) {
-        if (key == SDLK_LEFT || key == SDLK_RIGHT) {
-            shell->power_selection = key == SDLK_RIGHT;
-            return true;
-        }
-        if (is_enter(key)) {
-            shell->power_confirm = true;
-            shell->power_confirm_yes = false;
-            return true;
-        }
-    }
-    if (key == SDLK_UP || key == SDLK_DOWN) {
-        int next = shell->settings_tab + (key == SDLK_UP ? -1 : 1);
-        if (next < 0) {
-            focus_move(shell, 0, shell->page);
-            return true;
-        }
-        if (next >= SETTINGS_COUNT) return false;
-        shell->settings_tab = next;
-        shell->old_row = shell->row;
-        system_read(&shell->system);
-        apply_profile(shell);
-        motion_start(shell);
-        return true;
-    }
-    if (shell->settings_tab == 0 && (key == SDLK_LEFT || key == SDLK_RIGHT || is_enter(key))) {
-        int direction = key == SDLK_LEFT ? -1 : 1;
-        shell->preference = (PerformancePreference)((shell->preference + PERFORMANCE_COUNT + direction) % PERFORMANCE_COUNT);
-        shell->adaptive_lite = false;
-        shell->slow_frames = 0;
-        if (!shell->self_test) queue_settings(&shell->writer, shell->preference);
-        apply_profile(shell);
-        return true;
-    }
-    return false;
 }
 
 static int direct_video_fd(Shell *shell) {
@@ -431,6 +409,13 @@ static void playback_stop(Shell *shell) {
 static void playback_start(Shell *shell, const char *path, const char *title, bool video, uint64_t key) {
     const char *virtual_display = SDL_getenv("FOS_FORCE_SOFTWARE");
     bool silent = shell->remote.enabled || (virtual_display && strcmp(virtual_display, "1") == 0);
+    const BluetoothDevice *speaker = active_speaker(shell);
+    if (speaker) {
+        silent = false;
+        snprintf(player_audio_device, sizeof(player_audio_device), "fos_bluetooth:DEV=%s", speaker->address);
+    } else {
+        player_audio_device[0] = '\0';
+    }
     SDL_AtomicSet(&shell->catalog.paused, 1);
     shell->player.active = true;
     snprintf(shell->player.title, sizeof(shell->player.title), "%.255s", title);
@@ -440,7 +425,7 @@ static void playback_start(Shell *shell, const char *path, const char *title, bo
     SDL_GetRendererOutputSize(shell->renderer, &width, &height);
     player_start(&shell->player, path, title, silent, width, height, video ? direct_video_fd(shell) : -1, drm_connector_id());
     player_set_volume(&shell->player, shell->volume, shell->muted);
-    const ResumePoint *point = video ? resume_find(&shell->resume, key) : NULL;
+    const ResumePoint *point = video && shell->options.resume ? resume_find(&shell->resume, key) : NULL;
     shell->playing_key = video ? key : 0;
     shell->resume_at = point ? point->position : 0;
     shell->resume_saved_at = SDL_GetTicks64();
@@ -524,6 +509,11 @@ static bool handle_library(Shell *shell, SDL_Keycode key) {
 
 static bool handle_key(Shell *shell, SDL_Keycode key) {
     if (key == SDLK_AC_BACK) key = SDLK_ESCAPE;
+    if (shell->dialog.kind && !shell->player.active) {
+        bool typing = shell->dialog.kind == DIALOG_KEYBOARD;
+        if (typing || (key != SDLK_HOME && key != SDLK_AC_HOME)) return dialog_key(shell, key);
+        dialog_key(shell, SDLK_ESCAPE);
+    }
     if (key == SDLK_VOLUMEUP || key == SDLK_VOLUMEDOWN || key == SDLK_AUDIOMUTE ||
         key == SDLK_PLUS || key == SDLK_EQUALS || key == SDLK_MINUS || key == SDLK_m ||
         (shell->player.active && (key == SDLK_UP || key == SDLK_DOWN))) {
@@ -564,10 +554,7 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
     }
 
     if (key == SDLK_ESCAPE || key == SDLK_BACKSPACE) {
-        if (shell->power_confirm) {
-            shell->power_confirm = false;
-            return true;
-        }
+        if (shell->page == PAGE_SETTINGS && shell->row > 0 && settings_leave_items(shell)) return true;
         if (shell->row > 0 && is_library_page(shell->page) && library_back(&shell->library)) {
             shell->list_y = (Spring){list_target(shell), 0};
             return true;
@@ -612,6 +599,8 @@ static int init(Shell *shell, bool self_test, bool remote_mode) {
     shell->self_test = self_test;
     shell->preference = self_test ? PERFORMANCE_AUTO : settings_load();
     shell->volume = self_test ? 100 : settings_volume();
+    shell->options.resume = 1;
+    if (!self_test) options_load(shell);
     if (self_test) SDL_setenv("SDL_VIDEODRIVER", "dummy", 1);
     Uint32 subsystems = SDL_INIT_EVENTS | SDL_INIT_TIMER;
     if (!remote_mode) subsystems |= SDL_INIT_VIDEO;
@@ -665,7 +654,8 @@ static int init(Shell *shell, bool self_test, bool remote_mode) {
 
 static void cleanup(Shell *shell) {
     cec_stop(&shell->cec);
-    stop_settings_writer(&shell->writer);
+    wifi_stop(&shell->wifi);
+    bluetooth_stop(&shell->bluetooth);
     player_stop(&shell->player);
     catalog_stop(&shell->catalog);
     for (int i = 0; i < TEXT_CACHE_SIZE; ++i)
@@ -720,11 +710,25 @@ static int core_test(Shell *shell) {
         cec_key(0xff) != SDLK_UNKNOWN) result = test_failed(__LINE__);
 
     if (!settings_save(PERFORMANCE_LITE) || settings_load() != PERFORMANCE_LITE) result = test_failed(__LINE__);
-    SettingsWriter writer = {0};
-    queue_settings(&writer, PERFORMANCE_LITE);
-    queue_settings(&writer, PERFORMANCE_STANDARD);
-    stop_settings_writer(&writer);
-    if (SDL_AtomicGet(&writer.failed) || settings_load() != PERFORMANCE_STANDARD) result = test_failed(__LINE__);
+    char stored[48];
+    if (!settings_save_text("device_name", "Salon TV") || !settings_text("device_name", stored, sizeof(stored)) ||
+        strcmp(stored, "Salon TV") != 0 || settings_number("device_name", 7, 0, 9) != 7 ||
+        settings_text("missing", stored, sizeof(stored))) result = test_failed(__LINE__);
+    snprintf(settings_path, sizeof(settings_path), "%s/device_name", directory);
+    unlink(settings_path);
+    snprintf(settings_path, sizeof(settings_path), "%s/performance", directory);
+
+    /* Network names arrive escaped, and passwords are checked before use. */
+    unsigned char ssid[32];
+    char name[100], line[] = "a\tb\tc d";
+    char *fields[3];
+    int length = wifi_decode("Ev\\xc4\\x9f \\\"1\\\\", ssid, sizeof(ssid));
+    wifi_name(name, sizeof(name), ssid, length);
+    if (length != 8 || strcmp(name, "Evğ \"1\\") != 0) result = test_failed(__LINE__);
+    wifi_name(name, sizeof(name), (const unsigned char *)"a\xff\x01", 3);
+    if (strcmp(name, "a??") != 0) result = test_failed(__LINE__);
+    if (wifi_split(line, fields, 3) != 3 || strcmp(fields[2], "c d") != 0) result = test_failed(__LINE__);
+    if (wifi_secret_valid("short") || !wifi_secret_valid("long enough") || wifi_secret_valid("parolağğğ")) result = test_failed(__LINE__);
     if (mkdir(subdirectory, 0700) != 0) result = test_failed(__LINE__);
     FILE *file = fopen(media_path, "w");
     if (file) fclose(file); else result = test_failed(__LINE__);
@@ -750,22 +754,65 @@ static int core_test(Shell *shell) {
     if (shell->page != PAGE_SETTINGS || shell->row != 0) result = test_failed(__LINE__);
     handle_key(shell, SDLK_DOWN);
     if (shell->row != 1) result = test_failed(__LINE__);
+    /* Draw every tab, and visit every item in it. */
+    for (int tab = 0; tab < SETTINGS_COUNT; ++tab) {
+        if (shell->settings_tab != tab) result = test_failed(__LINE__);
+        draw(shell, NULL);
+        handle_key(shell, SDLK_RIGHT);
+        if (!shell->item_focus) result = test_failed(__LINE__);
+        for (int i = 0; i < ITEM_LIMIT; ++i) handle_key(shell, SDLK_DOWN);
+        draw(shell, NULL);
+        handle_key(shell, SDLK_ESCAPE);
+        if (shell->item_focus) result = test_failed(__LINE__);
+        handle_key(shell, SDLK_DOWN);
+    }
+    /* The last tab is power. Restarting needs an explicit yes. */
+    handle_key(shell, SDLK_RIGHT);
+    handle_key(shell, SDLK_DOWN);
+    handle_key(shell, SDLK_RETURN);
     draw(shell, NULL);
-    handle_key(shell, SDLK_RIGHT);
-    if (shell->preference != PERFORMANCE_LITE || !shell->lite) result = test_failed(__LINE__);
-    for (int i = 0; i < SETTINGS_COUNT + 1; ++i) handle_key(shell, SDLK_DOWN);
-    if (shell->settings_tab != 4) result = test_failed(__LINE__);
+    if (shell->dialog.id != SET_RESTART) result = test_failed(__LINE__);
     handle_key(shell, SDLK_RETURN);
-    if (!shell->power_confirm || shell->power_confirm_yes) result = test_failed(__LINE__);
-    handle_key(shell, SDLK_ESCAPE);
-    if (shell->power_confirm || shell->page != PAGE_SETTINGS) result = test_failed(__LINE__);
-    handle_key(shell, SDLK_RIGHT);
+    if (shell->power_request || shell->dialog.kind) result = test_failed(__LINE__);
     handle_key(shell, SDLK_RETURN);
-    handle_key(shell, SDLK_RIGHT);
+    handle_key(shell, SDLK_DOWN);
     handle_key(shell, SDLK_RETURN);
     if (shell->power_request != FOS_EXIT_REBOOT) result = test_failed(__LINE__);
     shell->power_request = 0;
+    /* A choice from a list, and typing on the screen keyboard. */
+    settings_tab_open(shell, 3);
+    handle_key(shell, SDLK_RIGHT);
+    handle_key(shell, SDLK_DOWN);
+    handle_key(shell, SDLK_DOWN);
+    handle_key(shell, SDLK_RETURN);
+    handle_key(shell, SDLK_DOWN);
+    handle_key(shell, SDLK_RETURN);
+    if (shell->preference != PERFORMANCE_LITE || !shell->lite || settings_load() != PERFORMANCE_LITE) result = test_failed(__LINE__);
+    Dialog *keyboard = dialog_open(shell, DIALOG_KEYBOARD, SET_NAME, "Test", "");
+    keyboard->minimum = 1;
+    keyboard->limit = 3;
+    handle_key(shell, SDLK_RETURN);
+    handle_key(shell, SDLK_DOWN);
+    handle_key(shell, SDLK_RETURN);
+    keyboard_type(keyboard, "\x01xyz");
+    if (strcmp(keyboard->input, "qax") != 0) result = test_failed(__LINE__);
+    handle_key(shell, SDLK_BACKSPACE);
+    if (strcmp(keyboard->input, "qa") != 0) result = test_failed(__LINE__);
     draw(shell, NULL);
+    handle_key(shell, SDLK_UP);
+    handle_key(shell, SDLK_UP);
+    handle_key(shell, SDLK_UP);
+    handle_key(shell, SDLK_LEFT);
+    if (keyboard->row != 4 || keyboard->column != 5) result = test_failed(__LINE__);
+    handle_key(shell, SDLK_RETURN);
+    if (shell->dialog.kind || strcmp(shell->options.name, "qa") != 0) result = test_failed(__LINE__);
+    settings_reset(shell);
+    if (strcmp(shell->options.name, "FOS TV") != 0 || shell->preference != PERFORMANCE_AUTO) result = test_failed(__LINE__);
+    settings_save(PERFORMANCE_AUTO); /* Listed as a file further down. */
+    shell->saver = true;
+    draw(shell, NULL);
+    shell->saver = false;
+    handle_key(shell, SDLK_ESCAPE);
     handle_key(shell, SDLK_ESCAPE);
     if (shell->page != PAGE_HOME || shell->row != 1) result = test_failed(__LINE__);
     page_open(shell, PAGE_FILES, 1);
@@ -870,6 +917,12 @@ static int audio_test(Shell *shell, const char *path) {
     return passed ? 0 : 2;
 }
 
+static bool saver_due(Shell *shell) {
+    const Player *player = &shell->player;
+    if (player->active && !player->paused && !player->finished && !player->failed) shell->last_input = SDL_GetTicks64();
+    return !shell->saver && shell->options.saver && SDL_GetTicks64() - shell->last_input >= (Uint64)shell->options.saver * 60000;
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "--cec-probe") == 0) return cec_probe();
     if (argc == 4 && strcmp(argv[1], "--picture") == 0) return picture_main(argv[2], argv[3]);
@@ -911,6 +964,9 @@ int main(int argc, char **argv) {
     }
 
     if (!catalog_start(&shell.catalog)) fprintf(stderr, "FOS_CATALOG_UNAVAILABLE\n");
+    if (!wifi_start(&shell.wifi)) fprintf(stderr, "FOS_WIFI_UNAVAILABLE\n");
+    if (!bluetooth_start(&shell.bluetooth, shell.options.speaker)) fprintf(stderr, "FOS_BLUETOOTH_UNAVAILABLE\n");
+    shell.last_input = SDL_GetTicks64();
     shell.running = true;
     while (shell.running) {
         SDL_Event event;
@@ -922,12 +978,14 @@ int main(int argc, char **argv) {
         if (timeout > minute) timeout = minute;
         Uint64 clock_at = SDL_GetTicks64() + (Uint64)timeout;
         bool redraw = false, received = false;
+        services_show(&shell);
         while (!received) {
             Uint64 now = SDL_GetTicks64();
             int wait = now < clock_at ? (int)(clock_at - now) : 0;
             /* The catalogue thread reports through a counter, which costs nothing to check. */
             int step = SDL_AtomicGet(&shell.catalog.working) ? 100 : 1000;
             if (shell.animating) step = shell.last_frame_ms < 15.0 ? 16 - (int)shell.last_frame_ms : 1;
+            if (step > 150 && (shell.page == PAGE_SETTINGS || shell.notice[0])) step = 150;
             if (playing) step = shell.player.failed ? 1000 : shell.player.paused ? 250 : 12;
             if (wait > step) wait = step;
             if (shell.remote.enabled) {
@@ -937,11 +995,17 @@ int main(int argc, char **argv) {
             } else {
                 received = SDL_WaitEventTimeout(&event, wait);
             }
-            if (received || playing || shell.animating) break;
+            if (services_sync(&shell)) redraw = shell.page == PAGE_SETTINGS || shell.notice[0] || shell.dialog.kind;
+            if (shell.notice[0] && SDL_GetTicks64() >= shell.notice_until) {
+                shell.notice[0] = '\0';
+                redraw = true;
+            }
+            if (received || playing || shell.animating || redraw) break;
             if (catalog_sync(&shell)) {
                 redraw = true;
                 break;
             }
+            if (saver_due(&shell) || shell.sleep_at) break;
             if (browsing || shell.volume_dirty) break;
             if (SDL_GetTicks64() >= clock_at) {
                 if (shell.page == PAGE_SETTINGS) {
@@ -954,7 +1018,19 @@ int main(int argc, char **argv) {
         }
         if (received) {
             if (event.type == SDL_QUIT) shell.running = false;
-            else if (event.type == SDL_KEYDOWN) redraw = handle_key(&shell, event.key.keysym.sym);
+            else if (event.type == SDL_KEYDOWN || event.type == SDL_TEXTINPUT) {
+                shell.last_input = SDL_GetTicks64();
+                if (shell.saver) {
+                    /* The key that wakes the screen does nothing else. */
+                    shell.saver = false;
+                    redraw = true;
+                } else if (event.type == SDL_KEYDOWN) {
+                    redraw = handle_key(&shell, event.key.keysym.sym) || redraw;
+                } else if (shell.dialog.kind == DIALOG_KEYBOARD) {
+                    keyboard_type(&shell.dialog, event.text.text);
+                    redraw = true;
+                }
+            }
             else if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_EXPOSED) redraw = true;
         }
         if (shell.player.active) {
@@ -962,6 +1038,20 @@ int main(int argc, char **argv) {
             playback_tick(&shell);
         }
         Uint64 now = SDL_GetTicks64();
+        if (saver_due(&shell)) {
+            shell.saver = true;
+            redraw = true;
+        }
+        if (shell.sleep_at && now >= shell.sleep_at) {
+            shell.power_request = FOS_EXIT_POWEROFF;
+            shell.running = false;
+        } else if (shell.sleep_at && !shell.sleep_warned && shell.sleep_at - now <= 60000) {
+            shell.sleep_warned = true;
+            shell.saver = false;
+            shell.last_input = now;
+            notice(&shell, "Uyku zamanlayıcısı: cihaz 1 dakika sonra kapanacak.");
+            redraw = true;
+        }
         if (browsing && now - shell.last_library_check >= 1000) {
             shell.last_library_check = now;
             redraw = library_refresh(&shell.library, FILE_ROWS) || redraw;

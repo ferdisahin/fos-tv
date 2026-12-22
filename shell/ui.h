@@ -53,16 +53,15 @@ static const Shortcut shortcuts[] = {
     {"Müzik", ICON_NOTE, PAGE_MUSIC, 0, {92, 54, 146, 245}, {46, 28, 82, 245}},
     {"Canlı TV", ICON_TV, PAGE_TV, 0, {34, 84, 140, 245}, {18, 40, 76, 245}},
     {"Dosyalar", ICON_FOLDER, PAGE_FILES, 0, {30, 104, 98, 245}, {16, 52, 54, 245}},
-    {"Ağ", ICON_GLOBE, PAGE_SETTINGS, 2, {56, 62, 116, 245}, {30, 32, 64, 245}},
+    {"Ağ", ICON_WIFI, PAGE_SETTINGS, 0, {56, 62, 116, 245}, {30, 32, 64, 245}},
     {"Görüntü", ICON_DISPLAY, PAGE_SETTINGS, 3, {50, 50, 60, 245}, {30, 30, 37, 245}},
-    {"Performans", ICON_GAUGE, PAGE_SETTINGS, 0, {50, 50, 60, 245}, {30, 30, 37, 245}},
-    {"Güç", ICON_POWER, PAGE_SETTINGS, 4, {50, 50, 60, 245}, {30, 30, 37, 245}},
+    {"Bluetooth", ICON_BLUETOOTH, PAGE_SETTINGS, 1, {50, 50, 60, 245}, {30, 30, 37, 245}},
+    {"Güç", ICON_POWER, PAGE_SETTINGS, 7, {50, 50, 60, 245}, {30, 30, 37, 245}},
 };
 #define SHORTCUT_COUNT ((int)(sizeof(shortcuts) / sizeof(shortcuts[0])))
 
-static const char *preferences[] = {"Otomatik", "Hafif", "Standart"};
-static const char *settings_tabs[] = {"Performans", "Sistem", "Ağ ve Depolama", "Görüntü", "Güç"};
-static const Icon settings_icons[] = {ICON_GAUGE, ICON_CHIP, ICON_GLOBE, ICON_DISPLAY, ICON_POWER};
+static void draw_settings(Shell *shell);
+static float item_scroll_target(const Shell *shell);
 
 static void fill(SDL_Renderer *renderer, int x, int y, int w, int h, SDL_Color color) {
     SDL_Rect area = {x, y, w, h};
@@ -273,7 +272,9 @@ static void nav_place(Shell *shell, int index, float *x, float *width) {
 
 static float dim_target(const Shell *shell) {
     bool scenic = shell->page == PAGE_HOME || shell->page == PAGE_FILMS;
-    return !scenic ? 0.62f : scroll_target(shell) > 0 ? 0.55f : 0;
+    static const float base[] = {0, 0.35f, 0.72f};
+    float dim = !scenic ? 0.62f : scroll_target(shell) > 0 ? 0.55f : 0;
+    return fmaxf(dim, base[shell->options.backdrop]);
 }
 
 static float list_target(const Shell *shell) {
@@ -288,7 +289,7 @@ static void motion_step(Shell *shell, bool jump) {
     struct { Spring *spring; float target; float rest; } moves[] = {
         {&shell->nav_x, nav_x, 0.2f}, {&shell->nav_w, nav_w, 0.2f},
         {&shell->scroll, scroll_target(shell), 0.2f}, {&shell->dim, dim_target(shell), 0.004f},
-        {&shell->list_y, list_target(shell), 0.2f},
+        {&shell->list_y, list_target(shell), 0.2f}, {&shell->item_scroll, item_scroll_target(shell), 0.2f},
         {&shell->continue_x, slide_target(shell, ROW_CONTINUE), 0.2f},
         {&shell->recent_x, slide_target(shell, ROW_RECENT), 0.2f},
     };
@@ -388,6 +389,15 @@ static void film_card(Shell *shell, int index, float x, float y, int w, int h, f
     if (resume) progress(shell, x + 15, y + h - 12, room, resume->position / resume->duration);
 }
 
+static void clock_text(const Shell *shell, char *value, size_t size) {
+    time_t now = time(NULL);
+    struct tm *local = localtime(&now);
+    if (!local) snprintf(value, size, "--:--");
+    else if (shell->options.clock12)
+        snprintf(value, size, "%s %d:%02d", local->tm_hour < 12 ? "ÖÖ" : "ÖS", local->tm_hour % 12 ? local->tm_hour % 12 : 12, local->tm_min);
+    else snprintf(value, size, "%02d:%02d", local->tm_hour, local->tm_min);
+}
+
 /* Navigation bar */
 
 static void draw_nav(Shell *shell) {
@@ -425,10 +435,8 @@ static void draw_nav(Shell *shell) {
         text(shell, FONT_SMALL, tabs[i].name, x + 47, 41, 0, 0, color, 1);
     }
 
-    char clock[32] = "--:--";
-    time_t now = time(NULL);
-    struct tm *local = localtime(&now);
-    if (local) strftime(clock, sizeof(clock), "%H:%M", local);
+    char clock[32];
+    clock_text(shell, clock, sizeof(clock));
     x = PAGE_RIGHT - text(shell, FONT_CLOCK, clock, PAGE_RIGHT, 41, 1, 0, white, 1) - 18;
     if (shell->muted || shell->volume < 100) {
         if (shell->muted) snprintf(clock, sizeof(clock), "Sessiz");
@@ -603,148 +611,6 @@ static void draw_tv(Shell *shell) {
     art_icon(&shell->art, ICON_TV, PAGE_X + 32, FILE_TOP + 40, 40, soft, 1);
     text(shell, FONT_HEAD, "Henüz yayın kaynağı eklenmedi", PAGE_X + 100, FILE_TOP + 47, 0, 0, white, 1);
     text(shell, FONT_SMALL, "Canlı yayın desteği sonraki sürümlerde gelecek.", PAGE_X + 100, FILE_TOP + 75, 0, 0, muted, 1);
-}
-
-/* Settings */
-
-#define SIDE_X 372
-#define SIDE_W 852
-
-static void info_card(Shell *shell, int slot, float y, Icon icon, const char *title, const char *value) {
-    float x = SIDE_X + 434.0f * (slot % 2);
-    y += 88.0f * (float)(slot / 2);
-    panel(shell, x, y, 418, 76, 16, 0, 0, 1);
-    art_icon(&shell->art, icon, x + 24, y + 23, 30, white, 1);
-    text(shell, FONT_BODY, title, x + 76, y + 26, 0, 320, white, 1);
-    text(shell, FONT_SMALL, value, x + 76, y + 52, 0, 320, soft, 1);
-}
-
-static void draw_performance(Shell *shell) {
-    static const char *notes[] = {"Donanıma göre ayarlar", "Animasyonlar kapalı", "Tüm animasyonlar"};
-    static const Icon icons[] = {ICON_GAUGE, ICON_LEAF, ICON_BOLT};
-    text(shell, FONT_CLOCK, "Performans Modu", SIDE_X, 140, 0, 0, white, 1);
-    for (int i = 0; i < PERFORMANCE_COUNT; ++i) {
-        float x = SIDE_X + 289.0f * i;
-        bool active = i == (int)shell->preference;
-        panel(shell, x, 172, 274, 150, 18, 0, 0, 1);
-        if (active) art_shape(&shell->art, SPRITE_RING, x, 172, 274, 150, 18, white, white, 0, shell->row ? 1 : 0.5f);
-        art_icon(&shell->art, icons[i], x + 26, 196, 36, active ? amber : soft, 1);
-        text(shell, FONT_HEAD, preferences[i], x + 26, 260, 0, 0, active ? white : soft, 1);
-        text(shell, FONT_SMALL, notes[i], x + 26, 289, 0, 230, muted, 1);
-    }
-    text(shell, FONT_CLOCK, "Durum", SIDE_X, 366, 0, 0, white, 1);
-    info_card(shell, 0, 394, ICON_GAUGE, "Etkin Profil", shell->lite ? "Hafif" : "Standart");
-    info_card(shell, 1, 394, ICON_BOLT, "Animasyonlar", shell->lite ? "Kapalı" : "Açık");
-    text(shell, FONT_SMALL, SDL_AtomicGet(&shell->writer.failed) ? "Ayar kaydedilemedi." :
-         "Modu değiştirmek için sol ve sağ tuşlarını kullan.", SIDE_X, 502, 0, 0, muted, 1);
-}
-
-static void draw_system(Shell *shell) {
-    const SystemInfo *info = &shell->system;
-    char value[160];
-    text(shell, FONT_CLOCK, "Sistem", SIDE_X, 140, 0, 0, white, 1);
-    info_card(shell, 0, 172, ICON_CHIP, "Cihaz", info->model);
-    snprintf(value, sizeof(value), "%ld / %ld MB kullanımda", info->memory_total_mb - info->memory_available_mb, info->memory_total_mb);
-    info_card(shell, 1, 172, ICON_DISK, "Bellek", value);
-    if (info->temperature_c >= 0) snprintf(value, sizeof(value), "%.1f °C", info->temperature_c);
-    else snprintf(value, sizeof(value), "Bilinmiyor");
-    info_card(shell, 2, 172, ICON_HEAT, "İşlemci Sıcaklığı", value);
-    long uptime = info->uptime_s >= 0 ? (long)info->uptime_s : 0;
-    snprintf(value, sizeof(value), "%ld sa %ld dk", uptime / 3600, uptime / 60 % 60);
-    info_card(shell, 3, 172, ICON_CLOCK, "Çalışma Süresi", value);
-    info_card(shell, 4, 172, ICON_GEAR, "Linux Çekirdeği", info->kernel);
-    info_card(shell, 5, 172, ICON_INFO, "FOS Sürümü", FOS_VERSION);
-}
-
-static void draw_network(Shell *shell) {
-    const SystemInfo *info = &shell->system;
-    char value[128];
-    text(shell, FONT_CLOCK, "Ağ", SIDE_X, 140, 0, 0, white, 1);
-    info_card(shell, 0, 172, ICON_GLOBE, "IP Adresi", info->address);
-    info_card(shell, 1, 172, ICON_INFO, "Ağ Arayüzü", info->interface_name[0] ? info->interface_name : "Bağlı değil");
-    text(shell, FONT_CLOCK, "Depolama", SIDE_X, 292, 0, 0, white, 1);
-    panel(shell, SIDE_X, 324, SIDE_W, 104, 16, 0, 0, 1);
-    art_icon(&shell->art, ICON_DISK, SIDE_X + 24, 347, 30, white, 1);
-    text(shell, FONT_BODY, "Veri Depolaması", SIDE_X + 76, 350, 0, 0, white, 1);
-    double ratio = 0;
-    if (info->storage_available_gb < 0) {
-        snprintf(value, sizeof(value), "Bilinmiyor");
-    } else {
-        snprintf(value, sizeof(value), "%.1f GB boş / %.1f GB", info->storage_available_gb, info->storage_total_gb);
-        if (info->storage_total_gb > 0) ratio = 1 - info->storage_available_gb / info->storage_total_gb;
-    }
-    text(shell, FONT_SMALL, value, SIDE_X + 76, 376, 0, 0, soft, 1);
-    progress(shell, SIDE_X + 76, 402, SIDE_W - 104, ratio);
-}
-
-static const char *display_driver(const Shell *shell) {
-    if (shell->remote.enabled) return "FOS native";
-    const char *driver = SDL_GetCurrentVideoDriver();
-    return driver ? driver : "unknown";
-}
-
-static void draw_display(Shell *shell) {
-    char value[128];
-    int width = 0, height = 0;
-    SDL_GetRendererOutputSize(shell->renderer, &width, &height);
-    text(shell, FONT_CLOCK, "Görüntü", SIDE_X, 140, 0, 0, white, 1);
-    snprintf(value, sizeof(value), "%d × %d", width, height);
-    info_card(shell, 0, 172, ICON_DISPLAY, "Ekran Çözünürlüğü", value);
-    info_card(shell, 1, 172, ICON_GEAR, "Görüntü Sürücüsü", display_driver(shell));
-    info_card(shell, 2, 172, ICON_CHIP, "Grafik Motoru", shell->info.name ? shell->info.name : "Bilinmiyor");
-    snprintf(value, sizeof(value), "%.1f ms", shell->last_frame_ms);
-    info_card(shell, 3, 172, ICON_GAUGE, "Son Kare Çizimi", value);
-    snprintf(value, sizeof(value), "%d", SDL_GetCPUCount());
-    info_card(shell, 4, 172, ICON_BOLT, "İşlemci Çekirdeği", value);
-}
-
-static void draw_power(Shell *shell) {
-    static const char *actions[] = {"Kapat", "Yeniden Başlat"};
-    static const char *notes[] = {"Cihazı güvenle kapatır", "Cihazı yeniden başlatır"};
-    static const Icon icons[] = {ICON_POWER, ICON_RESTART};
-    bool confirm = shell->power_confirm;
-    text(shell, FONT_CLOCK, confirm ? actions[shell->power_selection] : "Güç", SIDE_X, 140, 0, 0, white, 1);
-    if (confirm) text(shell, FONT_BODY, "Bu işlemi onaylıyor musun?", SIDE_X, 176, 0, 0, soft, 1);
-    for (int i = 0; i < 2; ++i) {
-        float x = SIDE_X + 434.0f * i, y = confirm ? 208 : 172;
-        bool active = shell->row > 0 && (confirm ? shell->power_confirm_yes == (i == 1) : shell->power_selection == i);
-        SDL_Color color = active ? ink : white;
-        panel(shell, x, y, 418, 92, 18, active ? 1 : 0, 0.01f, 1);
-        if (confirm) {
-            text(shell, FONT_HEAD, i ? "Onayla" : "Vazgeç", x + 209, y + 46, 0.5f, 0, color, 1);
-        } else {
-            art_icon(&shell->art, icons[i], x + 26, y + 29, 34, color, 1);
-            text(shell, FONT_HEAD, actions[i], x + 84, y + 34, 0, 0, color, 1);
-            text(shell, FONT_SMALL, notes[i], x + 84, y + 61, 0, 0, active ? (SDL_Color){88, 88, 96, 255} : muted, 1);
-        }
-    }
-}
-
-static void draw_settings(Shell *shell) {
-    text(shell, FONT_HERO, "Ayarlar", PAGE_X - 2, 142, 0, 0, white, 1);
-    text(shell, FONT_BODY, "Cihazını kişiselleştir", PAGE_X + 3, 192, 0, 0, soft, 1);
-    for (int i = 0; i < SETTINGS_COUNT; ++i) panel(shell, PAGE_X, 236 + 58.0f * i, 276, 50, 14, 0, 0, 0.85f);
-    float marker = shell->list_y.value, focus = shell->row > 0 ? (shell->old_row > 0 ? 1 : shell->focus_ease) : 0;
-    if (shell->settings_tab == 4) focus = 0; /* The power buttons carry the focus instead. */
-    if (focus < 0.99f)
-        art_shape(&shell->art, SPRITE_PANEL, PAGE_X, marker, 276, 50, 14, (SDL_Color){70, 70, 80, 235},
-                  (SDL_Color){58, 58, 67, 235}, 0, 1);
-    if (focus > 0.01f) panel(shell, PAGE_X, marker, 276, 50, 14, 1, 0, focus);
-    for (int i = 0; i < SETTINGS_COUNT; ++i) {
-        float y = 236 + 58.0f * i;
-        bool covered = focus > 0.5f && fabsf(marker - y) < 26;
-        SDL_Color color = covered ? ink : white;
-        art_icon(&shell->art, settings_icons[i], PAGE_X + 20, y + 13, 24, color, 1);
-        text(shell, FONT_BODY, settings_tabs[i], PAGE_X + 62, y + 25, 0, 0, color, 1);
-        if (covered) art_icon(&shell->art, ICON_CHEVRON, PAGE_X + 246, y + 17, 16, color, 1);
-    }
-    switch (shell->settings_tab) {
-        case 0: draw_performance(shell); break;
-        case 1: draw_system(shell); break;
-        case 2: draw_network(shell); break;
-        case 3: draw_display(shell); break;
-        default: draw_power(shell); break;
-    }
 }
 
 /* Player */

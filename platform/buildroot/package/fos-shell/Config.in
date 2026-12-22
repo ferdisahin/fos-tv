@@ -3,6 +3,7 @@ config BR2_PACKAGE_FOS_SHELL
 	depends on BR2_PACKAGE_SDL2_KMSDRM
 	select BR2_PACKAGE_SDL2_TTF
 	select BR2_PACKAGE_DEJAVU
+	select BR2_PACKAGE_DBUS
 	help
 	  Native TV launcher running directly on the Linux graphics device.
 

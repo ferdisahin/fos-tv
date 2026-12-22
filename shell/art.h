@@ -30,7 +30,8 @@ ASSET(font_display, "display.otf");
 typedef enum {
     ICON_HOME, ICON_FILM, ICON_NOTE, ICON_TV, ICON_FOLDER, ICON_GEAR, ICON_PLAY, ICON_INFO, ICON_POWER,
     ICON_RESTART, ICON_GLOBE, ICON_DISPLAY, ICON_GAUGE, ICON_CHIP, ICON_CLOCK, ICON_CHEVRON, ICON_DISK,
-    ICON_HEAT, ICON_BOLT, ICON_FILE, ICON_LEAF
+    ICON_HEAT, ICON_BOLT, ICON_FILE, ICON_LEAF, ICON_WIFI, ICON_WIFI_FAIR, ICON_WIFI_WEAK, ICON_BLUETOOTH,
+    ICON_SPEAKER, ICON_LOCK, ICON_CHECK, ICON_KEYBOARD, ICON_MOON
 } Icon;
 
 typedef enum { SPRITE_PANEL, SPRITE_RING, SPRITE_GLOW, SPRITE_ICON } SpriteKind;
@@ -95,6 +96,13 @@ static float sd_path(float x, float y, const float *points, int count) {
     return distance;
 }
 #define PATH(x, y, ...) sd_path(x, y, (const float[]){__VA_ARGS__}, (int)(sizeof((const float[]){__VA_ARGS__}) / sizeof(float) / 2))
+
+/* Distance to an arc that opens half an angle to both sides of the direction given by along and across. */
+static float sd_arc(float along, float across, float radius, float half) {
+    across = fabsf(across);
+    if (atan2f(across, along) <= half) return fabsf(hypotf(along, across) - radius);
+    return hypotf(along - radius * cosf(half), across - radius * sinf(half));
+}
 
 static float sd_icon(int icon, float x, float y) {
     const float s = 1.9f; /* Half of the stroke width. */
@@ -175,6 +183,29 @@ static float sd_icon(int icon, float x, float y) {
         case ICON_LEAF:
             d = fabsf(fmaxf(sd_circle(x + 5, y + 5, 21), sd_circle(x - 5, y - 5, 21)));
             return fminf(d, sd_line(x, y, -18, 18, 7, -7)) - s;
+        case ICON_WIFI:
+        case ICON_WIFI_FAIR:
+        case ICON_WIFI_WEAK:
+            d = fminf(sd_circle(x, y - 15, 1.5f), sd_arc(15 - y, x, 11, 0.8f));
+            if (icon != ICON_WIFI_WEAK) d = fminf(d, sd_arc(15 - y, x, 20, 0.8f));
+            if (icon == ICON_WIFI) d = fminf(d, sd_arc(15 - y, x, 29, 0.8f));
+            return d - s;
+        case ICON_BLUETOOTH:
+            return PATH(x, y, -11, -10, 10, 10, 0, 20, 0, -20, 10, -10, -11, 10) - s;
+        case ICON_SPEAKER:
+            d = PATH(x, y, -20, -7, -11, -7, 1, -17, 1, 17, -11, 7, -20, 7, -20, -7);
+            return fminf(d, fminf(sd_arc(x - 1, y, 9, 0.75f), sd_arc(x - 1, y, 18, 0.75f))) - s;
+        case ICON_LOCK:
+            d = fabsf(sd_box(x, y - 8, 15, 12, 3));
+            return fminf(d, fmaxf(fabsf(sd_box(x, y + 6, 9, 14, 9)), y + 4)) - s;
+        case ICON_CHECK:
+            return PATH(x, y, -15, 1, -5, 11, 16, -11) - s - 0.6f;
+        case ICON_KEYBOARD:
+            d = fminf(fabsf(sd_box(x, y, 21, 14, 3)), sd_line(x, y, -8, 7, 8, 7));
+            for (int i = -1; i <= 1; ++i) d = fminf(d, sd_circle(x - 10.0f * i, y + 4, 0.4f));
+            return d - s;
+        case ICON_MOON:
+            return fabsf(fmaxf(r - 18, 15 - hypotf(x - 9, y + 7))) - s;
         default:
             d = PATH(x, y, 5, -20, -14, -20, -14, 20, 14, 20, 14, -11, 5, -20);
             return fminf(d, PATH(x, y, 5, -20, 5, -11, 14, -11)) - s;

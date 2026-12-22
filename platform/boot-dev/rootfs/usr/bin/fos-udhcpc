@@ -1,22 +1,42 @@
 #!/bin/sh
 set -eu
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+umask 022
+case "$interface" in eth*) metric=0 ;; *) metric=600 ;; esac
+
+# The cable's name servers come first, then those of Wi-Fi.
+write_resolver() {
+    cat /run/fos/dns.eth0 /run/fos/dns.wlan0 2>/dev/null | awk '!seen[$0]++' > /run/fos/resolv.new || true
+    cat /run/fos/resolv.new > /run/fos/resolv.conf
+    rm -f /run/fos/resolv.new
+}
+
 case "${1:-}" in
     deconfig)
-        ifconfig "$interface" 0.0.0.0
-        ip route del default dev "$interface" 2>/dev/null || true
-        : > /run/fos/resolv.conf
+        ip addr flush dev "$interface" 2>/dev/null || ifconfig "$interface" 0.0.0.0
+        rm -f "/run/fos/dns.$interface"
+        write_resolver
         ;;
     bound|renew)
-        ifconfig "$interface" "$ip" netmask "${subnet:-255.255.255.0}" up
+        mask=${subnet:-255.255.255.0}
+        ifconfig "$interface" "$ip" netmask "$mask" up
+        if [ "$metric" -gt 0 ]; then
+            eval "$(ipcalc -n -p "$ip" "$mask")"
+            ip route del "$NETWORK/$PREFIX" dev "$interface" 2>/dev/null || true
+            ip route add "$NETWORK/$PREFIX" dev "$interface" src "$ip" metric "$metric" 2>/dev/null || true
+        fi
         if [ -n "${router:-}" ]; then
             set -- $router
-            ip route replace default via "$1" dev "$interface"
+            if [ "$metric" -gt 0 ]; then
+                ip route del default dev "$interface" 2>/dev/null || true
+                ip route add default via "$1" dev "$interface" metric "$metric"
+            else
+                ip route replace default via "$1" dev "$interface"
+            fi
         fi
-        if [ -n "${dns:-}" ]; then
-            : > /run/fos/resolv.conf
-            for server in $dns; do printf 'nameserver %s\n' "$server" >> /run/fos/resolv.conf; done
-        fi
+        : > "/run/fos/dns.$interface"
+        for server in ${dns:-}; do printf 'nameserver %s\n' "$server" >> "/run/fos/dns.$interface"; done
+        write_resolver
         printf 'FOS_NETWORK_READY %s %s at ' "$interface" "$ip" >> /run/fos/network.log
         cat /proc/uptime >> /run/fos/network.log
         ;;

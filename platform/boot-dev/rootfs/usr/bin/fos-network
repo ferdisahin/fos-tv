@@ -1,60 +1,127 @@
 #!/bin/sh
+# Keep the cable and Wi-Fi connected. The cable is preferred while both are up.
 set -eu
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+umask 077
 log=/run/fos/network.log
-wifi=/var/lib/fos/settings/wpa_supplicant.conf
-dhcp_pid=
-wifi_pid=
-interface=
-cleanup() {
-    [ -z "$dhcp_pid" ] || kill "$dhcp_pid" 2>/dev/null || true
-    if [ -n "$wifi_pid" ] && [ "$(cat "/proc/$wifi_pid/comm" 2>/dev/null || true)" = wpa_supplicant ]; then
-        kill "$wifi_pid" 2>/dev/null || true
+settings=/var/lib/fos/settings
+profile=$settings/wpa_supplicant.conf
+control=/run/fos/wpa
+cable_dhcp=
+wifi_dhcp=
+wpa=
+network=
+misses=0
+
+running() { [ -n "$1" ] && kill -0 "$1" 2>/dev/null; }
+
+lease() {
+    printf 'FOS_NETWORK_INTERFACE %s\n' "$1" >> "$log"
+    udhcpc -f -i "$1" -s /usr/bin/fos-udhcpc -x "hostname:fos-tv" >> "$log" 2>&1 &
+}
+
+release() {
+    if [ -n "$2" ]; then
+        kill "$2" 2>/dev/null || true
+        wait "$2" 2>/dev/null || true
     fi
-    wifi_pid=
-    rm -f /run/fos/wpa.pid
-    [ -z "$interface" ] || ifconfig "$interface" 0.0.0.0 2>/dev/null || true
-    if [ "$interface" = wlan0 ]; then ip link set wlan0 down 2>/dev/null || true; fi
-    : > /run/fos/resolv.conf
+    interface=$1 /usr/bin/fos-udhcpc deconfig 2>/dev/null || true
+}
+
+stop_wifi() {
+    release wlan0 "$wifi_dhcp"
+    wifi_dhcp=
+    if running "$wpa"; then
+        kill "$wpa" 2>/dev/null || true
+        wait "$wpa" 2>/dev/null || true
+    fi
+    wpa=
+    network=
+    ip link set wlan0 down 2>/dev/null || true
+}
+
+cleanup() {
+    [ -z "$wpa" ] || stop_wifi
+    release eth0 "$cable_dhcp"
 }
 trap cleanup EXIT
 trap 'exit 0' INT TERM
-if [ -s "$wifi" ]; then /sbin/modprobe brcmfmac 2>/dev/null || true; fi
-while :; do
+
+wifi_enabled() {
+    value=1
+    [ ! -r "$settings/wifi" ] || read -r value < "$settings/wifi" || true
+    [ "$value" != 0 ]
+}
+
+# The settings page adds networks through the control socket, so the profile must be writable.
+prepare_profile() {
+    if [ ! -s "$profile" ]; then
+        printf 'ctrl_interface=%s\nupdate_config=1\ncountry=TR\n' "$control" > "$profile.new"
+        mv -f "$profile.new" "$profile"
+    elif ! grep -q '^update_config=1' "$profile"; then
+        {
+            printf 'update_config=1\n'
+            sed '/^[[:space:]]*update_config[[:space:]]*=/d' "$profile"
+        } > "$profile.new"
+        mv -f "$profile.new" "$profile"
+    fi
+}
+
+check_wifi() {
+    if ! wifi_enabled || [ ! -e /sys/class/net/wlan0 ]; then
+        [ -z "$wpa" ] || stop_wifi
+        return 0
+    fi
+    if ! running "$wpa"; then
+        [ -z "$wpa" ] || stop_wifi
+        for block in /sys/class/rfkill/rfkill*; do
+            [ "$(cat "$block/type" 2>/dev/null)" != wlan ] || echo 0 > "$block/soft" 2>/dev/null || true
+        done
+        prepare_profile
+        mkdir -p "$control"
+        rm -f "$control/wlan0"
+        ip link set wlan0 up 2>/dev/null || true
+        wpa_supplicant -i wlan0 -c "$profile" >> /run/fos/wifi.log 2>&1 &
+        wpa=$!
+        return 0
+    fi
+    status=$(wpa_cli -p "$control" -i wlan0 status 2>/dev/null || true)
+    joined=$(printf '%s\n' "$status" | sed -n 's/^ssid=//p')
+    case "$status" in *wpa_state=COMPLETED*) misses=0 ;; *) misses=$((misses + 1)); joined= ;; esac
+    if [ -n "$joined" ]; then
+        if [ "$joined" != "$network" ] || ! running "$wifi_dhcp"; then
+            release wlan0 "$wifi_dhcp"
+            network=$joined
+            lease wlan0
+            wifi_dhcp=$!
+        fi
+    elif [ -n "$wifi_dhcp" ] && [ "$misses" -ge 3 ]; then
+        release wlan0 "$wifi_dhcp"
+        wifi_dhcp=
+        network=
+    fi
+}
+
+check_cable() {
     ip link set eth0 up 2>/dev/null || true
-    carrier=$(cat /sys/class/net/eth0/carrier 2>/dev/null || true)
-    if [ "$carrier" = 1 ]; then
-        wanted=eth0
-    elif [ -s "$wifi" ] && [ -e /sys/class/net/wlan0 ]; then
-        wanted=wlan0
-    else
-        wanted=
-    fi
-    if [ "$wanted" != "$interface" ]; then
-        cleanup
-        if [ -n "$dhcp_pid" ]; then wait "$dhcp_pid" 2>/dev/null || true; fi
-        dhcp_pid=
-        interface=$wanted
-        if [ "$interface" = wlan0 ]; then
-            ip link set wlan0 up
-            mkdir -p /run/fos/wpa
-            if ! wpa_supplicant -B -i wlan0 -c "$wifi" -P /run/fos/wpa.pid -f /run/fos/wifi.log; then
-                echo 'FOS_WIFI_START_FAILED' >> "$log"
-                interface=
-            elif [ -r /run/fos/wpa.pid ]; then
-                read -r wifi_pid < /run/fos/wpa.pid
-            fi
+    if [ "$(cat /sys/class/net/eth0/carrier 2>/dev/null || true)" = 1 ]; then
+        if ! running "$cable_dhcp"; then
+            lease eth0
+            cable_dhcp=$!
         fi
-        if [ -n "$interface" ]; then
-            printf 'FOS_NETWORK_INTERFACE %s\n' "$interface" >> "$log"
-            udhcpc -f -i "$interface" -s /usr/bin/fos-udhcpc -x hostname:fos-tv >> "$log" 2>&1 &
-            dhcp_pid=$!
-        fi
-    elif [ -n "$dhcp_pid" ] && ! kill -0 "$dhcp_pid" 2>/dev/null; then
-        wait "$dhcp_pid" 2>/dev/null || true
-        cleanup
-        dhcp_pid=
-        interface=
+    elif [ -n "$cable_dhcp" ]; then
+        release eth0 "$cable_dhcp"
+        cable_dhcp=
     fi
-    sleep 2
+}
+
+# Both links may be on the same network. Answer ARP only on the interface that owns the address.
+echo 1 > /proc/sys/net/ipv4/conf/all/arp_ignore 2>/dev/null || true
+echo 2 > /proc/sys/net/ipv4/conf/all/arp_announce 2>/dev/null || true
+if wifi_enabled; then /sbin/modprobe brcmfmac 2>/dev/null || true; fi
+while :; do
+    check_cable
+    check_wifi
+    sleep 2 &
+    wait $! || true
 done

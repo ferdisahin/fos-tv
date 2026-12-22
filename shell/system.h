@@ -136,7 +136,7 @@ static PerformancePreference settings_load(void) {
     return valid ? (PerformancePreference)value : PERFORMANCE_AUTO;
 }
 
-static bool settings_save_number(const char *name, int value) {
+static bool settings_save_text(const char *name, const char *value) {
     char directory[PATH_MAX], path[PATH_MAX], temporary[PATH_MAX];
     if (!settings_directory(directory, sizeof(directory), true) ||
         snprintf(path, sizeof(path), "%s/%s", directory, name) >= (int)sizeof(path) ||
@@ -151,7 +151,7 @@ static bool settings_save_number(const char *name, int value) {
         unlink(temporary);
         return false;
     }
-    bool ok = fprintf(file, "%d\n", value) >= 0;
+    bool ok = fprintf(file, "%s\n", value) >= 0;
     if (fflush(file) != 0 || fsync(fd) != 0) ok = false;
     if (fclose(file) != 0) ok = false;
     if (ok) ok = rename(temporary, path) == 0;
@@ -166,20 +166,39 @@ static bool settings_save_number(const char *name, int value) {
     return ok;
 }
 
+static bool settings_save_number(const char *name, int value) {
+    char text[16];
+    snprintf(text, sizeof(text), "%d", value);
+    return settings_save_text(name, text);
+}
+
+/* Read one line. Returns false, with an empty value, when the setting is missing. */
+static bool settings_text(const char *name, char *value, size_t size) {
+    char directory[PATH_MAX], path[PATH_MAX];
+    value[0] = '\0';
+    if (!settings_directory(directory, sizeof(directory), false) ||
+        snprintf(path, sizeof(path), "%s/%s", directory, name) >= (int)sizeof(path)) return false;
+    FILE *file = fopen(path, "r");
+    if (!file) return false;
+    if (!fgets(value, (int)size, file)) value[0] = '\0';
+    fclose(file);
+    value[strcspn(value, "\r\n")] = '\0';
+    return value[0] != '\0';
+}
+
+static int settings_number(const char *name, int fallback, int low, int high) {
+    char text[16], *end = NULL;
+    if (!settings_text(name, text, sizeof(text))) return fallback;
+    long value = strtol(text, &end, 10);
+    return end != text && *end == '\0' && value >= low && value <= high ? (int)value : fallback;
+}
+
 static bool settings_save(PerformancePreference preference) {
     return settings_save_number("performance", (int)preference);
 }
 
 static int settings_volume(void) {
-    char directory[PATH_MAX], path[PATH_MAX];
-    if (!settings_directory(directory, sizeof(directory), false) ||
-        snprintf(path, sizeof(path), "%s/volume", directory) >= (int)sizeof(path)) return 100;
-    FILE *file = fopen(path, "r");
-    if (!file) return 100;
-    int volume;
-    bool valid = fscanf(file, "%d", &volume) == 1 && volume >= 0 && volume <= 100;
-    fclose(file);
-    return valid ? volume : 100;
+    return settings_number("volume", 100, 0, 100);
 }
 
 #endif
