@@ -28,6 +28,7 @@ typedef struct {
     SDL_GLContext context;
     int output_width;
     int output_height;
+    bool swapped; /* SDL keeps red and blue the other way round. */
     GLuint framebuffer;
     GLuint picture;
     GLuint programs[5]; /* Films: normal, HDR10 (PQ) and HLG. Interface: normal and HDR10. */
@@ -46,7 +47,8 @@ typedef struct {
     X(void, glFramebufferTexture2D, (GLenum, GLenum, GLenum, GLuint, GLint)) X(void, glGenFramebuffers, (GLsizei, GLuint *)) \
     X(void, glGenTextures, (GLsizei, GLuint *)) X(GLenum, glGetError, (void)) X(void, glGetIntegerv, (GLenum, GLint *)) \
     X(void, glGetProgramiv, (GLuint, GLenum, GLint *)) X(void, glGetShaderInfoLog, (GLuint, GLsizei, GLsizei *, GLchar *)) \
-    X(void, glLinkProgram, (GLuint)) X(void, glShaderSource, (GLuint, GLsizei, const GLchar *const *, const GLint *)) \
+    X(void, glLinkProgram, (GLuint)) X(void, glReadPixels, (GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *)) \
+    X(void, glShaderSource, (GLuint, GLsizei, const GLchar *const *, const GLint *)) \
     X(void, glTexParameteri, (GLenum, GLenum, GLint)) X(void, glUseProgram, (GLuint)) \
     X(void, glVertexAttribPointer, (GLuint, GLint, GLenum, GLboolean, GLsizei, const void *)) \
     X(void, glViewport, (GLint, GLint, GLsizei, GLsizei))
@@ -69,29 +71,29 @@ static GLuint gpu_program(GpuVideo *gpu, int kind) {
         " light = mat3(1.6605, -0.1246, -0.0182, -0.5876, 1.1329, -0.1006, -0.0728, -0.0083, 1.1187) * light;"
         " return pow(clamp(light, 0.0, 1.0), vec3(1.0 / 2.2)); }";
     static const char *ends[] = {
-        "void main() { gl_FragColor = vec4(seen(), 1.0); }",
+        "void main() { gl_FragColor = vec4(seen(), 1.0).ORDER; }",
         "void main() { vec3 e = pow(clamp(seen(), 0.0, 1.0), vec3(1.0 / 78.84375));"
-        " gl_FragColor = vec4(show(pow(max(e - 0.8359375, 0.0) / (18.8515625 - 18.6875 * e), vec3(1.0 / 0.1593017578)) * 49.26), 1.0); }",
+        " gl_FragColor = vec4(show(pow(max(e - 0.8359375, 0.0) / (18.8515625 - 18.6875 * e), vec3(1.0 / 0.1593017578)) * 49.26), 1.0).ORDER; }",
         "void main() { vec3 e = clamp(seen(), 0.0, 1.0);"
         " vec3 light = mix(e * e / 3.0, (exp((e - 0.55991073) / 0.17883277) + 0.28466892) / 12.0, step(0.5, e));"
         " float y = dot(light, vec3(0.2627, 0.678, 0.0593));"
-        " gl_FragColor = vec4(show(light * pow(max(y, 0.0001), 0.2) * 4.926), 1.0); }",
+        " gl_FragColor = vec4(show(light * pow(max(y, 0.0001), 0.2) * 4.926), 1.0).ORDER; }",
     };
     static const char *plain =
         "#extension GL_OES_EGL_image_external : require\nprecision highp float; varying vec2 uv; uniform samplerExternalOES picture;"
         "vec3 seen() { return texture2D(picture, uv).rgb; }";
     /* The interface above a film. On a TV in HDR mode its white has the usual 203 nits. */
     static const char *layer = "precision highp float; varying vec2 uv; uniform sampler2D picture;";
-    static const char *flat = "void main() { gl_FragColor = texture2D(picture, uv); }";
+    static const char *flat = "void main() { gl_FragColor = texture2D(picture, uv).ORDER; }";
     static const char *raised =
-        "void main() { vec4 c = texture2D(picture, uv); vec3 light = pow(clamp(c.rgb / max(c.a, 0.001), 0.0, 1.0), vec3(2.2));"
+        "void main() { vec4 c = texture2D(picture, uv).ORDER; vec3 light = pow(clamp(c.rgb / max(c.a, 0.001), 0.0, 1.0), vec3(2.2));"
         " light = mat3(0.6274, 0.0691, 0.0164, 0.3293, 0.9195, 0.088, 0.0433, 0.0114, 0.8956) * light * 0.0203;"
         " light = pow(light, vec3(0.1593017578)); light = pow((0.8359375 + 18.8515625 * light) / (1.0 + 18.6875 * light), vec3(78.84375));"
         " gl_FragColor = vec4(light * c.a, c.a); }";
-    const char *source[] = {kind > 2 ? layer : plain, kind == 1 || kind == 2 ? bright : "", kind == 3 ? flat : kind == 4 ? raised : ends[kind]};
+    const char *source[] = {gpu->swapped ? "#define ORDER bgra\n" : "#define ORDER rgba\n", kind > 2 ? layer : plain, kind == 1 || kind == 2 ? bright : "", kind == 3 ? flat : kind == 4 ? raised : ends[kind]};
     GLuint program = gpu->glCreateProgram(), shaders[] = {gpu->glCreateShader(GL_VERTEX_SHADER), gpu->glCreateShader(GL_FRAGMENT_SHADER)};
     gpu->glShaderSource(shaders[0], 1, &vertex, NULL);
-    gpu->glShaderSource(shaders[1], 3, source, NULL);
+    gpu->glShaderSource(shaders[1], 4, source, NULL);
     for (int i = 0; i < 2; ++i) {
         gpu->glCompileShader(shaders[i]);
         gpu->glAttachShader(program, shaders[i]);
@@ -105,6 +107,35 @@ static GLuint gpu_program(GpuVideo *gpu, int kind) {
     gpu->glGetShaderInfoLog(shaders[1], sizeof(text), NULL, text);
     fprintf(stderr, "FOS_GPU_VIDEO_FAILED program=%d %s\n", kind, text);
     return 0;
+}
+
+/* The format that SDL reports for a texture is not always the one it uses, so look at a red one. */
+static bool gpu_swapped(GpuVideo *gpu, SDL_Renderer *renderer, SDL_GLContext before) {
+    SDL_Texture *texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET, 4, 4);
+    unsigned char pixel[4] = {0};
+    GLint name = 0;
+    SDL_GL_MakeCurrent(gpu->window, before);
+    if (texture && SDL_SetRenderTarget(renderer, texture) == 0) {
+        SDL_SetRenderDrawColor(renderer, 255, 0, 0, 255);
+        SDL_RenderClear(renderer);
+        SDL_SetRenderTarget(renderer, NULL);
+        SDL_RenderFlush(renderer);
+        if (SDL_GL_BindTexture(texture, NULL, NULL) == 0) {
+            gpu->glGetIntegerv(GL_TEXTURE_BINDING_2D, &name);
+            SDL_GL_UnbindTexture(texture);
+        }
+    }
+    SDL_GL_MakeCurrent(gpu->window, gpu->context);
+    if (name) {
+        gpu->glBindFramebuffer(GL_FRAMEBUFFER, gpu->framebuffer);
+        gpu->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, (GLuint)name, 0);
+        gpu->glReadPixels(1, 1, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+        gpu->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+    }
+    SDL_GL_MakeCurrent(gpu->window, before);
+    if (texture) SDL_DestroyTexture(texture);
+    SDL_GL_MakeCurrent(gpu->window, gpu->context);
+    return pixel[2] > pixel[0];
 }
 
 /* Needs the OpenGL ES drawing of SDL. Everything is drawn in a context of its own, so SDL keeps its state. */
@@ -135,8 +166,9 @@ static bool gpu_video_open(SDL_Renderer *renderer) {
     if (gpu->context) {
         static const GLfloat corners[] = {-1, -1, 1, -1, -1, 1, 1, 1};
         gpu->ready = true;
-        for (int i = 0; i < 5; ++i) gpu->ready = (gpu->programs[i] = gpu_program(gpu, i)) && gpu->ready;
         gpu->glGenFramebuffers(1, &gpu->framebuffer);
+        gpu->swapped = gpu_swapped(gpu, renderer, before);
+        for (int i = 0; i < 5; ++i) gpu->ready = (gpu->programs[i] = gpu_program(gpu, i)) && gpu->ready;
         gpu->glGenTextures(1, &gpu->picture);
         gpu->glGenTextures(1, &gpu->layer);
         gpu->glBindTexture(GL_TEXTURE_EXTERNAL_OES, gpu->picture);
@@ -148,7 +180,7 @@ static bool gpu_video_open(SDL_Renderer *renderer) {
         gpu->glEnableVertexAttribArray(0);
     }
     if (SDL_GL_MakeCurrent(gpu->window, before) != 0) gpu->ready = false;
-    fprintf(stderr, "FOS_GPU_VIDEO ready=%s %s\n", gpu->ready ? "yes" : "no", gpu->ready ? "" : SDL_GetError());
+    fprintf(stderr, "FOS_GPU_VIDEO ready=%s swapped=%s %s\n", gpu->ready ? "yes" : "no", gpu->swapped ? "yes" : "no", gpu->ready ? "" : SDL_GetError());
     return gpu->ready;
 }
 

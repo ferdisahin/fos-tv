@@ -17,6 +17,7 @@
 #include "player.h"
 #include "remote_client.h"
 #include "cec_input.h"
+#include "remote_keys.h"
 #include "sounds.h"
 #include "art.h"
 #include "catalog.h"
@@ -260,6 +261,7 @@ typedef struct {
     SDL_Window *window;
     SDL_Renderer *renderer;
     RemoteDisplay remote;
+    RemoteKeys remote_keys;
     CecInput cec;
     Sounds sounds;
     TTF_Font *fonts[FONT_COUNT];
@@ -270,6 +272,8 @@ typedef struct {
     Art art;
     SystemInfo system;
     Uint64 last_system_check;
+    Uint64 last_screen_check;
+    bool waits_for_screen;
     Uint64 last_library_check;
     Uint64 volume_changed_at;
     Library library;
@@ -718,6 +722,12 @@ static bool handle_library(Shell *shell, SDL_Keycode key) {
 
 static bool handle_key(Shell *shell, SDL_Keycode key) {
     if (key == SDLK_AC_BACK) key = SDLK_ESCAPE;
+    if (key == SDLK_APPLICATION) key = SDLK_MENU;
+    if (key == SDLK_POWER || key == SDLK_SLEEP) {
+        if (shell->player.active) playback_stop(shell);
+        dialog_confirm(shell, SET_POWEROFF, "Cihaz kapatılsın mı?", "", "Kapat");
+        return true;
+    }
     if (shell->dialog.kind && !shell->player.active) {
         bool typing = shell->dialog.kind == DIALOG_KEYBOARD || shell->dialog.kind == DIALOG_FORM;
         if (typing || (key != SDLK_HOME && key != SDLK_AC_HOME)) return dialog_key(shell, key);
@@ -756,7 +766,7 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
         shell->player_controls_until = SDL_GetTicks64() + 4000;
         if (key == SDLK_ESCAPE || key == SDLK_BACKSPACE || key == SDLK_AUDIOSTOP) playback_stop(shell);
         else if (shell->film.next_at && (is_enter(key) || key == SDLK_AUDIOPLAY)) film_play(shell, film_next(shell), false);
-        else if ((key == SDLK_UP || key == SDLK_DOWN) && !shell->player.failed) {
+        else if ((key == SDLK_UP || key == SDLK_DOWN || key == SDLK_MENU) && !shell->player.failed) {
             player_languages(&shell->player);
             shell->film.panel = true;
         }
@@ -767,6 +777,12 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
         } else if (is_enter(key)) player_toggle(&shell->player);
         else if (key == SDLK_LEFT) player_seek(&shell->player, -10);
         else if (key == SDLK_RIGHT) player_seek(&shell->player, 10);
+        else if (key == SDLK_AUDIOREWIND) player_seek(&shell->player, -30);
+        else if (key == SDLK_AUDIOFASTFORWARD) player_seek(&shell->player, 30);
+        else if (key == SDLK_AUDIONEXT && film_next(shell) >= 0) {
+            note_position(shell);
+            film_play(shell, film_next(shell), false);
+        }
         else return false;
         return true;
     }
@@ -909,6 +925,7 @@ static int init(Shell *shell, bool self_test, bool remote_mode) {
         const char *cec_device = getenv("FOS_CEC_DEVICE");
         if (cec_device && *cec_device && !cec_start(&shell->cec, cec_device))
             fprintf(stderr, "FOS_CEC_UNAVAILABLE device=%s\n", cec_device);
+        remote_keys_start(&shell->remote_keys);
         sounds_start(&shell->sounds, getenv("FOS_ALSA_DEVICE"));
     }
     return 0;
@@ -916,6 +933,7 @@ static int init(Shell *shell, bool self_test, bool remote_mode) {
 
 static void cleanup(Shell *shell) {
     cec_stop(&shell->cec);
+    remote_keys_stop(&shell->remote_keys);
     sounds_stop(&shell->sounds);
     shares_close(&shell->shares);
     live_stop(&shell->live);
@@ -979,6 +997,7 @@ static int core_test(Shell *shell) {
     if (cec_key(CEC_OP_UI_CMD_SELECT) != SDLK_RETURN || cec_key(CEC_OP_UI_CMD_BACK) != SDLK_ESCAPE ||
         cec_key(CEC_OP_UI_CMD_UP) != SDLK_UP || cec_key(CEC_OP_UI_CMD_DEVICE_ROOT_MENU) != SDLK_HOME ||
         cec_key(0x25) != SDLK_5 || cec_key(0xff) != SDLK_UNKNOWN) result = test_failed(__LINE__);
+    if (remote_key(KEY_OK) != SDLK_RETURN || remote_key(KEY_NUMERIC_9) != SDLK_9 || remote_key(KEY_ENTER) != SDLK_UNKNOWN) result = test_failed(__LINE__);
     CecInput remote = {.fd = -1, .physical = 0x2000, .logical = 4};
     struct cec_msg ask = {.len = 2, .msg = {0x04, CEC_MSG_GIVE_DEVICE_POWER_STATUS}}, answer;
     if (!cec_answer(&remote, &ask, &answer) || answer.msg[0] != 0x40 || answer.msg[2] != CEC_OP_POWER_STATUS_ON) result = test_failed(__LINE__);
@@ -1313,6 +1332,9 @@ int main(int argc, char **argv) {
         if (received) {
             if (event.type == SDL_QUIT) shell.running = false;
             else if (event.type == SDL_KEYDOWN || event.type == SDL_TEXTINPUT) {
+                /* SDL gives the same key for Play and for Play/Pause. Only the remote of the TV has a real Play. */
+                if (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_AUDIOPLAY && event.key.keysym.scancode && shell.player.active &&
+                    !shell.player.paused && !shell.player.finished && !shell.film.next_at) event.key.keysym.sym = SDLK_PAUSE;
                 shell.last_input = SDL_GetTicks64();
                 if (shell.saver) {
                     /* The key that wakes the screen does nothing else. */
@@ -1352,6 +1374,19 @@ int main(int argc, char **argv) {
         }
         if (playing && !shell.player.active) sounds_hold(&shell.sounds, false);
         Uint64 now = SDL_GetTicks64();
+#ifdef FOS_HAVE_GSTREAMER
+        /* A film waits while the TV is away, for example while it changes its input. */
+        if (now - shell.last_screen_check >= 500) {
+            shell.last_screen_check = now;
+            bool away = !screen_connected();
+            if (away && shell.player.active && !shell.tv.playing && !shell.player.paused && !shell.player.finished)
+                shell.waits_for_screen = player_toggle(&shell.player);
+            else if (!away && shell.waits_for_screen) {
+                shell.waits_for_screen = false;
+                if (shell.player.active && shell.player.paused) player_toggle(&shell.player);
+            }
+        }
+#endif
         if (saver_due(&shell)) {
             shell.saver = true;
             redraw = true;

@@ -789,6 +789,8 @@ static void tv_accept(Shell *shell, const Dialog *done) {
 
 static bool tv_playing_key(Shell *shell, SDL_Keycode key) {
     LiveUi *tv = &shell->tv;
+    if (key == SDLK_AUDIONEXT) key = SDLK_PAGEUP;
+    if (key == SDLK_AUDIOPREV) key = SDLK_PAGEDOWN;
     shell->player_controls_until = SDL_GetTicks64() + 5000;
     if (key == SDLK_ESCAPE || key == SDLK_BACKSPACE || key == SDLK_AUDIOSTOP) {
         if (tv->details && key != SDLK_AUDIOSTOP) tv->details = false;
@@ -796,7 +798,7 @@ static bool tv_playing_key(Shell *shell, SDL_Keycode key) {
     } else if (key == SDLK_UP || key == SDLK_DOWN || key == SDLK_PAGEUP || key == SDLK_PAGEDOWN) {
         int step = key == SDLK_UP || key == SDLK_PAGEUP ? 1 : -1;
         if (tv->shown_count > 1) tv_switch(shell, (tv->selected + step + tv->shown_count) % tv->shown_count, TV_ZAP_MS);
-    } else if (is_enter(key)) tv->details = !tv->details;
+    } else if (is_enter(key) || key == SDLK_MENU) tv->details = !tv->details;
     else if (key >= SDLK_0 && key <= SDLK_9) {
         if (tv->number < 10000) tv->number = tv->number * 10 + (int)(key - SDLK_0);
         tv->number_until = SDL_GetTicks64() + 1600;

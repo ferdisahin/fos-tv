@@ -121,14 +121,18 @@ while :; do
         fi
         if [ "$active_mode" = hdmi ] && [ "$(cat "$connected" 2>/dev/null || true)" != connected ]; then
             # A TV drops the connection for a moment when it changes its input or turns on.
-            for n in 1 2 3 4 5; do
+            # The shell stays as it is meanwhile, so that no page and no film is lost.
+            for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
                 sleep 1
+                kill -0 "$child" 2>/dev/null || break
                 [ "$(cat "$connected" 2>/dev/null || true)" != connected ] || break
             done
             if [ "$(cat "$connected" 2>/dev/null || true)" = connected ]; then
                 log FOS_HDMI_RETURNED
                 continue
             fi
+            # It may have ended with a request to turn the device off.
+            kill -0 "$child" 2>/dev/null || break
             log FOS_HDMI_DISCONNECTED
             stop_child
             disconnected=1

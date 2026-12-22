@@ -907,7 +907,7 @@ static bool panel_key(Shell *shell, SDL_Keycode key) {
         } else if (film->panel_row == PANEL_DELAY) {
             film->delay = fmax(-60, fmin(60, film->delay + step * 0.25));
         } else handle_key(shell, step < 0 ? SDLK_VOLUMEDOWN : SDLK_VOLUMEUP);
-    } else if (key == SDLK_ESCAPE || key == SDLK_BACKSPACE || is_enter(key)) film->panel = false;
+    } else if (key == SDLK_ESCAPE || key == SDLK_BACKSPACE || key == SDLK_MENU || is_enter(key)) film->panel = false;
     else return false;
     return true;
 }

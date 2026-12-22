@@ -193,6 +193,14 @@ static bool screen_commit(uint32_t frame, SDL_Rect area, uint32_t w, uint32_t h,
     return ok;
 }
 
+static bool screen_connected(void) {
+    if (!screen_video.ready) return true;
+    drmModeConnector *connector = drmModeGetConnectorCurrent(screen_video.fd, screen_video.connector);
+    bool connected = !connector || connector->connection != DRM_MODE_DISCONNECTED;
+    drmModeFreeConnector(connector);
+    return connected;
+}
+
 static double screen_mode_rate(const drmModeModeInfo *mode) {
     return mode->htotal && mode->vtotal ? mode->clock * 1000.0 / ((double)mode->htotal * mode->vtotal) : 0;
 }
