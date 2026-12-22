@@ -202,6 +202,7 @@ typedef struct {
     int backdrop;
     int clock12;
     int resume;
+    int match; /* Run the TV at the pace of the film. */
     int sounds; /* Play a sound for keys in the menus. */
     int web; /* Look up films on the web. */
     int zone;
@@ -511,6 +512,7 @@ static void draw(Shell *shell, const char *snapshot) {
         return;
     }
     shell->layer_ready = false;
+    if (!shell->player.active) screen_match(0);
 #endif
     draw_screen(shell);
 

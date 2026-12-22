@@ -16,7 +16,7 @@ enum {
     SET_SAVER, SET_BACKDROP, SET_PERFORMANCE, SET_NAME, SET_ZONE, SET_CLOCK, SET_RESUME, SET_CLEAR_HISTORY,
     SET_CLEAR_PICTURES, SET_RESET, SET_SLEEP, SET_POWEROFF, SET_RESTART, SET_SECRET, SET_PAIRING,
     SET_LIVE_SEARCH, SET_LIVE_CHANNEL, SET_LIVE_VIEW, SET_LIVE_LISTS, SET_LIVE_SOURCE, SET_LIVE_FILE, SET_LIVE_ADDRESS, SET_LIVE_GUIDE,
-    SET_FILM_SEARCH, SET_FILM_NAME, SET_SHARE_ADDRESS, SET_SHARE_FOLDER, SET_SHARE_USER, SET_SHARE_PASSWORD, SET_SHARE, SET_SHARE_FORM, SET_WEB, SET_SOUNDS
+    SET_FILM_SEARCH, SET_FILM_NAME, SET_SHARE_ADDRESS, SET_SHARE_FOLDER, SET_SHARE_USER, SET_SHARE_PASSWORD, SET_SHARE, SET_SHARE_FORM, SET_WEB, SET_SOUNDS, SET_MATCH
 };
 
 static const SDL_Color quiet_ink = {88, 88, 96, 255};
@@ -64,6 +64,10 @@ static void options_load(Shell *shell) {
     options->resume = settings_number("resume_row", 1, 0, 1);
     options->web = settings_number("film_web", 1, 0, 1);
     options->sounds = settings_number("key_sounds", 1, 0, 1);
+    options->match = settings_number("match_rate", 0, 0, 1);
+#ifdef FOS_HAVE_GSTREAMER
+    player_match = options->match;
+#endif
     options->zone = settings_number("zone", -1, 0, COUNT_OF(zones) - 1);
     if (!settings_text("device_name", options->name, sizeof(options->name)))
         snprintf(options->name, sizeof(options->name), "FOS TV");
@@ -242,6 +246,12 @@ static void build_display(Shell *shell) {
     item_add(shell, ITEM_ACTION, SET_BACKDROP, ICON_DISPLAY, "Arka Plan", backdrops[shell->options.backdrop]);
     item_add(shell, ITEM_ACTION, SET_PERFORMANCE, ICON_GAUGE, "Performans Modu", preferences[shell->preference]);
     item_add(shell, ITEM_NOTE, 0, 0, shell->lite ? "Şu an animasyonlar kapalı." : "Şu an animasyonlar açık.", NULL);
+#ifdef FOS_HAVE_GSTREAMER
+    if (screen_video.ready) {
+        item_add(shell, ITEM_TOGGLE, SET_MATCH, ICON_FILM, "TV'yi Filmin Hızına Geçir", NULL)->on = shell->options.match;
+        item_add(shell, ITEM_NOTE, 0, 0, "Filmler saniyede 24 karedir. Hareketler daha düzgün olur, ama ekran film başlarken ve biterken bir an kararır.", NULL);
+    }
+#endif
     item_add(shell, ITEM_SECTION, 0, 0, "Ekran Bilgisi", NULL);
     SDL_GetRendererOutputSize(shell->renderer, &width, &height);
     snprintf(value, sizeof(value), "%d × %d", width, height);
@@ -749,6 +759,13 @@ static void item_activate(Shell *shell, const Item *item) {
             option_save(shell, "resume_row", options->resume);
             refresh_continued(shell);
             break;
+        case SET_MATCH:
+            options->match = !options->match;
+            option_save(shell, "match_rate", options->match);
+#ifdef FOS_HAVE_GSTREAMER
+            player_match = options->match;
+#endif
+            break;
         case SET_SOUNDS:
             options->sounds = !options->sounds;
             option_save(shell, "key_sounds", options->sounds);
@@ -794,7 +811,7 @@ static void item_activate(Shell *shell, const Item *item) {
 
 static void settings_reset(Shell *shell) {
     static const char *names[] = {"performance", "volume", "screensaver", "backdrop", "clock12", "resume_row", "zone", "device_name", "audio_output",
-                                  "film_web", "key_sounds", "sound_language", "subtitle_language", "subtitle_size"};
+                                  "film_web", "key_sounds", "match_rate", "sound_language", "subtitle_language", "subtitle_size"};
     char directory[PATH_MAX], path[PATH_MAX];
     if (!settings_directory(directory, sizeof(directory), false)) return;
     for (int i = 0; i < COUNT_OF(names); ++i)

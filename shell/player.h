@@ -49,6 +49,7 @@ typedef struct {
     bool hardware_candidates;
     bool hardware_decoder;
     bool direct;
+    Uint64 hold_until; /* The TV is dark while it changes its mode. */
     bool layered;    /* The film has a layer of the display for itself, below the interface. */
     bool network;
     bool live;      /* The source sets the pace, so it must not be paused to fill a buffer. */
@@ -113,6 +114,9 @@ static char player_stream_agent[256];
 
 /* The next start must not use pictures without a copy, because that failed for this file. */
 static bool player_plain;
+
+/* Let the TV run at the pace of the film. */
+static bool player_match;
 
 static void player_stop(Player *player) {
 #ifdef FOS_HAVE_GSTREAMER
@@ -770,7 +774,7 @@ static bool player_uncopied(Player *player, SDL_Renderer *renderer, const GstVid
     player->transfer = transfer == GST_VIDEO_TRANSFER_SMPTE2084 ? 1 : transfer == GST_VIDEO_TRANSFER_ARIB_STD_B67 ? 2 : 0;
     /* HLG also looks right on a normal TV. */
     if (!player->network && (player->layered || !player->frames) && width < GST_VIDEO_INFO_WIDTH(info)) {
-        player->layered = screen_video_show(drm, gst_sample_get_buffer(sample), player->aspect, player->transfer == 1);
+        player->layered = screen_video_push(sample, drm, player->aspect, player->transfer == 1);
         if (!player->layered) screen_video_hide();
         width = player->layered ? width * 2 / 3 : width;
         height = player->layered ? height * 2 / 3 : height;
@@ -844,6 +848,14 @@ static bool player_sample(Player *player, SDL_Renderer *renderer, GstSample *sam
     GstCaps *caps = gst_sample_get_caps(sample);
     GstBuffer *buffer = gst_sample_get_buffer(sample);
     if (!caps || !buffer) return false;
+    if (player_match && !player->frames && !player->network) {
+        int up = 0, down = 1;
+        if (gst_structure_get_fraction(gst_caps_get_structure(caps, 0), "framerate", &up, &down) && up > 0 && down > 0 &&
+            screen_match((double)up / down)) {
+            player->hold_until = SDL_GetTicks64() + 1800;
+            gst_element_set_state(player->pipeline, GST_STATE_PAUSED);
+        }
+    }
     Uint64 begin = SDL_GetPerformanceCounter();
     bool uncopied = gst_video_is_dma_drm_caps(caps);
     if (uncopied && !gst_video_info_dma_drm_from_caps(&drm, caps)) return false;
@@ -967,6 +979,10 @@ static bool player_poll(Player *player, SDL_Renderer *renderer) {
         return true;
     }
 
+    if (player->hold_until && SDL_GetTicks64() >= player->hold_until) {
+        player->hold_until = 0;
+        if (!player->paused && !player->buffering) gst_element_set_state(player->pipeline, GST_STATE_PLAYING);
+    }
     if (!player->failed && player->sink && !player->direct) {
         GstSample *sample = player->arrived ? player->arrived : player->paused && player->seeking ?
             gst_app_sink_try_pull_preroll(GST_APP_SINK(player->sink), 0) :

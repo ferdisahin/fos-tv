@@ -12,6 +12,7 @@
 #ifdef FOS_HAVE_GSTREAMER
 #include <SDL_syswm.h>
 #include <fcntl.h>
+#include <math.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
 #include <drm_fourcc.h>
@@ -25,10 +26,13 @@ typedef struct {
     int fd;
 } ScreenBuffer;
 
+#define SCREEN_BUFFERS 3 /* On the screen, on its way, and free to draw. */
+#define LAYER_SAME -2
+#define LAYER_NONE -1
+
 typedef struct {
     bool ready;
     bool shown;
-    bool layered;
     bool hdr10;     /* The TV can show HDR10. */
     int transfer;   /* What the TV is set to. */
     int fd;         /* Belongs to SDL. Only this one may change the display. */
@@ -39,9 +43,26 @@ typedef struct {
     uint32_t frame;
     int width;
     int height;
-    ScreenBuffer buffers[2];
-    int next;
+    uint32_t properties[2][10];
+    ScreenBuffer buffers[SCREEN_BUFFERS];
+    int layer_wanted;  /* A buffer, or one of the two below. */
+    int layer_busy;
+    int layer_visible;
     uint32_t metadata;
+    drmModeModeInfo usual; /* The mode of the menus. */
+    bool matched;          /* The TV runs at the pace of a film. */
+    /* Showing a picture waits for the TV, up to 42 ms at 24 Hz, so a thread does it. */
+    SDL_Thread *thread;
+    SDL_mutex *lock;
+    SDL_cond *changed;
+    GstSample *waiting[2];
+    GstSample *visible;
+    GstVideoColorimetry colours;
+    double aspect;
+    int film_transfer;
+    int missed;
+    bool busy;
+    bool stopping;
 } ScreenVideo;
 
 static ScreenVideo screen_video = {.fd = -1, .own = -1};
@@ -130,6 +151,85 @@ static bool screen_mode(int transfer) {
     return ok;
 }
 
+static bool screen_planes_read(void) {
+    static const char *names[] = {"FB_ID", "CRTC_ID", "CRTC_X", "CRTC_Y", "CRTC_W", "CRTC_H", "SRC_X", "SRC_Y", "SRC_W", "SRC_H"};
+    ScreenVideo *screen = &screen_video;
+    int found = 0;
+    for (int plane = 0; plane < 2; ++plane) {
+        drmModeObjectProperties *all = drmModeObjectGetProperties(screen->fd, screen->planes[plane], DRM_MODE_OBJECT_PLANE);
+        for (uint32_t i = 0; all && i < all->count_props; ++i) {
+            drmModePropertyRes *property = drmModeGetProperty(screen->fd, all->props[i]);
+            for (int k = 0; property && k < 10; ++k)
+                if (strcmp(property->name, names[k]) == 0) {
+                    screen->properties[plane][k] = property->prop_id;
+                    ++found;
+                }
+            drmModeFreeProperty(property);
+        }
+        drmModeFreeObjectProperties(all);
+    }
+    return found == 20;
+}
+
+static void screen_plane(drmModeAtomicReq *request, int plane, uint32_t frame, SDL_Rect area, uint32_t w, uint32_t h) {
+    ScreenVideo *screen = &screen_video;
+    const uint64_t values[] = {frame, frame ? screen->crtc : 0, (uint64_t)area.x, (uint64_t)area.y, (uint64_t)area.w, (uint64_t)area.h, 0, 0, (uint64_t)w << 16, (uint64_t)h << 16};
+    for (int i = 0; i < 10; ++i) drmModeAtomicAddProperty(request, screen->planes[plane], screen->properties[plane][i], values[i]);
+}
+
+/* Change the film and the interface above it in one step. Both would else wait for the TV. */
+static bool screen_commit(uint32_t frame, SDL_Rect area, uint32_t w, uint32_t h, int layer) {
+    ScreenVideo *screen = &screen_video;
+    drmModeAtomicReq *request = drmModeAtomicAlloc();
+    if (!request) return false;
+    if (frame) screen_plane(request, 0, frame, area, w, h);
+    if (layer != LAYER_SAME)
+        screen_plane(request, 1, layer >= 0 ? screen->buffers[layer].frame : 0, layer >= 0 ? (SDL_Rect){0, 0, screen->width, screen->height} : (SDL_Rect){0, 0, 0, 0},
+                     layer >= 0 ? (uint32_t)screen->width : 0, layer >= 0 ? (uint32_t)screen->height : 0);
+    bool ok = drmModeAtomicCommit(screen->fd, request, 0, NULL) == 0;
+    int problem = errno;
+    drmModeAtomicFree(request);
+    errno = problem;
+    return ok;
+}
+
+static double screen_mode_rate(const drmModeModeInfo *mode) {
+    return mode->htotal && mode->vtotal ? mode->clock * 1000.0 / ((double)mode->htotal * mode->vtotal) : 0;
+}
+
+/* How often the mode shows each picture, or 0 when the pictures would be uneven. */
+static int screen_mode_fit(const drmModeModeInfo *mode, double pace) {
+    double times = screen_mode_rate(mode) / pace;
+    int whole = (int)(times + 0.5);
+    return whole >= 1 && times > whole * 0.9995 && times < whole * 1.0005 ? whole : 0;
+}
+
+/* Run the TV at the pace of a film, or with 0 at its usual one. Returns true when the TV changes its mode, which takes a moment. */
+static bool screen_match(double pace) {
+    ScreenVideo *screen = &screen_video;
+    if (!screen->ready || (pace <= 0 && !screen->matched)) return false;
+    drmModeCrtc *now = drmModeGetCrtc(screen->fd, screen->crtc);
+    if (now && now->mode_valid && !screen->matched) screen->usual = now->mode;
+    drmModeConnector *connector = drmModeGetConnectorCurrent(screen->fd, screen->connector);
+    const drmModeModeInfo *best = pace > 0 ? NULL : &screen->usual;
+    for (int i = 0; pace > 0 && connector && i < connector->count_modes; ++i) {
+        const drmModeModeInfo *mode = &connector->modes[i];
+        if (mode->hdisplay != screen->width || mode->vdisplay != screen->height || mode->flags & (DRM_MODE_FLAG_INTERLACE | DRM_MODE_FLAG_DBLSCAN) ||
+            screen_mode_rate(mode) > 60.5 || !screen_mode_fit(mode, pace)) continue;
+        if (!best || screen_mode_rate(mode) > screen_mode_rate(best)) best = mode;
+    }
+    bool changed = false;
+    if (now && best && now->mode_valid && fabs(screen_mode_rate(&now->mode) - screen_mode_rate(best)) > 0.005) {
+        drmModeModeInfo mode = *best;
+        changed = drmModeSetCrtc(screen->fd, screen->crtc, now->buffer_id, 0, 0, &screen->connector, 1, &mode) == 0;
+        fprintf(stderr, "FOS_SCREEN_RATE film=%.3f tv=%.3f ok=%s\n", pace, screen_mode_rate(&mode), changed ? "yes" : strerror(errno));
+        if (changed) screen->matched = pace > 0;
+    }
+    drmModeFreeConnector(connector);
+    drmModeFreeCrtc(now);
+    return changed;
+}
+
 static bool screen_buffer(ScreenBuffer *buffer) {
     ScreenVideo *screen = &screen_video;
     uint64_t size;
@@ -141,6 +241,8 @@ static bool screen_buffer(ScreenBuffer *buffer) {
     return drmPrimeHandleToFD(screen->own, buffer->handle, DRM_CLOEXEC | DRM_RDWR, &buffer->fd) == 0 &&
         drmModeAddFB2(screen->own, (uint32_t)screen->width, (uint32_t)screen->height, DRM_FORMAT_ABGR8888, handles, pitches, offsets, &buffer->frame, 0) == 0;
 }
+
+static int screen_thread(void *context);
 
 static bool screen_video_open(SDL_Window *window) {
     ScreenVideo *screen = &screen_video;
@@ -177,7 +279,16 @@ static bool screen_video_open(SDL_Window *window) {
         drmModeFreePlane(plane);
     }
     drmModeFreePlaneResources(planes);
-    screen->ready = screen->own >= 0 && count == 2 && screen_buffer(&screen->buffers[0]) && screen_buffer(&screen->buffers[1]);
+    screen->ready = screen->own >= 0 && count == 2 && drmSetClientCap(screen->fd, DRM_CLIENT_CAP_ATOMIC, 1) == 0 && screen_planes_read();
+    for (int i = 0; i < SCREEN_BUFFERS; ++i) screen->ready = screen->ready && screen_buffer(&screen->buffers[i]);
+    screen->layer_wanted = screen->layer_busy = LAYER_SAME;
+    screen->layer_visible = LAYER_NONE;
+    if (screen->ready) {
+        screen->lock = SDL_CreateMutex();
+        screen->changed = SDL_CreateCond();
+        screen->thread = screen->lock && screen->changed ? SDL_CreateThread(screen_thread, "fos-screen", screen) : NULL;
+        screen->ready = screen->thread != NULL;
+    }
     if (screen->ready) {
         screen_property(screen->planes[0], DRM_MODE_OBJECT_PLANE, "zpos", NULL, 1);
         screen_property(screen->planes[1], DRM_MODE_OBJECT_PLANE, "zpos", NULL, 2);
@@ -190,18 +301,45 @@ static bool screen_video_open(SDL_Window *window) {
     return screen->ready;
 }
 
+static void screen_layer_want(int layer) {
+    ScreenVideo *screen = &screen_video;
+    SDL_LockMutex(screen->lock);
+    screen->layer_wanted = layer;
+    SDL_CondBroadcast(screen->changed);
+    SDL_UnlockMutex(screen->lock);
+}
+
 static void screen_layer_hide(void) {
     ScreenVideo *screen = &screen_video;
-    if (screen->layered) drmModeSetPlane(screen->fd, screen->planes[1], 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-    screen->layered = false;
+    if (screen->ready && (screen->layer_visible >= 0 || screen->layer_busy >= 0 || screen->layer_wanted >= 0)) screen_layer_want(LAYER_NONE);
+}
+
+/* Drop what waits, and return when the thread touches nothing any more. */
+static void screen_video_rest(void) {
+    ScreenVideo *screen = &screen_video;
+    if (!screen->thread) return;
+    SDL_LockMutex(screen->lock);
+    for (int i = 0; i < 2; ++i) {
+        if (screen->waiting[i]) gst_sample_unref(screen->waiting[i]);
+        screen->waiting[i] = NULL;
+    }
+    screen->layer_wanted = LAYER_SAME;
+    while (screen->busy) SDL_CondWait(screen->changed, screen->lock);
+    SDL_UnlockMutex(screen->lock);
 }
 
 static void screen_video_hide(void) {
     ScreenVideo *screen = &screen_video;
     if (!screen->ready) return;
-    screen_layer_hide();
+    screen_video_rest();
+    if (screen->layer_visible >= 0) drmModeSetPlane(screen->fd, screen->planes[1], 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    screen->layer_visible = LAYER_NONE;
     if (screen->shown) drmModeSetPlane(screen->fd, screen->planes[0], 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     if (screen->frame) drmModeRmFB(screen->own, screen->frame);
+    if (screen->visible) gst_sample_unref(screen->visible);
+    screen->visible = NULL;
+    if (screen->missed) fprintf(stderr, "FOS_SCREEN_MISSED %d\n", screen->missed);
+    screen->missed = 0;
     screen->frame = 0;
     screen->shown = false;
     screen_mode(0);
@@ -210,7 +348,17 @@ static void screen_video_hide(void) {
 static void screen_video_close(void) {
     ScreenVideo *screen = &screen_video;
     screen_video_hide();
-    for (int i = 0; i < 2; ++i) {
+    screen_match(0);
+    if (screen->thread) {
+        SDL_LockMutex(screen->lock);
+        screen->stopping = true;
+        SDL_CondBroadcast(screen->changed);
+        SDL_UnlockMutex(screen->lock);
+        SDL_WaitThread(screen->thread, NULL);
+    }
+    if (screen->changed) SDL_DestroyCond(screen->changed);
+    if (screen->lock) SDL_DestroyMutex(screen->lock);
+    for (int i = 0; i < SCREEN_BUFFERS; ++i) {
         if (screen->buffers[i].frame) drmModeRmFB(screen->own, screen->buffers[i].frame);
         if (screen->buffers[i].handle && screen->buffers[i].fd >= 0) close(screen->buffers[i].fd);
         if (screen->buffers[i].handle) drmModeDestroyDumbBuffer(screen->own, screen->buffers[i].handle);
@@ -221,7 +369,7 @@ static void screen_video_close(void) {
 }
 
 /* Show a picture of the decoder. Returns when it is on the screen, so the one before is free again. */
-static bool screen_video_show(const GstVideoInfoDmaDrm *drm, GstBuffer *buffer, double aspect, int transfer) {
+static bool screen_video_show(const GstVideoInfoDmaDrm *drm, GstBuffer *buffer, double aspect, int transfer, int layer) {
     ScreenVideo *screen = &screen_video;
     const GstVideoInfo *info = &drm->vinfo;
     const GstVideoMeta *meta = gst_buffer_get_video_meta(buffer);
@@ -262,8 +410,7 @@ static bool screen_video_show(const GstVideoInfoDmaDrm *drm, GstBuffer *buffer, 
                             info->colorimetry.range == GST_VIDEO_COLOR_RANGE_0_255 ? "YCbCr full range" : "YCbCr limited range", 0);
             screen_mode(transfer);
         }
-        ok = drmModeSetPlane(screen->fd, screen->planes[0], screen->crtc, frame, 0, (screen->width - width) / 2, (screen->height - height) / 2,
-                             (uint32_t)width, (uint32_t)height, 0, 0, w << 16, h << 16) == 0;
+        ok = screen_commit(frame, (SDL_Rect){(screen->width - width) / 2, (screen->height - height) / 2, width, height}, w, h, layer);
         if (!ok) problem = errno;
     }
     if (!ok) {
@@ -277,18 +424,81 @@ static bool screen_video_show(const GstVideoInfoDmaDrm *drm, GstBuffer *buffer, 
     return true;
 }
 
+static bool screen_sample_show(GstSample *sample, int layer) {
+    ScreenVideo *screen = &screen_video;
+    GstVideoInfoDmaDrm drm;
+    if (!gst_video_info_dma_drm_from_caps(&drm, gst_sample_get_caps(sample))) return false;
+    drm.vinfo.colorimetry = screen->colours;
+    if (!screen_video_show(&drm, gst_sample_get_buffer(sample), screen->aspect, screen->film_transfer, layer)) return false;
+    if (screen->visible) gst_sample_unref(screen->visible);
+    screen->visible = gst_sample_ref(sample);
+    return true;
+}
+
+static int screen_thread(void *context) {
+    ScreenVideo *screen = context;
+    SDL_LockMutex(screen->lock);
+    while (!screen->stopping) {
+        GstSample *sample = screen->waiting[0];
+        int layer = screen->layer_wanted;
+        if (!sample && layer == LAYER_SAME) {
+            SDL_CondWait(screen->changed, screen->lock);
+            continue;
+        }
+        screen->waiting[0] = screen->waiting[1];
+        screen->waiting[1] = NULL;
+        screen->layer_wanted = LAYER_SAME;
+        screen->layer_busy = layer;
+        screen->busy = true;
+        SDL_UnlockMutex(screen->lock);
+        bool ok = sample ? screen_sample_show(sample, layer) : screen_commit(0, (SDL_Rect){0, 0, 0, 0}, 0, 0, layer);
+        if (sample) gst_sample_unref(sample);
+        SDL_LockMutex(screen->lock);
+        if (!ok) ++screen->missed;
+        if (ok && layer != LAYER_SAME) screen->layer_visible = layer;
+        screen->layer_busy = LAYER_SAME;
+        screen->busy = false;
+        SDL_CondBroadcast(screen->changed);
+    }
+    SDL_UnlockMutex(screen->lock);
+    return 0;
+}
+
+/* The first picture is shown at once, to know whether the display takes this film. The others follow in the thread. */
+static bool screen_video_push(GstSample *sample, const GstVideoInfoDmaDrm *drm, double aspect, int transfer) {
+    ScreenVideo *screen = &screen_video;
+    if (!screen->ready) return false;
+    if (!screen->shown) {
+        screen->colours = drm->vinfo.colorimetry;
+        screen->aspect = aspect;
+        screen->film_transfer = transfer;
+        return screen_sample_show(sample, LAYER_SAME);
+    }
+    SDL_LockMutex(screen->lock);
+    if (screen->waiting[1]) {
+        gst_sample_unref(screen->waiting[0]);
+        screen->waiting[0] = screen->waiting[1];
+        screen->waiting[1] = NULL;
+        ++screen->missed;
+    }
+    screen->waiting[screen->waiting[0] ? 1 : 0] = gst_sample_ref(sample);
+    SDL_CondBroadcast(screen->changed);
+    SDL_UnlockMutex(screen->lock);
+    return true;
+}
+
 /* Show the interface, drawn into a texture of SDL, above the film. */
 static bool screen_layer_show(SDL_Renderer *renderer, SDL_Texture *texture) {
     ScreenVideo *screen = &screen_video;
-    ScreenBuffer *buffer = &screen->buffers[screen->next];
-    if (!screen->ready || !gpu_layer_draw(renderer, texture, buffer->fd, screen->width, screen->height, (int)buffer->pitch, screen->transfer > 0)) return false;
-    if (drmModeSetPlane(screen->fd, screen->planes[1], screen->crtc, buffer->frame, 0, 0, 0, (uint32_t)screen->width, (uint32_t)screen->height, 0, 0,
-                        (uint32_t)screen->width << 16, (uint32_t)screen->height << 16) != 0) {
-        fprintf(stderr, "FOS_SCREEN_LAYER_FAILED %s\n", strerror(errno));
-        return false;
-    }
-    screen->layered = true;
-    screen->next = !screen->next;
+    if (!screen->ready) return false;
+    int free = 0;
+    SDL_LockMutex(screen->lock);
+    if (screen->layer_wanted >= 0) screen->layer_wanted = LAYER_SAME;
+    while (free < SCREEN_BUFFERS - 1 && (free == screen->layer_visible || free == screen->layer_busy)) ++free;
+    SDL_UnlockMutex(screen->lock);
+    const ScreenBuffer *buffer = &screen->buffers[free];
+    if (!gpu_layer_draw(renderer, texture, buffer->fd, screen->width, screen->height, (int)buffer->pitch, screen->transfer > 0)) return false;
+    screen_layer_want(free);
     return true;
 }
 #endif
