@@ -283,7 +283,7 @@ typedef struct {
     Sounds sounds;
     TTF_Font *fonts[FONT_COUNT];
     TTF_Font *fallbacks[FONT_COUNT];
-    TTF_Font *wide[FONT_COUNT]; /* Chinese, Japanese and Korean. */
+    TTF_Font *wide[FONT_COUNT]; /* With Chinese characters. */
     SDL_RendererInfo info;
     TextSprite cache[TEXT_CACHE_SIZE];
     Uint64 cache_order;
@@ -999,6 +999,7 @@ static void cleanup(Shell *shell) {
     for (int i = 0; i < FONT_COUNT; ++i) {
         if (shell->fonts[i]) TTF_CloseFont(shell->fonts[i]);
         if (shell->fallbacks[i]) TTF_CloseFont(shell->fallbacks[i]);
+        if (shell->wide[i]) TTF_CloseFont(shell->wide[i]);
     }
     art_close(&shell->art);
     if (shell->remote.copy) SDL_DestroyTexture(shell->remote.copy);
@@ -1046,6 +1047,16 @@ static bool language_test(void) {
             }
         }
     const char *unknown = "Bir Film";
+    /* The font has every character of the Chinese texts. */
+    TTF_Font *wide = open_wide(20);
+    for (int i = 0; wide && i < WORD_COUNT; ++i)
+        for (const unsigned char *c = (const unsigned char *)words[i][LANGUAGE_ZH]; *c; ++c)
+            if ((*c & 0xf0) == 0xe0 && !TTF_GlyphIsProvided32(wide, (Uint32)(*c & 15) << 12 | (Uint32)(c[1] & 63) << 6 | (c[2] & 63))) {
+                fprintf(stderr, "no character in the font for: %s\n", words[i][LANGUAGE_ZH]);
+                failed = true;
+            }
+    if (!wide) failed = true;
+    else TTF_CloseFont(wide);
     SDL_AtomicSet(&language_now, LANGUAGE_DE);
     failed = failed || strcmp(T("Ayarlar"), "Einstellungen") != 0 || strcmp(T(unknown), unknown) != 0;
     SDL_AtomicSet(&language_now, LANGUAGE_TR);

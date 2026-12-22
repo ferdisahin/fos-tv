@@ -30,7 +30,6 @@ static bool setup_dated(void) {
 static void setup_items(Shell *shell) {
     if (shell->setup == SETUP_LANGUAGE) {
         for (int i = 0; i < LANGUAGE_COUNT; ++i) {
-            if (!language_shown(i)) continue;
             Item *item = item_add(shell, ITEM_ACTION, SET_LANGUAGE, ICON_GLOBE, interface_languages[i].name, NULL);
             item->index = i;
             item->key = (uint64_t)i + 1;

@@ -19,6 +19,7 @@
     extern const int fos_##symbol##_size
 ASSET(wallpaper, "wallpaper.qoi");
 ASSET(font_text, "text.otf");
+ASSET(font_wide, "wide.otf");
 ASSET(font_strong, "strong.otf");
 ASSET(font_display, "display.otf");
 

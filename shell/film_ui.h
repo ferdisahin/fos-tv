@@ -781,7 +781,7 @@ static void draw_subtitles(Shell *shell, bool raised) {
         film->subtitle_font = stream ? TTF_OpenFontRW(stream, 1, size) : NULL;
         film->subtitle_fallback = open_fallback(size);
         if (film->subtitle_wide) TTF_CloseFont(film->subtitle_wide);
-        film->subtitle_wide = wide_font() ? TTF_OpenFont(wide_font(), size) : NULL;
+        film->subtitle_wide = open_wide(size);
         film->font_size = size;
         film->shown[0] = '\0';
     }

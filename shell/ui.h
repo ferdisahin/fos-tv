@@ -106,11 +106,12 @@ static TTF_Font *open_fallback(int size) {
     return NULL;
 }
 
-/* A font with the characters of East Asia is large, so it is a file of its own that may be missing. */
-static const char *wide_font(void) {
-    const char *paths[] = {getenv("FOS_WIDE_FONT"), "/usr/share/fonts/fos/wide.otf", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"};
-    for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); ++i) if (paths[i] && access(paths[i], R_OK) == 0) return paths[i];
-    return NULL;
+/* Noto Sans SC, for Chinese texts and film names. It is only opened when such a character has to be drawn. */
+static TTF_Font *open_wide(int size) {
+    SDL_RWops *stream = SDL_RWFromConstMem(fos_font_wide, fos_font_wide_size);
+    TTF_Font *font = stream ? TTF_OpenFontRW(stream, 1, size) : NULL;
+    if (font) TTF_SetFontHinting(font, TTF_HINTING_LIGHT);
+    return font;
 }
 
 static bool open_fonts(Shell *shell) {
@@ -135,9 +136,7 @@ static TTF_Font *font_for(Shell *shell, int font, const char *value) {
         while (extra-- > 0 && (*c & 0xc0) == 0x80) code = code << 6 | (*c++ & 0x3f);
         if (code < 0x80 || TTF_GlyphIsProvided32(shell->fonts[font], code)) continue;
         if (code >= 0x2e80 && code < 0x1f000) {
-            const char *path = shell->wide[font] ? NULL : wide_font();
-            if (path && (shell->wide[font] = TTF_OpenFont(path, (int)lroundf(font_sizes[font] * 0.94f * shell->art.scale))))
-                TTF_SetFontHinting(shell->wide[font], TTF_HINTING_LIGHT);
+            if (!shell->wide[font]) shell->wide[font] = open_wide((int)lroundf(font_sizes[font] * 0.94f * shell->art.scale));
             if (shell->wide[font]) return shell->wide[font];
         }
         if (!shell->fallbacks[font])

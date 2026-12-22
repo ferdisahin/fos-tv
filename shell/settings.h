@@ -54,10 +54,6 @@ static void zone_apply(int zone) {
     tzset();
 }
 
-static bool language_shown(int language) {
-    return language != LANGUAGE_ZH || wide_font();
-}
-
 static void language_apply(Shell *shell, int language) {
     SDL_AtomicSet(&language_now, language);
     motion_start(shell);
@@ -67,7 +63,7 @@ static void options_load(Shell *shell) {
     Options *options = &shell->options;
     char language[8];
     int spoken = settings_text("language", language, sizeof(language)) ? language_find(language) : LANGUAGE_TR;
-    SDL_AtomicSet(&language_now, spoken < 0 || !language_shown(spoken) ? LANGUAGE_EN : spoken);
+    SDL_AtomicSet(&language_now, spoken < 0 ? LANGUAGE_EN : spoken);
     options->wifi = settings_number("wifi", 1, 0, 1);
     options->bluetooth = settings_number("bluetooth", 1, 0, 1);
     options->saver = settings_number("screensaver", 10, 0, 240);
@@ -792,7 +788,7 @@ static void item_activate(Shell *shell, const Item *item) {
                 break;
             }
             dialog = dialog_open(shell, DIALOG_LIST, SET_LANGUAGE, T("Dil"), "");
-            for (int i = 0; i < LANGUAGE_COUNT; ++i) if (language_shown(i)) dialog_option(dialog, interface_languages[i].name);
+            for (int i = 0; i < LANGUAGE_COUNT; ++i) dialog_option(dialog, interface_languages[i].name);
             dialog->active = SDL_AtomicGet(&language_now);
             dialog_select(dialog, dialog->active);
             break;

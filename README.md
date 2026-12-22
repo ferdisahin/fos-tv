@@ -8,7 +8,7 @@ FOS TV is an experimental Linux TV operating system, starting with the Raspberry
 
 ## Where things stand
 
-The project is at version **0.9.2**, an early development milestone. The independent BusyBox-based system now boots on a Raspberry Pi 4 from microSD, with a native launcher and local media playback. The interface speaks Turkish, English and German. Chinese is translated too, and appears in the list once a font with Chinese characters is installed (see below).
+The project is at version **0.9.2**, an early development milestone. The independent BusyBox-based system now boots on a Raspberry Pi 4 from microSD, with a native launcher and local media playback. The interface is available in Turkish, English, German and Chinese.
 
 Here is what I have running on the Pi so far.
 
@@ -197,9 +197,9 @@ The picture is limited to 1080 lines on HDMI and 720 on the remote display, and 
 
 ### Artwork
 
-The texts are in `shell/languages.h`, with the Turkish text as the key. `tools/check-languages.py` finds texts without a translation, and the self-test checks that every translation takes the same values. A font with Chinese characters is too large to embed. The shell looks for one at `/usr/share/fonts/fos/wide.otf`, and offers Chinese only when it is there.
+The texts are in `shell/languages.h`, with the Turkish text as the key. `tools/check-languages.py` finds texts without a translation, and the self-test checks that every translation takes the same values.
 
-The wallpaper and the fonts are embedded in the shell, so an update or rollback always includes them. The wallpaper is rendered by `tools/make-wallpaper.py` from procedural noise, and `tools/make-assets.py` packs it with a subset of [Inter](https://rsms.me/inter/) (SIL Open Font License, see `shell/assets/Inter-LICENSE.txt`).
+The wallpaper and the fonts are embedded in the shell, so an update or rollback always includes them. The wallpaper is rendered by `tools/make-wallpaper.py` from procedural noise, and `tools/make-assets.py` packs it with a subset of [Inter](https://rsms.me/inter/) (SIL Open Font License, see `shell/assets/Inter-LICENSE.txt`). Chinese characters come from [Noto Sans SC](https://github.com/notofonts/noto-cjk) Medium (SIL Open Font License, see `shell/assets/Noto-LICENSE.txt`), embedded unchanged.
 
 ## Install the image
 
