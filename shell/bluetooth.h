@@ -329,7 +329,7 @@ static void bluetooth_run(Bluetooth *bluetooth, const BluetoothRequest *request)
         const char *path = device->path;
         if (message) dbus_message_append_args(message, DBUS_TYPE_OBJECT_PATH, &path, DBUS_TYPE_INVALID);
         DBusMessage *reply = bluetooth_call(bluetooth, message);
-        snprintf(view->message, sizeof(view->message), reply ? "%s kaldırıldı." : "%s kaldırılamadı.", device->name);
+        snprintf(view->message, sizeof(view->message), reply ? T("%s kaldırıldı.") : T("%s kaldırılamadı."), device->name);
         if (reply) dbus_message_unref(reply);
         return;
     }
@@ -361,14 +361,14 @@ static void bluetooth_finish(Bluetooth *bluetooth) {
             view->busy = bluetooth->call != NULL;
         } else {
             bool refused = strstr(error, "Authentication") != NULL;
-            snprintf(view->message, sizeof(view->message), refused ? "%s eşleştirmeyi kabul etmedi." :
-                     "%s ile eşleştirilemedi. Eşleştirme modunda olduğundan emin ol.", device->name);
+            snprintf(view->message, sizeof(view->message), refused ? T("%s eşleştirmeyi kabul etmedi.") :
+                     T("%s ile eşleştirilemedi. Eşleştirme modunda olduğundan emin ol."), device->name);
         }
     } else if (bluetooth->running.action == BLUETOOTH_CONNECT) {
-        snprintf(view->message, sizeof(view->message), ok || strstr(error, "AlreadyConnected") ? "%s bağlandı." :
-                 "%s bağlanamadı. Açık ve yakında olduğundan emin ol.", device->name);
+        snprintf(view->message, sizeof(view->message), ok || strstr(error, "AlreadyConnected") ? T("%s bağlandı.") :
+                 T("%s bağlanamadı. Açık ve yakında olduğundan emin ol."), device->name);
     } else {
-        snprintf(view->message, sizeof(view->message), ok ? "%s bağlantısı kesildi." : "%s bağlantısı kesilemedi.", device->name);
+        snprintf(view->message, sizeof(view->message), ok ? T("%s bağlantısı kesildi.") : T("%s bağlantısı kesilemedi."), device->name);
     }
     if (!view->busy) view->target[0] = '\0';
     if (reply) dbus_message_unref(reply);

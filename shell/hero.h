@@ -60,7 +60,7 @@ static int hero_work(const Shell *shell) {
 /* Whether it is time for the next slide. */
 static bool hero_due(const Shell *shell) {
     const FilmUi *film = &shell->film;
-    if (shell->page != PAGE_HOME || film->slide_count < 2 || shell->player.active || shell->saver || shell->dialog.kind ||
+    if (shell->page != PAGE_HOME || shell->setup || film->slide_count < 2 || shell->player.active || shell->saver || shell->dialog.kind ||
         shell->lite || shell->self_test || shell->animating || scroll_target(shell) > 0) return false;
     /* Wait a little for a picture that is still being made. */
     const ArchiveFile *next = &film->data->files[film->data->works[film->slides[(film->slide + 1) % film->slide_count]].first];
@@ -95,7 +95,7 @@ static bool hero_pictured(const PictureSlot *slot) {
 /* Before a frame is drawn: choose the picture behind the page, and note when it changes. */
 static void hero_update(Shell *shell) {
     FilmUi *film = &shell->film;
-    if (shell->page != PAGE_HOME || shell->player.active) return;
+    if (shell->page != PAGE_HOME || shell->player.active || shell->setup) return;
     int wanted = -1;
     if (film->slide_count) {
         PictureSlot *slot = hero_picture(shell, film->slides[film->slide]);
@@ -143,11 +143,11 @@ static void hero_slide(Shell *shell, int index, float left, float top, float alp
     const ArchiveFile *file = &film->data->files[film_target(shell, index)];
     const ResumePoint *resume = resume_find(&shell->resume, file->key);
     char facts[300], label[120];
-    snprintf(label, sizeof(label), "%s", resume ? "KALDIĞIN YERDEN" : work->kind == WORK_SERIES ? "SON EKLENEN DİZİ" : "SON EKLENEN");
+    snprintf(label, sizeof(label), "%s", resume ? T("KALDIĞIN YERDEN") : work->kind == WORK_SERIES ? T("SON EKLENEN DİZİ") : T("SON EKLENEN"));
     if (resume) {
         char span[32];
         format_span(resume->duration - resume->position, span, sizeof(span));
-        snprintf(label, sizeof(label), "KALDIĞIN YERDEN  ·  %s kaldı", span);
+        snprintf(label, sizeof(label), T("KALDIĞIN YERDEN  ·  %s kaldı"), span);
     }
     film_facts(shell, index, facts, sizeof(facts));
     if (file->episode && resume) {
@@ -194,8 +194,8 @@ static void draw_slides(Shell *shell, int row, float alpha) {
     int index = film->slides[turn < 0.4f ? film->slide_old : film->slide];
     const ArchiveFile *file = &film->data->files[film_target(shell, index)];
     float x = PAGE_X, y = top + HERO_BUTTONS;
-    x += button(shell, ICON_PLAY, resume_find(&shell->resume, file->key) ? "Devam Et" : "Hemen İzle", x, y, focus_of(shell, row, 0), alpha) + 14;
-    button(shell, ICON_INFO, "Ayrıntılar", x, y, focus_of(shell, row, 1), alpha);
+    x += button(shell, ICON_PLAY, resume_find(&shell->resume, file->key) ? T("Devam Et") : T("Hemen İzle"), x, y, focus_of(shell, row, 0), alpha) + 14;
+    button(shell, ICON_INFO, T("Ayrıntılar"), x, y, focus_of(shell, row, 1), alpha);
     if (film->slide_count < 2) return;
     x = UI_WIDTH / 2.0f - (float)(film->slide_count * 16 + 12) / 2;
     for (int i = 0; i < film->slide_count; ++i) {

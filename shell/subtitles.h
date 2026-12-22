@@ -236,7 +236,7 @@ static bool subtitle_extension(const char *name) {
 
 static int subtitle_file_compare(const void *left, const void *right) {
     const SubtitleFile *a = left, *b = right;
-    bool first = strcmp(a->language, "tr") == 0, second = strcmp(b->language, "tr") == 0;
+    bool first = strcmp(a->language, language_code_now()) == 0, second = strcmp(b->language, language_code_now()) == 0;
     return first != second ? (first ? -1 : 1) : strcasecmp(a->path, b->path);
 }
 

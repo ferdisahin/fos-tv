@@ -106,6 +106,13 @@ static TTF_Font *open_fallback(int size) {
     return NULL;
 }
 
+/* A font with the characters of East Asia is large, so it is a file of its own that may be missing. */
+static const char *wide_font(void) {
+    const char *paths[] = {getenv("FOS_WIDE_FONT"), "/usr/share/fonts/fos/wide.otf", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"};
+    for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); ++i) if (paths[i] && access(paths[i], R_OK) == 0) return paths[i];
+    return NULL;
+}
+
 static bool open_fonts(Shell *shell) {
     for (int i = 0; i < FONT_COUNT; ++i) {
         const unsigned char *data = i <= FONT_TITLE ? fos_font_display : i <= FONT_HEAD ? fos_font_strong : fos_font_text;
@@ -127,6 +134,12 @@ static TTF_Font *font_for(Shell *shell, int font, const char *value) {
         if (extra) code &= 0x3fu >> extra;
         while (extra-- > 0 && (*c & 0xc0) == 0x80) code = code << 6 | (*c++ & 0x3f);
         if (code < 0x80 || TTF_GlyphIsProvided32(shell->fonts[font], code)) continue;
+        if (code >= 0x2e80 && code < 0x1f000) {
+            const char *path = shell->wide[font] ? NULL : wide_font();
+            if (path && (shell->wide[font] = TTF_OpenFont(path, (int)lroundf(font_sizes[font] * 0.94f * shell->art.scale))))
+                TTF_SetFontHinting(shell->wide[font], TTF_HINTING_LIGHT);
+            if (shell->wide[font]) return shell->wide[font];
+        }
         if (!shell->fallbacks[font])
             shell->fallbacks[font] = open_fallback((int)lroundf(font_sizes[font] * 0.93f * shell->art.scale));
         return shell->fallbacks[font] ? shell->fallbacks[font] : shell->fonts[font];
@@ -205,8 +218,8 @@ static float text(Shell *shell, int font, const char *value, float x, float y, f
 
 static void format_span(double seconds, char *output, size_t size) {
     int minutes = (int)((seconds > 0 ? seconds : 0) / 60 + 0.5);
-    if (minutes >= 60) snprintf(output, size, "%d sa %d dk", minutes / 60, minutes % 60);
-    else snprintf(output, size, "%d dk", minutes > 0 ? minutes : 1);
+    if (minutes >= 60) snprintf(output, size, T("%d sa %d dk"), minutes / 60, minutes % 60);
+    else snprintf(output, size, T("%d dk"), minutes > 0 ? minutes : 1);
 }
 
 /* Layout: every page is a list of focusable rows below the navigation bar. */
@@ -274,7 +287,7 @@ static float slide_target(const Shell *shell, RowKind kind) {
 
 static void nav_place(Shell *shell, int index, float *x, float *width) {
     float widths[PAGE_COUNT], total = 0;
-    for (int i = 0; i < PAGE_COUNT; ++i) total += widths[i] = text_width(shell, FONT_SMALL, tabs[i].name) + 66;
+    for (int i = 0; i < PAGE_COUNT; ++i) total += widths[i] = text_width(shell, FONT_SMALL, T(tabs[i].name)) + 66;
     *x = (UI_WIDTH - total) / 2;
     for (int i = 0; i < index; ++i) *x += widths[i];
     *width = widths[index];
@@ -401,19 +414,19 @@ static void draw_nav(Shell *shell) {
         bool covered = focus > 0.5f && fabsf(x - shell->nav_x.value) < width * 0.45f;
         SDL_Color color = covered ? ink : i == shell->page ? white : soft;
         art_icon(art, tabs[i].icon, x + 19, 31, 20, color, 1);
-        text(shell, FONT_SMALL, tabs[i].name, x + 47, 41, 0, 0, color, 1);
+        text(shell, FONT_SMALL, T(tabs[i].name), x + 47, 41, 0, 0, color, 1);
     }
 
     char clock[32];
     clock_text(shell, clock, sizeof(clock));
     x = PAGE_RIGHT - text(shell, FONT_CLOCK, clock, PAGE_RIGHT, 41, 1, 0, white, 1) - 18;
     if (shell->muted || shell->volume < 100) {
-        if (shell->muted) snprintf(clock, sizeof(clock), "Sessiz");
-        else snprintf(clock, sizeof(clock), "Ses %%%d", shell->volume);
+        if (shell->muted) snprintf(clock, sizeof(clock), T("Sessiz"));
+        else snprintf(clock, sizeof(clock), T("Ses %%%d"), shell->volume);
         x -= text(shell, FONT_SMALL, clock, x, 42, 1, 0, soft, 1) + 14;
     }
     if (shell->last_system_check && !shell->system.interface_name[0])
-        text(shell, FONT_SMALL, "Ağ yok", x, 42, 1, 0, amber, 1);
+        text(shell, FONT_SMALL, T("Ağ yok"), x, 42, 1, 0, amber, 1);
 }
 
 /* Home and films */
@@ -435,26 +448,26 @@ static void draw_hero(Shell *shell, int row, float alpha) {
     if (shell->page == PAGE_FILMS && film->search[0]) {
         char found[100];
         snprintf(found, sizeof(found), "“%s”", film->search);
-        text(shell, FONT_SMALL, "ARAMA SONUÇLARI", PAGE_X + 3, y + 118, 0, 0, soft, alpha);
+        text(shell, FONT_SMALL, T("ARAMA SONUÇLARI"), PAGE_X + 3, y + 118, 0, 0, soft, alpha);
         text(shell, FONT_HERO, found, PAGE_X, y + 164, 0, 900, white, alpha);
-        if (film->grid_count) snprintf(detail, sizeof(detail), "%d sonuç", film->grid_count);
-        else snprintf(detail, sizeof(detail), "Sonuç bulunamadı. Adın bir bölümünü yazmayı dene.");
+        if (film->grid_count) snprintf(detail, sizeof(detail), T("%d sonuç"), film->grid_count);
+        else snprintf(detail, sizeof(detail), T("Sonuç bulunamadı. Adın bir bölümünü yazmayı dene."));
         text(shell, FONT_BODY, detail, PAGE_X + 3, y + 214, 0, 900, soft, alpha);
         float x = PAGE_X;
-        x += button(shell, ICON_SEARCH, "Yeniden Ara", x, y + 246, focus_of(shell, row, 0), alpha) + 14;
-        button(shell, ICON_RESTART, "Aramayı Kapat", x, y + 246, focus_of(shell, row, 1), alpha);
+        x += button(shell, ICON_SEARCH, T("Yeniden Ara"), x, y + 246, focus_of(shell, row, 0), alpha) + 14;
+        button(shell, ICON_RESTART, T("Aramayı Kapat"), x, y + 246, focus_of(shell, row, 1), alpha);
         return;
     }
     if (film->recent_count) {
         const ArchiveFile *file = &film->data->files[featured_film(shell)];
         const ResumePoint *resume = resume_find(&shell->resume, file->key);
-        eyebrow = resume ? "KALDIĞIN YERDEN" : "SON EKLENEN";
+        eyebrow = resume ? T("KALDIĞIN YERDEN") : T("SON EKLENEN");
         title = film->data->works[file->work].name;
-        first = resume ? "Devam Et" : "Hemen İzle";
-        second = shell->page == PAGE_HOME ? "Tüm Filmler" : "Ayrıntılar";
+        first = resume ? T("Devam Et") : T("Hemen İzle");
+        second = shell->page == PAGE_HOME ? "Tüm Filmler" : T("Ayrıntılar");
         if (shell->page == PAGE_FILMS) {
             second_icon = ICON_INFO;
-            third = "Ara";
+            third = T("Ara");
         }
         film_facts(shell, file->work, detail, sizeof(detail));
         if (file->episode) {
@@ -468,11 +481,11 @@ static void draw_hero(Shell *shell, int row, float alpha) {
         struct tm *local = localtime(&now);
         int hour = local ? local->tm_hour : 12;
         eyebrow = "FOS TV";
-        title = hour < 5 ? "İyi geceler" : hour < 12 ? "Günaydın" : hour < 18 ? "İyi günler" : hour < 22 ? "İyi akşamlar" : "İyi geceler";
-        snprintf(detail, sizeof(detail), "Keyifli bir seans için her şey hazır.");
-        first = "Dosyalara Göz At";
+        title = hour < 5 ? T("İyi geceler") : hour < 12 ? T("Günaydın") : hour < 18 ? T("İyi günler") : hour < 22 ? T("İyi akşamlar") : T("İyi geceler");
+        snprintf(detail, sizeof(detail), T("Keyifli bir seans için her şey hazır."));
+        first = T("Dosyalara Göz At");
         first_icon = ICON_FOLDER;
-        second = "Ayarlar";
+        second = T("Ayarlar");
         second_icon = ICON_GEAR;
     }
     text(shell, FONT_SMALL, eyebrow, PAGE_X + 3, y + 118, 0, 0, soft, alpha);
@@ -493,8 +506,8 @@ static void draw_scenic(Shell *shell) {
         return;
     }
     if (films_page && !shell->film.grid_count && !shell->film.search[0]) {
-        text(shell, FONT_HERO, "Filmler", PAGE_X - 2, 164, 0, 0, white, 1);
-        text(shell, FONT_BODY, "Videoların burada toplanacak.", PAGE_X + 3, 214, 0, 0, soft, 1);
+        text(shell, FONT_HERO, T("Filmler"), PAGE_X - 2, 164, 0, 0, white, 1);
+        text(shell, FONT_BODY, T("Videoların burada toplanacak."), PAGE_X + 3, 214, 0, 0, soft, 1);
     }
     /* The focused row comes last, so its glow lies over its neighbours. */
     for (int pass = 0; pass < 2; ++pass) {
@@ -508,7 +521,7 @@ static void draw_scenic(Shell *shell) {
             } else if (row->kind == ROW_APPS) {
                 float alpha = 1 - (shell->scroll.value - (row->y - 122)) / 40;
                 alpha = alpha > 1 ? 1 : alpha;
-                text(shell, FONT_HEAD, "Uygulamaların", PAGE_X, y - 22, 0, 0, white, alpha);
+                text(shell, FONT_HEAD, T("Uygulamaların"), PAGE_X, y - 22, 0, 0, white, alpha);
                 for (int i = 0; i < SHORTCUT_COUNT; ++i) {
                     const Shortcut *item = &shortcuts[i];
                     float x = PAGE_X + (float)TILE_STEP * i, focus = focus_of(shell, r, i), grow = 0.05f * focus;
@@ -519,28 +532,28 @@ static void draw_scenic(Shell *shell) {
                         art_shape(&shell->art, SPRITE_PANEL, x, y, TILE_W, TILE_H, 16, bright_top, bright_bottom, grow, focus * alpha);
                     SDL_Color color = focus > 0.5f ? ink : white;
                     art_icon(&shell->art, item->icon, x + TILE_W / 2.0f - 14, y + 13, 28, color, alpha);
-                    text(shell, FONT_SMALL, item->name, x + TILE_W / 2.0f, y + 57, 0.5f, 0, color, alpha);
+                    text(shell, FONT_SMALL, T(item->name), x + TILE_W / 2.0f, y + 57, 0.5f, 0, color, alpha);
                 }
             } else if (row->kind == ROW_EMPTY) {
-                if (!films_page) heading(shell, ICON_FILM, "Filmlerin", y - 24);
+                if (!films_page) heading(shell, ICON_FILM, T("Filmlerin"), y - 24);
                 float focus = focus_of(shell, r, 0);
                 SDL_Color color = focus > 0.5f ? ink : white;
                 panel(shell, PAGE_X, y, PAGE_W, WIDE_H, 18, focus, 0.008f, 1);
                 art_icon(&shell->art, ICON_DISK, PAGE_X + 32, y + 33, 40, color, 1);
-                text(shell, FONT_HEAD, shell->film.ready ? "USB belleğini tak, filmlerin burada görünsün" :
-                     "Medya taranıyor", PAGE_X + 100, y + 40, 0, 0, color, 1);
-                text(shell, FONT_SMALL, "Eklediğin videolar küçük resimleriyle otomatik olarak listelenir.",
+                text(shell, FONT_HEAD, shell->film.ready ? T("USB belleğini tak, filmlerin burada görünsün") :
+                     T("Medya taranıyor"), PAGE_X + 100, y + 40, 0, 0, color, 1);
+                text(shell, FONT_SMALL, T("Eklediğin videolar küçük resimleriyle otomatik olarak listelenir."),
                      PAGE_X + 100, y + 68, 0, 0, focus > 0.5f ? (SDL_Color){80, 80, 88, 255} : muted, 1);
             } else {
                 const FilmUi *film = &shell->film;
                 bool wall = row->kind == ROW_POSTERS || row->kind == ROW_GRID;
                 if (wall && (y > UI_HEIGHT + 40 || y + row->height < 0)) continue;
                 float slide = row->kind == ROW_CONTINUE ? shell->continue_x.value : wall ? 0 : shell->recent_x.value;
-                if (row->kind == ROW_CONTINUE) heading(shell, ICON_CLOCK, "Kaldığın yerden devam et", y - 24);
-                else if (!wall) heading(shell, ICON_BOLT, "Son eklenenler", y - 24);
-                else if (row->first == 0 && film->series) heading(shell, ICON_TV, "Diziler", y - 24);
-                else if (row->first == film->series && film->films) heading(shell, ICON_FILM, "Filmler", y - 24);
-                else if (row->first == film->series + film->films) heading(shell, ICON_PLAY, "Videolar", y - 24);
+                if (row->kind == ROW_CONTINUE) heading(shell, ICON_CLOCK, T("Kaldığın yerden devam et"), y - 24);
+                else if (!wall) heading(shell, ICON_BOLT, T("Son eklenenler"), y - 24);
+                else if (row->first == 0 && film->series) heading(shell, ICON_TV, T("Diziler"), y - 24);
+                else if (row->first == film->series && film->films) heading(shell, ICON_FILM, T("Filmler"), y - 24);
+                else if (row->first == film->series + film->films) heading(shell, ICON_PLAY, T("Videolar"), y - 24);
                 for (int order = 0; order <= row->count; ++order) {
                     /* Draw the focused card after the others. */
                     int i = order < row->count ? order : shell->columns[r];
@@ -562,16 +575,22 @@ static void draw_scenic(Shell *shell) {
 static void draw_library(Shell *shell) {
     Library *library = &shell->library;
     bool music = shell->page == PAGE_MUSIC, focused = shell->row > 0;
-    text(shell, FONT_HERO, tabs[shell->page].name, PAGE_X - 2, 132, 0, 0, white, 1);
+    text(shell, FONT_HERO, T(tabs[shell->page].name), PAGE_X - 2, 132, 0, 0, white, 1);
     const char *inside = library->path + strlen(library->root);
-    text(shell, FONT_BODY, *inside == '/' ? inside + 1 : music ? "Cihazındaki tüm parçalar" : "Cihazındaki tüm dosyalar",
+    char place[PATH_MAX];
+    size_t shares = strlen(LIBRARY_SHARES);
+    if (strncmp(inside, "/" LIBRARY_SHARES, shares + 1) == 0) {
+        snprintf(place, sizeof(place), "/%s%s", T(LIBRARY_SHARES), inside + 1 + shares);
+        inside = place;
+    }
+    text(shell, FONT_BODY, *inside == '/' ? inside + 1 : music ? T("Cihazındaki tüm parçalar") : T("Cihazındaki tüm dosyalar"),
          PAGE_X + 3, 180, 0, 900, soft, 1);
     if (library->failed || !library->count) {
         panel(shell, PAGE_X, FILE_TOP, PAGE_W, 120, 18, 0, 0, 1);
         art_icon(&shell->art, music ? ICON_NOTE : ICON_FOLDER, PAGE_X + 32, FILE_TOP + 40, 40, soft, 1);
-        text(shell, FONT_HEAD, library->failed ? "Klasör okunamadı" : music ? "Henüz müzik yok" : "Bu klasör boş",
+        text(shell, FONT_HEAD, library->failed ? T("Klasör okunamadı") : music ? T("Henüz müzik yok") : T("Bu klasör boş"),
              PAGE_X + 100, FILE_TOP + 47, 0, 0, white, 1);
-        text(shell, FONT_SMALL, "USB bellek taktığında içindekiler burada görünür.", PAGE_X + 100, FILE_TOP + 75, 0, 0, muted, 1);
+        text(shell, FONT_SMALL, T("USB bellek taktığında içindekiler burada görünür."), PAGE_X + 100, FILE_TOP + 75, 0, 0, muted, 1);
         return;
     }
     if (library->detail) {
@@ -599,9 +618,9 @@ static void draw_library(Shell *shell) {
         Icon icon = item->directory ? ICON_FOLDER : library_matches(item->name, LIBRARY_VIDEO) ? ICON_FILM :
                     library_matches(item->name, LIBRARY_AUDIO) ? ICON_NOTE : ICON_FILE;
         art_icon(&shell->art, icon, PAGE_X + 20, y + 14, 24, color, 1);
-        text(shell, FONT_BODY, item->name, PAGE_X + 62, y + 26, 0, 900, color, 1);
+        text(shell, FONT_BODY, strcmp(item->name, LIBRARY_SHARES) == 0 ? T(LIBRARY_SHARES) : item->name, PAGE_X + 62, y + 26, 0, 900, color, 1);
         char size[48];
-        if (item->directory) snprintf(size, sizeof(size), "Klasör");
+        if (item->directory) snprintf(size, sizeof(size), T("Klasör"));
         else snprintf(size, sizeof(size), "%.1f MB", item->size / 1e6);
         text(shell, FONT_SMALL, size, PAGE_RIGHT - 22, y + 26, 1, 0, quiet, 1);
     }
@@ -642,11 +661,11 @@ static void draw_player(Shell *shell) {
     fill(renderer, 0, 0, UI_WIDTH, 84, bar);
     text(shell, FONT_CLOCK, player->title, PAGE_X, 42, 0, 1120, white, 1);
     if (player->failed) {
-        text(shell, FONT_TITLE, "Oynatma başlatılamadı", PAGE_X, 300, 0, 0, white, 1);
+        text(shell, FONT_TITLE, T("Oynatma başlatılamadı"), PAGE_X, 300, 0, 0, white, 1);
         text(shell, FONT_BODY, player->error, PAGE_X, 348, 0, 1120, soft, 1);
     } else if (!player->texture && !player->direct) {
-        const char *status = player->position > 0 ? "Ses oynatılıyor" : "Medya açılıyor…";
-        if (player->paused) status = "Duraklatıldı";
+        const char *status = player->position > 0 ? T("Ses oynatılıyor") : T("Medya açılıyor…");
+        if (player->paused) status = T("Duraklatıldı");
         text(shell, FONT_TITLE, status, PAGE_X, 320, 0, 0, white, 1);
     }
     fill(renderer, 0, 600, UI_WIDTH, 120, bar);
@@ -661,13 +680,13 @@ static void draw_player(Shell *shell) {
     format_time(player->duration, duration, sizeof(duration));
     snprintf(value, sizeof(value), "%s / %s", position, duration);
     text(shell, FONT_BODY, value, PAGE_X, 650, 0, 0, white, 1);
-    if (shell->muted) snprintf(value, sizeof(value), "Sessiz");
-    else snprintf(value, sizeof(value), "Ses %%%d", shell->volume);
+    if (shell->muted) snprintf(value, sizeof(value), T("Sessiz"));
+    else snprintf(value, sizeof(value), T("Ses %%%d"), shell->volume);
     text(shell, FONT_BODY, value, UI_WIDTH / 2.0f, 650, 0.5f, 0, soft, 1);
-    const char *state = player->failed ? "Hata" : player->finished ? "Tamamlandı" : player->paused ? "Duraklatıldı" : "Oynatılıyor";
+    const char *state = player->failed ? T("Hata") : player->finished ? T("Tamamlandı") : player->paused ? T("Duraklatıldı") : T("Oynatılıyor");
     text(shell, FONT_BODY, state, PAGE_RIGHT, 650, 1, 0, soft, 1);
-    text(shell, FONT_SMALL, "Enter  Oynat/Duraklat     ← →  10 sn     ↑ ↓  Altyazı ve Ses     Esc  Geri", PAGE_X, 688, 0, 0, muted, 1);
-    if (player->silent) text(shell, FONT_SMALL, "Sanal ekran · Ses kapalı", PAGE_RIGHT, 688, 1, 0, muted, 1);
+    text(shell, FONT_SMALL, T("Enter  Oynat/Duraklat     ← →  10 sn     ↑ ↓  Altyazı ve Ses     Esc  Geri"), PAGE_X, 688, 0, 0, muted, 1);
+    if (player->silent) text(shell, FONT_SMALL, T("Sanal ekran · Ses kapalı"), PAGE_RIGHT, 688, 1, 0, muted, 1);
     if (player->finished) draw_next(shell);
     if (shell->film.panel) draw_panel(shell);
 }

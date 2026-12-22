@@ -46,8 +46,8 @@ static void tv_favorite_toggle(Shell *shell, uint64_t key) {
     for (int i = 0; i < tv->favorite_count; ++i)
         length += snprintf(text + length, sizeof(text) - (size_t)length, "%016llx\n", (unsigned long long)tv->favorites[i]);
     char path[PATH_MAX];
-    if (!live_path(path, sizeof(path), "favorites") || !live_write(path, text, (size_t)length)) notice(shell, "Favoriler kaydedilemedi.");
-    else notice(shell, found >= 0 ? "Favorilerden çıkarıldı." : "Favorilere eklendi.");
+    if (!live_path(path, sizeof(path), "favorites") || !live_write(path, text, (size_t)length)) notice(shell, T("Favoriler kaydedilemedi."));
+    else notice(shell, found >= 0 ? T("Favorilerden çıkarıldı.") : T("Favorilere eklendi."));
 }
 
 /* Channels of the chosen section */
@@ -150,7 +150,7 @@ static bool tv_sync(Shell *shell) {
         tv_section(shell, section);
         tv_filter(shell, keep);
         if (!tv->shown_count) tv->side = false;
-        if (list->failed) notice(shell, "Bir kanal listesi alınamadı. Son kayıtlı hâli kullanılıyor.");
+        if (list->failed) notice(shell, T("Bir kanal listesi alınamadı. Son kayıtlı hâli kullanılıyor."));
     }
     if (guide) {
         live_guide_free(tv->guide);
@@ -177,7 +177,7 @@ static void time_text(const Shell *shell, time_t moment, char *value, size_t siz
     struct tm *local = localtime(&moment);
     if (!local) snprintf(value, size, "--:--");
     else if (shell->options.clock12)
-        snprintf(value, size, "%s %d:%02d", local->tm_hour < 12 ? "ÖÖ" : "ÖS", local->tm_hour % 12 ? local->tm_hour % 12 : 12, local->tm_min);
+        snprintf(value, size, "%s %d:%02d", local->tm_hour < 12 ? T("ÖÖ") : T("ÖS"), local->tm_hour % 12 ? local->tm_hour % 12 : 12, local->tm_min);
     else snprintf(value, size, "%02d:%02d", local->tm_hour, local->tm_min);
 }
 
@@ -279,9 +279,9 @@ static void draw_tv(Shell *shell) {
     LiveUi *tv = &shell->tv;
     bool focused = shell->row > 0;
     int count = tv_section_count(shell), channels = tv->list ? tv->list->count : 0;
-    text(shell, FONT_HERO, "Canlı TV", PAGE_X - 2, 132, 0, 0, white, 1);
+    text(shell, FONT_HERO, T("Canlı TV"), PAGE_X - 2, 132, 0, 0, white, 1);
     char value[160];
-    snprintf(value, sizeof(value), tv->loading ? "%d kanal · güncelleniyor…" : "%d kanal", channels);
+    snprintf(value, sizeof(value), tv->loading ? T("%d kanal · güncelleniyor…") : T("%d kanal"), channels);
     text(shell, FONT_BODY, value, PAGE_X + 3, 180, 0, 0, soft, 1);
 
     for (int i = 0; i < TV_ROWS && tv->section_scroll + i < count; ++i)
@@ -297,31 +297,31 @@ static void draw_tv(Shell *shell) {
         bool lists = section == TV_SECTION_LISTS;
         Icon icon = section == TV_SECTION_SEARCH ? ICON_SEARCH : section == TV_SECTION_FAVORITES ? ICON_STAR :
                     section == TV_SECTION_ALL ? ICON_TV : lists ? ICON_GEAR : ICON_LIST;
-        const char *name = section == TV_SECTION_SEARCH ? "Ara" : section == TV_SECTION_FAVORITES ? "Favoriler" :
-                           section == TV_SECTION_ALL ? "Tüm Kanallar" : lists ? "Kanal Listeleri" : tv->list->groups[section - TV_SECTION_GROUPS];
+        const char *name = section == TV_SECTION_SEARCH ? T("Ara") : section == TV_SECTION_FAVORITES ? T("Favoriler") :
+                           section == TV_SECTION_ALL ? T("Tüm Kanallar") : lists ? T("Kanal Listeleri") : tv->list->groups[section - TV_SECTION_GROUPS];
         art_icon(&shell->art, icon, PAGE_X + 20, y + 14, 24, color, 1);
         text(shell, FONT_BODY, name, PAGE_X + 62, y + 26, 0, TV_SIDE_W - 80, color, 1);
     }
 
-    if (tv->section == TV_SECTION_SEARCH && tv->search[0]) snprintf(value, sizeof(value), "“%.60s” için %d sonuç", tv->search, tv->shown_count);
+    if (tv->section == TV_SECTION_SEARCH && tv->search[0]) snprintf(value, sizeof(value), T("“%.60s” için %d sonuç"), tv->search, tv->shown_count);
     else if (tv->shown_count) snprintf(value, sizeof(value), "%d / %d", tv->selected + 1, tv->shown_count);
     else value[0] = '\0';
     text(shell, FONT_BODY, value, PAGE_RIGHT, 180, 1, 0, muted, 1);
 
     if (!tv->shown_count) {
-        const char *title = "Kanal yok", *detail = "Kanal eklemek için Kanal Listeleri bölümünü aç.";
+        const char *title = T("Kanal yok"), *detail = T("Kanal eklemek için Kanal Listeleri bölümünü aç.");
         if (tv->section == TV_SECTION_LISTS) {
-            title = "Kanal listelerini yönet";
-            detail = "Adresle veya USB bellekten liste ekle, listeleri yenile. Açmak için Enter'a bas.";
+            title = T("Kanal listelerini yönet");
+            detail = T("Adresle veya USB bellekten liste ekle, listeleri yenile. Açmak için Enter'a bas.");
         } else if (tv->section == TV_SECTION_SEARCH) {
-            title = tv->search[0] ? "Sonuç bulunamadı" : "Kanal ara";
-            detail = "Aramak için Enter'a bas.";
+            title = tv->search[0] ? T("Sonuç bulunamadı") : T("Kanal ara");
+            detail = T("Aramak için Enter'a bas.");
         } else if (tv->section == TV_SECTION_FAVORITES && channels) {
-            title = "Henüz favori kanalın yok";
-            detail = "Bir kanalın üstündeyken sağ tuşa basıp favorilere ekleyebilirsin.";
+            title = T("Henüz favori kanalın yok");
+            detail = T("Bir kanalın üstündeyken sağ tuşa basıp favorilere ekleyebilirsin.");
         } else if (tv->loading) {
-            title = "Kanallar yükleniyor…";
-            detail = "Bu işlem listenin büyüklüğüne göre biraz sürebilir.";
+            title = T("Kanallar yükleniyor…");
+            detail = T("Bu işlem listenin büyüklüğüne göre biraz sürebilir.");
         }
         panel(shell, SIDE_X, FILE_TOP, SIDE_W, 120, 18, 0, 0, 0.92f);
         art_icon(&shell->art, ICON_TV, SIDE_X + 32, FILE_TOP + 40, 40, soft, 1);
@@ -351,8 +351,10 @@ static float paragraph(Shell *shell, int font, const char *value, float x, float
         const char *end = value, *space = NULL;
         while (*end && count-- > 0) {
             if (*end == ' ') space = end;
+            bool wide = (unsigned char)*end >= 0xe3 && (unsigned char)*end < 0xf0;
             ++end;
             while ((*end & 0xc0) == 0x80) ++end;
+            if (wide && strncmp(end, "，", 3) && strncmp(end, "。", 3) && strncmp(end, "、", 3)) space = end; /* Chinese has no spaces. */
         }
         /* The last line keeps the rest and is shortened with an ellipsis. */
         if (*end && !lines) snprintf(line, sizeof(line), "%.255s", value);
@@ -376,13 +378,13 @@ static void draw_live(Shell *shell) {
     Uint64 ticks = SDL_GetTicks64();
     bool running = tv->started && tv->steady && !player->failed && !player->finished && !tv->zap_at && !tv->retry_at;
     if (!running || player->buffering) {
-        const char *status = tv->message[0] ? tv->message : player->buffering ? "Yayın bekleniyor…" : "Yayın açılıyor…";
+        const char *status = tv->message[0] ? tv->message : player->buffering ? T("Yayın bekleniyor…") : T("Yayın açılıyor…");
         static const SDL_Color dark = {18, 18, 23, 235};
         art_shape(&shell->art, SPRITE_PANEL, 340, 306, 600, 84, 20, dark, dark, 0, 1);
         text(shell, FONT_CLOCK, status, UI_WIDTH / 2.0f, tv->attempts ? 336 : 348, 0.5f, 560, white, 1);
         if (tv->attempts) {
             char value[64];
-            snprintf(value, sizeof(value), "Yeniden deneniyor (%d)", tv->attempts);
+            snprintf(value, sizeof(value), T("Yeniden deneniyor (%d)"), tv->attempts);
             text(shell, FONT_SMALL, value, UI_WIDTH / 2.0f, 364, 0.5f, 0, soft, 1);
         }
     } else if (!player->texture && !player->direct) {
@@ -405,18 +407,18 @@ static void draw_live(Shell *shell) {
     if (tv->details && !player->direct) {
         const Programme *shown = programme ? programme : next;
         art_shape(&shell->art, SPRITE_PANEL, PAGE_X, 336, PAGE_W, 206, 22, top, bottom, 0, 1);
-        text(shell, FONT_HEAD, shown ? tv->guide->text + shown->title : "Bu kanalın yayın akışı bilgisi yok", PAGE_X + 32, 370, 0, 640, white, 1);
-        const char *detail = shown && shown->detail ? tv->guide->text + shown->detail : shown ? "Bu program için açıklama verilmemiş." :
-                             "Kanal listesi bir yayın akışı adresi içeriyorsa programlar burada görünür.";
+        text(shell, FONT_HEAD, shown ? tv->guide->text + shown->title : T("Bu kanalın yayın akışı bilgisi yok"), PAGE_X + 32, 370, 0, 640, white, 1);
+        const char *detail = shown && shown->detail ? tv->guide->text + shown->detail : shown ? T("Bu program için açıklama verilmemiş.") :
+                             T("Kanal listesi bir yayın akışı adresi içeriyorsa programlar burada görünür.");
         paragraph(shell, FONT_SMALL, detail, PAGE_X + 32, 404, 640, 5, soft, 1);
-        text(shell, FONT_SMALL, "SIRADAKİLER", PAGE_X + 730, 370, 0, 0, muted, 1);
+        text(shell, FONT_SMALL, T("SIRADAKİLER"), PAGE_X + 730, 370, 0, 0, muted, 1);
         const Programme *item = next, *end = tv->guide ? tv->guide->items + tv->guide->count : NULL;
         for (int i = 0; i < 5 && item && item < end && item->channel == next->channel; ++i, ++item) {
             time_text(shell, (time_t)item->start, from, sizeof(from));
             text(shell, FONT_SMALL, from, PAGE_X + 730, 402 + 26.0f * i, 0, 0, amber, 1);
             text(shell, FONT_SMALL, tv->guide->text + item->title, PAGE_X + 806, 402 + 26.0f * i, 0, 330, white, 1);
         }
-        if (!next) text(shell, FONT_SMALL, "Bilgi yok", PAGE_X + 730, 402, 0, 0, soft, 1);
+        if (!next) text(shell, FONT_SMALL, T("Bilgi yok"), PAGE_X + 730, 402, 0, 0, soft, 1);
     }
     art_shape(&shell->art, SPRITE_PANEL, PAGE_X, 558, PAGE_W, 134, 22, top, bottom, 0, 1);
     tv_logo(shell, channel, PAGE_X + 28, 584, 104, 62);
@@ -434,21 +436,21 @@ static void draw_live(Shell *shell) {
         text(shell, FONT_SMALL, from, PAGE_X + 722, 629, 1, 0, soft, 1);
         text(shell, FONT_SMALL, to, PAGE_X + 1026, 629, 0, 0, soft, 1);
     } else text(shell, FONT_BODY, channel->group, PAGE_X + 156, 628, 0, 560, soft, 1);
-    if (shell->muted) snprintf(value, sizeof(value), "Sessiz");
-    else snprintf(value, sizeof(value), "Ses %%%d", shell->volume);
+    if (shell->muted) snprintf(value, sizeof(value), T("Sessiz"));
+    else snprintf(value, sizeof(value), T("Ses %%%d"), shell->volume);
     clock_text(shell, from, sizeof(from));
     x = PAGE_RIGHT - 28 - text(shell, FONT_CLOCK, from, PAGE_RIGHT - 28, 596, 1, 0, white, 1) - 18;
     x -= text(shell, FONT_SMALL, value, x, 597, 1, 0, soft, 1) + 18;
     if (running) {
         art_shape(&shell->art, SPRITE_PANEL, x - 60, 584, 60, 26, 8, (SDL_Color){196, 48, 48, 255}, (SDL_Color){176, 36, 40, 255}, 0, 1);
-        text(shell, FONT_SMALL, "CANLI", x - 30, 597, 0.5f, 0, white, 1);
+        text(shell, FONT_SMALL, T("CANLI"), x - 30, 597, 0.5f, 0, white, 1);
     }
     if (next) {
         time_text(shell, (time_t)next->start, from, sizeof(from));
-        snprintf(value, sizeof(value), "Sonra  %s  %.90s", from, tv->guide->text + next->title);
+        snprintf(value, sizeof(value), T("Sonra  %s  %.90s"), from, tv->guide->text + next->title);
         text(shell, FONT_SMALL, value, PAGE_X + 156, 664, 0, 520, muted, 1);
     }
-    text(shell, FONT_SMALL, "↑ ↓  Kanal     ← →  Ses     Enter  Bilgi     Esc  Liste", PAGE_RIGHT - 28, 664, 1, 0, muted, 1);
+    text(shell, FONT_SMALL, T("↑ ↓  Kanal     ← →  Ses     Enter  Bilgi     Esc  Liste"), PAGE_RIGHT - 28, 664, 1, 0, muted, 1);
 }
 
 /* Playback */
@@ -543,7 +545,7 @@ static bool tv_tick(Shell *shell) {
                 position = number - 1;
             }
             tv_switch(shell, position, 0);
-        } else notice(shell, "Bu numarada kanal yok.");
+        } else notice(shell, T("Bu numarada kanal yok."));
         return true;
     }
     if (tv->zap_at || tv->retry_at) {
@@ -581,7 +583,7 @@ static bool tv_tick(Shell *shell) {
     }
     if (player->failed || player->finished) {
         /* The error text can contain the address with its password, so it is not shown. */
-        tv_retry(shell, tv->steady ? "Yayın koptu, yeniden bağlanılıyor…" : "Yayın açılamadı.", false);
+        tv_retry(shell, tv->steady ? T("Yayın koptu, yeniden bağlanılıyor…") : T("Yayın açılamadı."), false);
         return true;
     }
     /* Sound alone is not enough if there should be a picture. The television plane counts no frames. */
@@ -595,7 +597,7 @@ static bool tv_tick(Shell *shell) {
         if (tv->steady && now - tv->playing_since > 10000) tv->attempts = 0;
         if (first && tv->steady) shell->player_controls_until = now + 5000;
     } else if (now - tv->changed_at > (tv->steady ? 12000 : 25000)) {
-        tv_retry(shell, "Yayın durdu, yeniden bağlanılıyor…", false);
+        tv_retry(shell, T("Yayın durdu, yeniden bağlanılıyor…"), false);
         return true;
     }
     /* Draw once more when the information bar runs out. */
@@ -609,14 +611,14 @@ static bool tv_tick(Shell *shell) {
 static void tv_lists_dialog(Shell *shell) {
     LiveSource sources[LIVE_SOURCES];
     int count = live_sources_load(sources);
-    Dialog *dialog = dialog_open(shell, DIALOG_LIST, SET_LIVE_LISTS, "Kanal Listeleri", "M3U biçimindeki listeler desteklenir");
+    Dialog *dialog = dialog_open(shell, DIALOG_LIST, SET_LIVE_LISTS, T("Kanal Listeleri"), T("M3U biçimindeki listeler desteklenir"));
     dialog->number = count;
-    for (int i = 0; i < count; ++i) dialog_option(dialog, sources[i].name);
-    dialog_option(dialog, "+ Adres ile Ekle");
-    dialog_option(dialog, "+ USB Bellekten Ekle");
-    dialog_option(dialog, "Yayın Akışı Adresi");
-    dialog_option(dialog, "Şimdi Yenile");
-    dialog_option(dialog, "Kapat");
+    for (int i = 0; i < count; ++i) dialog_option(dialog, T(sources[i].name));
+    dialog_option(dialog, T("+ Adres ile Ekle"));
+    dialog_option(dialog, T("+ USB Bellekten Ekle"));
+    dialog_option(dialog, T("Yayın Akışı Adresi"));
+    dialog_option(dialog, T("Şimdi Yenile"));
+    dialog_option(dialog, T("Pencereyi Kapat"));
 }
 
 static char tv_files[DIALOG_OPTIONS][PATH_MAX];
@@ -643,11 +645,11 @@ static bool tv_source_add(Shell *shell, SourceKind kind, const char *location) {
     int count = live_sources_load(sources);
     for (int i = 0; i < count; ++i)
         if (strcmp(sources[i].location, location) == 0) {
-            notice(shell, "Bu liste zaten ekli.");
+            notice(shell, T("Bu liste zaten ekli."));
             return false;
         }
     if (count == LIVE_SOURCES || strlen(location) >= sizeof(sources[0].location) || strpbrk(location, "\t\r\n")) {
-        notice(shell, count == LIVE_SOURCES ? "En fazla 6 liste eklenebilir." : "Bu adres kullanılamıyor.");
+        notice(shell, count == LIVE_SOURCES ? T("En fazla 6 liste eklenebilir.") : T("Bu adres kullanılamıyor."));
         return false;
     }
     LiveSource *source = &sources[count++];
@@ -667,17 +669,17 @@ static bool tv_source_add(Shell *shell, SourceKind kind, const char *location) {
         bool ok = data && live_source_path(path, sizeof(path), source) && live_write(path, data, length);
         free(data);
         if (!ok) {
-            notice(shell, "Liste dosyası okunamadı.");
+            notice(shell, T("Liste dosyası okunamadı."));
             return false;
         }
         snprintf(source->name, sizeof(source->name), "%.60s", slash ? slash + 1 : location);
-    } else snprintf(source->name, sizeof(source->name), "FOS Test Kanalları");
+    } else snprintf(source->name, sizeof(source->name), T("FOS Test Kanalları"));
     if (!live_sources_save(sources, count)) {
-        notice(shell, "Liste kaydedilemedi.");
+        notice(shell, T("Liste kaydedilemedi."));
         return false;
     }
     live_reload(&shell->live, false);
-    notice(shell, "Liste eklendi, kanallar yükleniyor…");
+    notice(shell, T("Liste eklendi, kanallar yükleniyor…"));
     return true;
 }
 
@@ -689,12 +691,12 @@ static void tv_typed(Shell *shell, int id, const char *value) {
     } else if (id == SET_LIVE_ADDRESS || id == SET_LIVE_GUIDE) {
         char address[600];
         snprintf(address, sizeof(address), "%s%s", strstr(value, "://") ? "" : "http://", value);
-        if (!live_web(address) || strlen(address) < 12) notice(shell, "Adres http:// veya https:// ile başlamalı.");
+        if (!live_web(address) || strlen(address) < 12) notice(shell, T("Adres http:// veya https:// ile başlamalı."));
         else if (id == SET_LIVE_ADDRESS) tv_source_add(shell, SOURCE_WEB, address);
         else {
             settings_save_text("live_guide", address);
             live_reload(&shell->live, true);
-            notice(shell, "Yayın akışı indiriliyor…");
+            notice(shell, T("Yayın akışı indiriliyor…"));
         }
     }
     motion_start(shell);
@@ -717,7 +719,7 @@ static void tv_accept(Shell *shell, const Dialog *done) {
             } else if (choice == 1) {
                 const Programme *next, *now = live_programme(shell->tv.guide, done->number, (int64_t)time(NULL), &next);
                 const Programme *item = now ? now : next, *end = shell->tv.guide ? shell->tv.guide->items + shell->tv.guide->count : NULL;
-                dialog = dialog_open(shell, DIALOG_LIST, SET_LIVE_VIEW, done->title, item ? "Yayın akışı" : "Bu kanalın yayın akışı bilgisi yok");
+                dialog = dialog_open(shell, DIALOG_LIST, SET_LIVE_VIEW, done->title, item ? T("Yayın akışı") : T("Bu kanalın yayın akışı bilgisi yok"));
                 for (uint64_t channel = item ? item->channel : 0; item && item < end && item->channel == channel && dialog->count < DIALOG_OPTIONS; ++item) {
                     char from[24], line[100];
                     time_text(shell, (time_t)item->start, from, sizeof(from));
@@ -725,18 +727,18 @@ static void tv_accept(Shell *shell, const Dialog *done) {
                     dialog_option(dialog, line);
                 }
                 if (now) dialog->active = 0;
-                if (!dialog->count) dialog_option(dialog, "Kapat");
+                if (!dialog->count) dialog_option(dialog, T("Pencereyi Kapat"));
             }
             break;
         case SET_LIVE_LISTS:
             count = done->number;
             if (choice < count) {
-                dialog = dialog_open(shell, DIALOG_LIST, SET_LIVE_SOURCE, done->options[choice], "Bu listedeki kanallar kaldırılacak");
+                dialog = dialog_open(shell, DIALOG_LIST, SET_LIVE_SOURCE, done->options[choice], T("Bu listedeki kanallar kaldırılacak"));
                 dialog->number = choice;
-                dialog_option(dialog, "Vazgeç");
-                dialog_option(dialog, "Listeyi Kaldır");
+                dialog_option(dialog, T("Vazgeç"));
+                dialog_option(dialog, T("Listeyi Kaldır"));
             } else if (choice == count) {
-                dialog = dialog_open(shell, DIALOG_KEYBOARD, SET_LIVE_ADDRESS, "Kanal Listesi Adresi", "M3U listesinin internet adresini yaz");
+                dialog = dialog_open(shell, DIALOG_KEYBOARD, SET_LIVE_ADDRESS, T("Kanal Listesi Adresi"), T("M3U listesinin internet adresini yaz"));
                 snprintf(dialog->input, sizeof(dialog->input), "http://");
                 dialog->minimum = 10;
                 dialog->limit = 500;
@@ -746,15 +748,15 @@ static void tv_accept(Shell *shell, const Dialog *done) {
                 library_root(root, sizeof(root));
                 int files = tv_find_lists(root, 0, 0, &visited);
                 if (!files) {
-                    notice(shell, "USB bellekte .m3u veya .m3u8 dosyası bulunamadı.");
+                    notice(shell, T("USB bellekte .m3u veya .m3u8 dosyası bulunamadı."));
                     break;
                 }
-                dialog = dialog_open(shell, DIALOG_LIST, SET_LIVE_FILE, "Liste Dosyası Seç", "");
+                dialog = dialog_open(shell, DIALOG_LIST, SET_LIVE_FILE, T("Liste Dosyası Seç"), "");
                 dialog->number = files;
                 for (int i = 0; i < files; ++i) dialog_option(dialog, strrchr(tv_files[i], '/') + 1);
-                dialog_option(dialog, "Vazgeç");
+                dialog_option(dialog, T("Vazgeç"));
             } else if (choice == count + 2) {
-                dialog = dialog_open(shell, DIALOG_KEYBOARD, SET_LIVE_GUIDE, "Yayın Akışı Adresi", "XMLTV dosyasının internet adresini yaz");
+                dialog = dialog_open(shell, DIALOG_KEYBOARD, SET_LIVE_GUIDE, T("Yayın Akışı Adresi"), T("XMLTV dosyasının internet adresini yaz"));
                 char address[500];
                 bool known = settings_text("live_guide", address, sizeof(address));
                 snprintf(dialog->input, sizeof(dialog->input), "%s", known ? address : "http://");
@@ -762,7 +764,7 @@ static void tv_accept(Shell *shell, const Dialog *done) {
                 dialog->limit = 490;
             } else if (choice == count + 3) {
                 live_reload(&shell->live, true);
-                notice(shell, "Kanal listeleri yenileniyor…");
+                notice(shell, T("Kanal listeleri yenileniyor…"));
             }
             break;
         case SET_LIVE_SOURCE:
@@ -773,10 +775,10 @@ static void tv_accept(Shell *shell, const Dialog *done) {
                 if (live_source_path(path, sizeof(path), &sources[done->number])) unlink(path);
             }
             memmove(sources + done->number, sources + done->number + 1, (size_t)(--count - done->number) * sizeof(sources[0]));
-            if (!live_sources_save(sources, count)) notice(shell, "Liste kaldırılamadı.");
+            if (!live_sources_save(sources, count)) notice(shell, T("Liste kaldırılamadı."));
             else {
                 live_reload(&shell->live, false);
-                notice(shell, "Liste kaldırıldı.");
+                notice(shell, T("Liste kaldırıldı."));
             }
             break;
         case SET_LIVE_FILE:
@@ -823,7 +825,7 @@ static bool handle_tv(Shell *shell, SDL_Keycode key) {
             if (tv->section == TV_SECTION_LISTS) {
                 tv_lists_dialog(shell);
             } else if (tv->section == TV_SECTION_SEARCH && (is_enter(key) || !tv->shown_count)) {
-                Dialog *dialog = dialog_open(shell, DIALOG_KEYBOARD, SET_LIVE_SEARCH, "Kanal Ara", "Kanal adının bir bölümünü yaz");
+                Dialog *dialog = dialog_open(shell, DIALOG_KEYBOARD, SET_LIVE_SEARCH, T("Kanal Ara"), T("Kanal adının bir bölümünü yaz"));
                 dialog->minimum = 1;
                 dialog->limit = 40;
             } else if (tv->shown_count) tv->side = true;
@@ -843,9 +845,9 @@ static bool handle_tv(Shell *shell, SDL_Keycode key) {
             Dialog *dialog = dialog_open(shell, DIALOG_LIST, SET_LIVE_CHANNEL, channel->name, channel->group);
             dialog->number = index;
             dialog->subject = channel->key;
-            dialog_option(dialog, tv_favorite(shell, channel->key) ? "Favorilerden Çıkar" : "Favorilere Ekle");
-            dialog_option(dialog, "Yayın Akışı");
-            dialog_option(dialog, "Vazgeç");
+            dialog_option(dialog, tv_favorite(shell, channel->key) ? T("Favorilerden Çıkar") : T("Favorilere Ekle"));
+            dialog_option(dialog, T("Yayın Akışı"));
+            dialog_option(dialog, T("Vazgeç"));
         } else return false;
     }
     shell->old_row = shell->row;

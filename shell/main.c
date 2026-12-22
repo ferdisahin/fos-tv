@@ -10,8 +10,9 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
-#define FOS_VERSION "0.9.1"
+#define FOS_VERSION "0.9.2"
 
+#include "languages.h"
 #include "system.h"
 #include "library.h"
 #include "player.h"
@@ -133,6 +134,7 @@ typedef struct {
     SDL_Rect canvas;
     TTF_Font *subtitle_font;
     TTF_Font *subtitle_fallback;
+    TTF_Font *subtitle_wide;
     int font_size;
     bool panel;
     int panel_row;
@@ -281,6 +283,7 @@ typedef struct {
     Sounds sounds;
     TTF_Font *fonts[FONT_COUNT];
     TTF_Font *fallbacks[FONT_COUNT];
+    TTF_Font *wide[FONT_COUNT]; /* Chinese, Japanese and Korean. */
     SDL_RendererInfo info;
     TextSprite cache[TEXT_CACHE_SIZE];
     Uint64 cache_order;
@@ -335,6 +338,8 @@ typedef struct {
     int item_count;
     int item;
     bool item_focus;
+    int setup; /* The page of the first setup, or 0. */
+    bool region_asked, setup_joined;
     Spring item_scroll;
     Dialog dialog;
     char notice[160];
@@ -440,12 +445,14 @@ static bool handle_key(Shell *shell, SDL_Keycode key);
 #include "live_ui.h"
 #include "film_ui.h"
 #include "hero.h"
+#include "setup.h"
 
 static bool controls_visible(Shell *shell);
 
 static void draw_screen(Shell *shell) {
     if (shell->saver) draw_saver(shell);
     else if (shell->player.active) draw_player(shell);
+    else if (shell->setup) draw_setup(shell);
     else draw_page(shell);
     if (!shell->saver) {
         if (shell->dialog.kind) draw_dialog(shell);
@@ -522,7 +529,7 @@ static void mirror_draw(Shell *shell) {
 static void draw(Shell *shell, const char *snapshot) {
     Uint64 begin = SDL_GetPerformanceCounter();
     SDL_Renderer *renderer = shell->renderer;
-    if (shell->page == PAGE_SETTINGS && !shell->player.active) settings_build(shell);
+    if ((shell->page == PAGE_SETTINGS || shell->setup) && !shell->player.active) settings_build(shell);
     hero_update(shell);
     motion_step(shell, !shell->animating || shell->lite || shell->self_test);
 #ifdef FOS_HAVE_GSTREAMER
@@ -762,7 +769,7 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
     if (key == SDLK_APPLICATION) key = SDLK_MENU;
     if (key == SDLK_POWER || key == SDLK_SLEEP) {
         if (shell->player.active) playback_stop(shell);
-        dialog_confirm(shell, SET_POWEROFF, "Cihaz kapatılsın mı?", "", "Kapat");
+        dialog_confirm(shell, SET_POWEROFF, T("Cihaz kapatılsın mı?"), "", T("Kapat"));
         return true;
     }
     if (shell->dialog.kind && !shell->player.active) {
@@ -791,6 +798,7 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
         }
         return true;
     }
+    if (shell->setup && !shell->player.active) return setup_key(shell, key);
     if (key == SDLK_HOME || key == SDLK_AC_HOME) {
         if (shell->player.active) playback_stop(shell);
         page_open(shell, PAGE_HOME, 1);
@@ -898,6 +906,7 @@ static int init(Shell *shell, bool self_test, bool remote_mode) {
     shell->preference = self_test ? PERFORMANCE_AUTO : settings_load();
     shell->volume = self_test ? 100 : settings_volume();
     shell->options.resume = 1;
+    languages_open();
     if (!self_test) options_load(shell);
     if (self_test) SDL_setenv("SDL_VIDEODRIVER", "dummy", 1);
     Uint32 subsystems = SDL_INIT_EVENTS | SDL_INIT_TIMER;
@@ -1011,6 +1020,37 @@ static int test_failed(int line) {
 }
 
 #include "live_test.h"
+
+/* Every translation takes the same values in the same order. */
+static bool language_test(void) {
+    bool failed = false;
+    for (int i = 0; i < WORD_COUNT; ++i)
+        for (int language = 1; language < LANGUAGE_COUNT; ++language) {
+            const char *a = words[i][0], *b = words[i][language];
+            bool same = b && *b;
+            while (same) {
+                for (; *a && (*a != '%' || a[1] == '%'); ++a) a += *a == '%';
+                for (; *b && (*b != '%' || b[1] == '%'); ++b) b += *b == '%';
+                if (!*a || !*b) {
+                    same = *a == *b;
+                    break;
+                }
+                size_t length = strcspn(a, "dsf") + 1;
+                same = strncmp(a, b, length) == 0;
+                a += length;
+                b += length;
+            }
+            if (!same) {
+                fprintf(stderr, "translation %d of: %s\n", language, words[i][0]);
+                failed = true;
+            }
+        }
+    const char *unknown = "Bir Film";
+    SDL_AtomicSet(&language_now, LANGUAGE_DE);
+    failed = failed || strcmp(T("Ayarlar"), "Einstellungen") != 0 || strcmp(T(unknown), unknown) != 0;
+    SDL_AtomicSet(&language_now, LANGUAGE_TR);
+    return failed || strcmp(T("Ayarlar"), "Ayarlar") != 0;
+}
 #include "film_test.h"
 
 static int core_test(Shell *shell) {
@@ -1088,6 +1128,7 @@ static int core_test(Shell *shell) {
     unlink(second_media);
     unlink(generation_path);
 
+    if (language_test()) result = test_failed(__LINE__);
     /* Page order and focus: up to the bar, across to the settings, down into them. */
     if (shell->page != PAGE_HOME || shell->row != 1) result = test_failed(__LINE__);
     handle_key(shell, SDLK_UP);
@@ -1306,19 +1347,21 @@ int main(int argc, char **argv) {
     if (!live_start(&shell.live)) fprintf(stderr, "FOS_LIVE_UNAVAILABLE\n");
     if (!wifi_start(&shell.wifi)) fprintf(stderr, "FOS_WIFI_UNAVAILABLE\n");
     if (!bluetooth_start(&shell.bluetooth, shell.options.speaker)) fprintf(stderr, "FOS_BLUETOOTH_UNAVAILABLE\n");
+    if (setup_wanted()) setup_open(&shell);
     shell.last_input = SDL_GetTicks64();
     shell.running = true;
     while (shell.running) {
         SDL_Event event;
         bool playing = shell.player.active;
         bool browsing = is_library_page(shell.page) && !playing;
-        int timeout = shell.page == PAGE_SETTINGS ? 5000 : 30000;
+        int timeout = shell.page == PAGE_SETTINGS || shell.setup ? 5000 : 30000;
         /* Wake on the minute so the clock is never late. */
         int minute = (int)(60 - time(NULL) % 60) * 1000;
         if (timeout > minute) timeout = minute;
         Uint64 clock_at = SDL_GetTicks64() + (Uint64)timeout;
         bool redraw = false, received = false;
         services_show(&shell);
+        setup_region(&shell);
         while (!received) {
             Uint64 now = SDL_GetTicks64();
             int wait = now < clock_at ? (int)(clock_at - now) : 0;
@@ -1326,7 +1369,7 @@ int main(int argc, char **argv) {
             int step = SDL_AtomicGet(&shell.films.working) ? 100 : 1000;
             if (shell.animating) step = shell.last_frame_ms < 15.0 ? 16 - (int)shell.last_frame_ms : 1;
             if (step > 100 && shell.page == PAGE_TV) step = 100;
-            if (step > 150 && (shell.page == PAGE_SETTINGS || shell.notice[0])) step = 150;
+            if (step > 150 && (shell.page == PAGE_SETTINGS || shell.setup || shell.notice[0])) step = 150;
             if (playing) step = shell.player.failed ? 1000 : shell.player.paused ? 250 : shell.tv.playing && !shell.tv.steady ? 40 :
                                       shell.last_frame_ms < 11.0 ? 12 - (int)shell.last_frame_ms : 1;
             if (wait > step) wait = step;
@@ -1347,7 +1390,7 @@ int main(int argc, char **argv) {
                 if (!received) received = SDL_WaitEventTimeout(&event, wait);
             }
             if (tv_sync(&shell) && shell.page == PAGE_TV) redraw = true;
-            if (services_sync(&shell)) redraw = shell.page == PAGE_SETTINGS || shell.notice[0] || shell.dialog.kind;
+            if (services_sync(&shell)) redraw = shell.page == PAGE_SETTINGS || shell.setup || shell.notice[0] || shell.dialog.kind;
             if (shell.notice[0] && SDL_GetTicks64() >= shell.notice_until) {
                 shell.notice[0] = '\0';
                 redraw = true;
@@ -1355,7 +1398,7 @@ int main(int argc, char **argv) {
             if (received || playing || shell.animating || redraw || mirror_due(&shell)) break;
             if (shares_tick(&shell.shares)) {
                 share_form_follow(&shell);
-                if (shell.page == PAGE_SETTINGS) redraw = true;
+                if (shell.page == PAGE_SETTINGS || shell.setup) redraw = true;
             }
             if (films_sync(&shell)) {
                 redraw = true;
@@ -1446,7 +1489,7 @@ int main(int argc, char **argv) {
             shell.sleep_warned = true;
             shell.saver = false;
             shell.last_input = now;
-            notice(&shell, "Uyku zamanlayıcısı: cihaz 1 dakika sonra kapanacak.");
+            notice(&shell, T("Uyku zamanlayıcısı: cihaz 1 dakika sonra kapanacak."));
             redraw = true;
         }
         if (browsing && now - shell.last_library_check >= 1000) {

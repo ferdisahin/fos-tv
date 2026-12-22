@@ -36,9 +36,9 @@ typedef struct {
 
 static void system_read(SystemInfo *info) {
     memset(info, 0, sizeof(*info));
-    snprintf(info->model, sizeof(info->model), "Linux cihazı");
+    snprintf(info->model, sizeof(info->model), T("Linux cihazı"));
     snprintf(info->kernel, sizeof(info->kernel), "Linux");
-    snprintf(info->address, sizeof(info->address), "Bağlı değil");
+    snprintf(info->address, sizeof(info->address), T("Bağlı değil"));
     info->temperature_c = -1;
     info->uptime_s = -1;
     info->storage_available_gb = -1;

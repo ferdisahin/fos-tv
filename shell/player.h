@@ -376,7 +376,7 @@ static void player_refresh_decoder(Player *player) {
 
 static void player_error(Player *player, const char *error) {
     player->failed = true;
-    snprintf(player->error, sizeof(player->error), "%.255s", error ? error : "Oynatma hatası.");
+    snprintf(player->error, sizeof(player->error), "%.255s", error ? error : T("Oynatma hatası."));
 }
 #endif
 
@@ -457,12 +457,12 @@ static bool player_start_mode(Player *player, const char *path, const char *titl
     snprintf(player->title, sizeof(player->title), "%.255s", title);
     if (snprintf(player->path, sizeof(player->path), "%s", path) >= (int)sizeof(player->path)) {
         player->failed = true;
-        snprintf(player->error, sizeof(player->error), "Dosya yolu çok uzun.");
+        snprintf(player->error, sizeof(player->error), T("Dosya yolu çok uzun."));
         return false;
     }
 #ifdef FOS_HAVE_GSTREAMER
     if (!player_library()) {
-        player_error(player, player_ready_error[0] ? player_ready_error : "GStreamer başlatılamadı.");
+        player_error(player, player_ready_error[0] ? player_ready_error : T("GStreamer başlatılamadı."));
         return false;
     }
     player->network = strstr(path, "://") != NULL;
@@ -471,7 +471,7 @@ static bool player_start_mode(Player *player, const char *path, const char *titl
     GError *uri_error = NULL;
     char *uri = player->network ? g_strdup(path) : gst_filename_to_uri(path, &uri_error);
     if (!uri) {
-        player_error(player, uri_error ? uri_error->message : "Dosya yolu açılamadı.");
+        player_error(player, uri_error ? uri_error->message : T("Dosya yolu açılamadı."));
         g_clear_error(&uri_error);
         return false;
     }
@@ -481,7 +481,7 @@ static bool player_start_mode(Player *player, const char *path, const char *titl
     player->direct = player->sink != NULL;
     if (!player->sink) player->sink = gst_element_factory_make("appsink", NULL);
     if (!player->pipeline || !player->sink) {
-        player_error(player, "Gerekli GStreamer oynatma eklentileri yüklü değil.");
+        player_error(player, T("Gerekli GStreamer oynatma eklentileri yüklü değil."));
         g_free(uri);
         return false;
     }
@@ -540,7 +540,7 @@ static bool player_start_mode(Player *player, const char *path, const char *titl
     if (silent || (audio_device && *audio_device)) {
         GstElement *audio = gst_element_factory_make(silent ? "fakesink" : "alsasink", NULL);
         if (!audio) {
-            player_error(player, "Ses çıkışı eklentisi yüklü değil.");
+            player_error(player, T("Ses çıkışı eklentisi yüklü değil."));
             return false;
         }
         gst_object_ref_sink(audio);
@@ -561,14 +561,14 @@ static bool player_start_mode(Player *player, const char *path, const char *titl
             return player_start_mode(player, path, title, silent, max_width > 1920 ? 1920 : max_width,
                                      max_height > 1080 ? 1080 : max_height, software_only, -1, -1);
         }
-        player_error(player, "Oynatma başlatılamadı.");
+        player_error(player, T("Oynatma başlatılamadı."));
         return false;
     }
     return true;
 #else
     (void)path;
     player->failed = true;
-    snprintf(player->error, sizeof(player->error), "Medya motoru bu derlemeye henüz eklenmedi.");
+    snprintf(player->error, sizeof(player->error), T("Medya motoru bu derlemeye henüz eklenmedi."));
     return false;
 #endif
 }
@@ -926,7 +926,7 @@ static bool player_poll(Player *player, SDL_Renderer *renderer) {
                 if (retry_display || retry_software || retry_copy)
                     fprintf(stderr, "FOS_VIDEO_FALLBACK %s\n", error ? error->message : "decoder error");
                 else
-                    player_error(player, error ? error->message : "Medya oynatma hatası.");
+                    player_error(player, error ? error->message : T("Medya oynatma hatası."));
                 g_clear_error(&error);
                 g_free(details);
                 changed = true;

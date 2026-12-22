@@ -86,6 +86,7 @@ typedef struct {
     uint64_t stamp;
     bool web;
     bool dated;  /* Looked up by a version that found less. */
+    char language[4]; /* Of the summary that was looked for. */
     bool found;
     long long when;
     int year;
@@ -250,6 +251,7 @@ static bool info_load(uint64_t key, WorkInfo *info) {
         else if (strcmp(line, "found") == 0) info->found = *value == '1';
         else if (strcmp(line, "when") == 0) info->when = atoll(value);
         else if (strcmp(line, "year") == 0) info->year = atoi(value);
+        FIELD("language", info->language);
         FIELD("other", info->other);
         FIELD("overview", info->overview);
         FIELD("genres", info->genres);
@@ -269,6 +271,7 @@ static bool info_load(uint64_t key, WorkInfo *info) {
         }
     }
     free(data);
+    if (!info->language[0]) strcpy(info->language, "tr"); /* From before there were others. */
     return true;
 }
 
@@ -280,8 +283,8 @@ static bool info_save(uint64_t key, const WorkInfo *info) {
         free(text);
         return false;
     }
-    used += (size_t)snprintf(text, size, "stamp\t%016llx\nweb\t%d\nfound\t%d\nwhen\t%lld\nyear\t%d\nother\t%s\noverview\t%s\ngenres\t%s\nsource\t%s\nposter\t%s\nrating\t%s\n",
-        (unsigned long long)info->stamp, info->web ? 2 : 0, info->found, info->when, info->year, info->other, info->overview,
+    used += (size_t)snprintf(text, size, "stamp\t%016llx\nweb\t%d\nfound\t%d\nwhen\t%lld\nlanguage\t%s\nyear\t%d\nother\t%s\noverview\t%s\ngenres\t%s\nsource\t%s\nposter\t%s\nrating\t%s\n",
+        (unsigned long long)info->stamp, info->web ? 2 : 0, info->found, info->when, info->language, info->year, info->other, info->overview,
         info->genres, info->source, info->poster, info->rating);
     for (int i = 0; i < info->episode_count && used < size; ++i)
         used += (size_t)snprintf(text + used, size - used, "episode\t%d %d %s\t%s\n", info->episodes[i].season, info->episodes[i].episode,
@@ -486,6 +489,7 @@ static bool nfo_read(const char *path, const Work *work, WorkInfo *info) {
     if (xml_text(data, "year", text, sizeof(text))) info->year = atoi(text);
     if (xml_text(data, "rating", text, sizeof(text)) && atof(text) > 0 && atof(text) <= 10) snprintf(info->rating, sizeof(info->rating), "%.1f", atof(text));
     xml_text(data, "fossource", info->source, sizeof(info->source));
+    if (!xml_text(data, "foslanguage", info->language, sizeof(info->language))) strcpy(info->language, "tr");
     const char *at = data;
     while ((at = strstr(at, "<genre>")) && xml_text(at, "genre", text, 60)) {
         size_t used = strlen(info->genres);
@@ -597,6 +601,7 @@ static void kept_write(Films *films, const Archive *archive, int index, const ch
     if (info->rating[0]) xml_put(file, "rating", info->rating);
     if (info->genres[0]) xml_put(file, "genre", info->genres);
     xml_put(file, "fossource", info->source);
+    xml_put(file, "foslanguage", info->language);
     snprintf(value, sizeof(value), "%s/%d", work->name, work->year);
     xml_put(file, "fosname", value);
     fprintf(file, "</%s>\n", kind);
@@ -641,7 +646,7 @@ typedef struct {
     char title[160];
     char extract[1600];
     char picture[1024];
-    char turkish[200]; /* Title of the same article in the Turkish edition. */
+    char local[200]; /* Title of the same article in the language of the interface. */
     int year;
 } WebPage;
 
@@ -748,9 +753,13 @@ static void web_summary(char *value, size_t limit) {
     text_plain(value);
     if (strlen(value) <= limit) return;
     size_t end = 0;
-    for (size_t i = 0; i < limit; ++i) if (value[i] == '.' && value[i + 1] == ' ' && i > 120) end = i + 1;
+    for (size_t i = 0; i < limit; ++i) {
+        if (value[i] == '.' && value[i + 1] == ' ' && i > 120) end = i + 1;
+        if (i > 120 && strncmp(value + i, "。", 3) == 0 && i + 3 <= limit) end = i + 3;
+    }
     if (end) value[end] = '\0';
     else {
+        while (limit && (value[limit] & 0xc0) == 0x80) --limit;
         value[limit] = '\0';
         text_trim(value);
     }
@@ -767,13 +776,13 @@ static int web_film_year(const char *extract) {
 }
 
 /* Best article for a search in one edition of Wikipedia. Returns false when the server was not reached. */
-static bool web_wikipedia(Films *films, const char *edition, const char *search, const char *exact, const char *name, int year, bool series, WebPage *best) {
+static bool web_wikipedia(Films *films, const char *language, const char *edition, const char *search, const char *exact, const char *name, int year, bool series, WebPage *best) {
     char query[700], url[1400];
     web_escape(exact ? exact : search, query, sizeof(query));
     snprintf(url, sizeof(url), "https://%s.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&redirects=1&%s%s"
         "&prop=pageimages|extracts|langlinks|description&piprop=thumbnail&pithumbsize=500&pilicense=any"
-        "&exintro=1&explaintext=1&exlimit=6&lllang=tr&lllimit=20", edition,
-        exact ? "titles=" : "generator=search&gsrlimit=6&gsrsearch=", query);
+        "&exintro=1&explaintext=1&exlimit=6&lllang=%s&lllimit=20%s", edition,
+        exact ? "titles=" : "generator=search&gsrlimit=6&gsrsearch=", query, language, strcmp(edition, "zh") == 0 ? "&variant=zh-cn" : "");
     memset(best, 0, sizeof(*best));
     web_pace(films);
     Download download = live_fetch(&films->stopping, url, NULL, 4 << 20, 20, NULL, NULL, 0);
@@ -798,7 +807,7 @@ static bool web_wikipedia(Films *films, const char *edition, const char *search,
         json_text(json_member(page, "description"), description, sizeof(description));
         const char *thumbnail = json_member(page, "thumbnail"), *link = json_first(json_member(page, "langlinks"));
         if (thumbnail && web_portrait(thumbnail)) json_text(json_member(thumbnail, "source"), item.picture, sizeof(item.picture));
-        json_text(json_member(link, "title"), item.turkish, sizeof(item.turkish));
+        json_text(json_member(link, "title"), item.local, sizeof(item.local));
         item.score = exact ? 100 : web_score(item.title, description, item.extract, name, year, series) + (item.picture[0] ? 5 : 0);
         item.year = web_first_year(description);
         if (!item.year) item.year = web_film_year(item.extract);
@@ -853,26 +862,29 @@ static bool web_tvmaze(Films *films, const char *name, WorkInfo *info) {
 static bool web_info(Films *films, const Work *work, WorkInfo *info) {
     static WebPage page, other;
     char search[260];
-    bool series = work->kind == WORK_SERIES;
-    if (work->year) snprintf(search, sizeof(search), "%s %d %s", work->name, work->year, series ? "dizi" : "film");
-    else snprintf(search, sizeof(search), "%s %s", work->name, series ? "dizi" : "film");
-    if (!web_wikipedia(films, "tr", search, NULL, work->name, work->year, series, &page)) return false;
+    const char *language = info->language;
+    bool series = work->kind == WORK_SERIES, turkish = strcmp(language, "tr") == 0;
+    /* The Turkish edition knows Turkish films best. For other languages the English one is the way to all others. */
+    const char *editions[] = {turkish ? "tr" : "en", turkish ? "en" : "tr"}, *from = editions[0];
     const int enough = work->year ? 60 : 85;
-    if (page.score < enough) page.score = 0;
-    if (!page.score || !page.picture[0]) {
-        if (work->year) snprintf(search, sizeof(search), "%s %d %s", work->name, work->year, series ? "television series" : "film");
-        else snprintf(search, sizeof(search), "%s %s", work->name, series ? "television series" : "film");
-        if (!web_wikipedia(films, "en", search, NULL, work->name, work->year, series, &other)) return false;
-        if (other.score >= enough) {
-            if (!page.score) {
-                static WebPage translated;
-                page = other;
-                if (other.turkish[0] && web_wikipedia(films, "tr", NULL, other.turkish, work->name, work->year, series, &translated) && translated.score) {
-                    page = translated;
-                    if (!page.picture[0]) strcpy(page.picture, other.picture);
-                }
-            } else strcpy(page.picture, other.picture);
+    memset(&page, 0, sizeof(page));
+    for (int i = 0; i < 2 && (!page.score || !page.picture[0]); ++i) {
+        const char *kind = !series ? "film" : strcmp(editions[i], "tr") == 0 ? "dizi" : "television series";
+        if (work->year) snprintf(search, sizeof(search), "%s %d %s", work->name, work->year, kind);
+        else snprintf(search, sizeof(search), "%s %s", work->name, kind);
+        if (!web_wikipedia(films, language, editions[i], search, NULL, work->name, work->year, series, &other)) return false;
+        if (other.score < enough) continue;
+        if (page.score) strcpy(page.picture, other.picture);
+        else {
+            page = other;
+            from = editions[i];
         }
+    }
+    if (page.score && page.local[0] && strcmp(from, language) != 0 &&
+        web_wikipedia(films, language, language, NULL, page.local, work->name, work->year, series, &other) && other.score) {
+        if (!other.picture[0]) strcpy(other.picture, page.picture);
+        if (page.year) other.year = page.year;
+        page = other;
     }
     if (page.score) {
         bool local = info->found;
@@ -881,6 +893,11 @@ static bool web_info(Films *films, const Work *work, WorkInfo *info) {
         if (!info->poster[0]) snprintf(info->poster, sizeof(info->poster), "%s", page.picture);
         if (!info->other[0]) {
             snprintf(info->other, sizeof(info->other), "%.*s", (int)strcspn(page.title, "("), page.title);
+            /* The text comes in simplified characters, the title of the page does not. */
+            const char *open = "《", *close = strstr(page.extract, "》");
+            size_t length = close ? (size_t)(close - page.extract) - 3 : 0;
+            if (strcmp(language, "zh") == 0 && strncmp(page.extract, open, 3) == 0 && close && length < sizeof(info->other))
+                snprintf(info->other, sizeof(info->other), "%.*s", (int)length, page.extract + 3);
             text_plain(info->other);
         }
         if (!info->year && !series) info->year = work->year ? work->year : page.year;
@@ -905,7 +922,8 @@ static bool info_wanted(const Work *work, bool web) {
     bool known = info_load(work->key, &info) && info.stamp == work->stamp;
     bool eligible = web && work->kind != WORK_VIDEO;
     long long age = (long long)time(NULL) - info.when;
-    if (known && eligible) known = info.web && (info.found || (!info.dated && age >= 0 && age < ARCHIVE_WEB_AGE));
+    if (known && eligible) known = info.web && strcmp(info.language, language_code_now()) == 0 &&
+                                   (info.found || (!info.dated && age >= 0 && age < ARCHIVE_WEB_AGE));
     info_free(&info);
     return !known;
 }
@@ -922,7 +940,7 @@ static int archive_thread(void *context) {
     Archive *own = NULL;
     unsigned long generation = 0;
     uint64_t signature = 0;
-    int rescan = -1, next = 0, news = 0, web = -1;
+    int rescan = -1, next = 0, news = 0, web = -1, language = -1;
     Uint64 scanned_at = 0, published_at = 0, offline_until = 0;
     char shares[PATH_MAX + 16];
     SDL_SetThreadPriority(SDL_THREAD_PRIORITY_LOW);
@@ -958,7 +976,8 @@ static int archive_thread(void *context) {
                 next = news = 0;
             }
         }
-        if (web != SDL_AtomicGet(&films->web)) {
+        if (web != SDL_AtomicGet(&films->web) || language != SDL_AtomicGet(&language_now)) {
+            language = SDL_AtomicGet(&language_now);
             web = SDL_AtomicGet(&films->web);
             next = 0;
             offline_until = 0;
@@ -969,13 +988,25 @@ static int archive_thread(void *context) {
             const Work *work = &own->works[next];
             bool online = web && SDL_GetTicks64() >= offline_until;
             if (info_wanted(work, online)) {
-                static WorkInfo info;
+                static WorkInfo info, old;
                 memset(&info, 0, sizeof(info));
                 info.stamp = work->stamp;
                 info.when = (long long)time(NULL);
                 local_info(own, next, scan.root, &info);
                 info.web = online && work->kind != WORK_VIDEO;
-                if (info.web && !info.kept && !web_info(films, work, &info)) {
+                /* Details in another language are only given up for new ones. */
+                bool again = info.web && info.kept && strcmp(info.language, language_code_now()) != 0;
+                if (again) {
+                    old = info;
+                    memset(&info, 0, sizeof(info));
+                    info.stamp = old.stamp;
+                    info.when = old.when;
+                    info.web = true;
+                    if (old.poster[0] == '/') strcpy(info.poster, old.poster);
+                } else if (info_load(work->key, &old) && (!old.found || old.stamp != work->stamp)) info_free(&old);
+                if (!info.kept) snprintf(info.language, sizeof(info.language), "%s", language_code_now());
+                bool reached = !info.web || info.kept || web_info(films, work, &info);
+                if (!reached) {
                     /* Without the name of the film, which is nobody else's business. */
                     if (!SDL_AtomicGet(&films->stopping)) fprintf(stderr, "FOS_ARCHIVE_WEB_FAILED status=%d\n", films->web_status);
                     /* A busy server gets a longer pause every time. */
@@ -986,8 +1017,17 @@ static int archive_thread(void *context) {
                 }
                 else if (info.web && !info.kept) {
                     films->web_refused = 0;
-                    if (info.found) kept_write(films, own, next, scan.root, &info);
+                    if (info.overview[0]) kept_write(films, own, next, scan.root, &info);
                 }
+                if (old.found && old.overview[0] && (!reached || (again && !info.overview[0]))) {
+                    /* Not found in this language is an answer too, which is not asked for again. */
+                    snprintf(old.language, sizeof(old.language), "%s", reached ? language_code_now() : old.language);
+                    info_free(&info);
+                    info = old;
+                    info.web = true;
+                    memset(&old, 0, sizeof(old));
+                }
+                info_free(&old);
                 if (!SDL_AtomicGet(&films->stopping)) info_save(work->key, &info);
                 info_free(&info);
                 ++news;

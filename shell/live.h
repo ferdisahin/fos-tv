@@ -537,17 +537,18 @@ static int64_t live_time(const char *value) {
     return (int64_t)timegm(&parts) - (sign == '-' ? -offset : offset);
 }
 
-/* Store the text of the first element with this name, or the Turkish one if it is marked. */
+/* Store the text of the first element with this name, or the one in the language of the interface if it is marked. */
 static uint32_t live_element(Guide *guide, size_t *capacity, char *block, const char *name, size_t longest) {
-    char open[24], close[24];
+    char open[24], close[24], mark[16];
+    snprintf(mark, sizeof(mark), "lang=\"%s", language_code_now());
     char *start = NULL, *end = NULL;
     snprintf(open, sizeof(open), "<%s", name);
     snprintf(close, sizeof(close), "</%s>", name);
     for (char *at = block; (at = strstr(at, open)); ++at) {
         char *body = strchr(at, '>'), *finish = strstr(at, close);
         if (!body || !finish || body > finish) break;
-        char *turkish = strstr(at, "lang=\"tr");
-        bool preferred = turkish && turkish < body;
+        char *marked = strstr(at, mark);
+        bool preferred = marked && marked < body;
         if (!start || preferred) {
             start = body + 1;
             end = finish;
@@ -958,9 +959,9 @@ static int tune_thread(void *context) {
             } else {
                 live->tune_state = TUNE_FAILED;
                 snprintf(live->tune_message, sizeof(live->tune_message), "%s",
-                         download.status == 401 || download.status == 403 ? "Yayıncı bu yayına izin vermiyor." :
-                         download.status == 404 || download.status == 410 ? "Bu kanal şu anda yayında değil." :
-                         download.status >= 500 ? "Yayıncının sunucusu yanıt vermiyor." : "Yayına ulaşılamıyor. İnternet bağlantını kontrol et.");
+                         download.status == 401 || download.status == 403 ? T("Yayıncı bu yayına izin vermiyor.") :
+                         download.status == 404 || download.status == 410 ? T("Bu kanal şu anda yayında değil.") :
+                         download.status >= 500 ? T("Yayıncının sunucusu yanıt vermiyor.") : T("Yayına ulaşılamıyor. İnternet bağlantını kontrol et."));
             }
             SDL_AtomicAdd(&live->version, 1);
         }

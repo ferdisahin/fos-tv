@@ -323,7 +323,7 @@ static void wifi_join(Wifi *wifi, WifiView *view, const WifiRequest *request) {
     bool fresh = network->saved < 0 || request->secret[0];
     int id = fresh ? wifi_add(wifi, network, request->secret) : network->saved;
     if (id < 0) {
-        snprintf(view->message, sizeof(view->message), "%s ağına bağlanılamadı.", network->name);
+        snprintf(view->message, sizeof(view->message), T("%s ağına bağlanılamadı."), network->name);
         return;
     }
     view->state = WIFI_JOINING;
@@ -350,20 +350,20 @@ static void wifi_join(Wifi *wifi, WifiView *view, const WifiRequest *request) {
             snprintf(command, sizeof(command), "REMOVE_NETWORK %d", network->saved);
             wifi_do(wifi, command);
         }
-        snprintf(view->message, sizeof(view->message), "%s ağına bağlandı.", network->name);
+        snprintf(view->message, sizeof(view->message), T("%s ağına bağlandı."), network->name);
     } else {
         if (fresh) {
             snprintf(command, sizeof(command), "REMOVE_NETWORK %d", id);
             wifi_do(wifi, command);
         }
         snprintf(view->message, sizeof(view->message), refused && network->secure ?
-                 "%s: parola kabul edilmedi." : "%s ağına bağlanılamadı.", network->name);
+                 T("%s: parola kabul edilmedi.") : T("%s ağına bağlanılamadı."), network->name);
     }
     /* Selecting one network switches the others off, so bring them back. */
     wifi_do(wifi, "ENABLE_NETWORK all");
     if (!joined) wifi_do(wifi, "REASSOCIATE");
     if ((joined || !fresh) && !wifi_do(wifi, "SAVE_CONFIG"))
-        snprintf(view->message, sizeof(view->message), "Bağlandı, ancak ağ kaydedilemedi.");
+        snprintf(view->message, sizeof(view->message), T("Bağlandı, ancak ağ kaydedilemedi."));
     view->target[0] = '\0';
 }
 
@@ -383,11 +383,11 @@ static int wifi_thread(void *context) {
         } else if (request.action == WIFI_FORGET) {
             snprintf(command, sizeof(command), "REMOVE_NETWORK %d", request.network.saved);
             bool ok = wifi_do(wifi, command) && wifi_do(wifi, "SAVE_CONFIG");
-            snprintf(view.message, sizeof(view.message), ok ? "%s unutuldu." : "%s unutulamadı.", request.network.name);
+            snprintf(view.message, sizeof(view.message), ok ? T("%s unutuldu.") : T("%s unutulamadı."), request.network.name);
         } else if (request.action == WIFI_COUNTRY) {
             snprintf(command, sizeof(command), "SET country %.2s", request.secret);
             bool ok = wifi_do(wifi, command) && wifi_do(wifi, "SAVE_CONFIG");
-            snprintf(view.message, sizeof(view.message), ok ? "Wi-Fi bölgesi değiştirildi." : "Wi-Fi bölgesi değiştirilemedi.");
+            snprintf(view.message, sizeof(view.message), ok ? T("Wi-Fi bölgesi değiştirildi.") : T("Wi-Fi bölgesi değiştirilemedi."));
         }
         memset(&request, 0, sizeof(request));
 

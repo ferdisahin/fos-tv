@@ -14,7 +14,7 @@
 enum {
     SET_NOTHING, SET_WIFI, SET_NETWORK, SET_COUNTRY, SET_BLUETOOTH, SET_DEVICE, SET_VOLUME, SET_MUTE, SET_OUTPUT,
     SET_SAVER, SET_BACKDROP, SET_PERFORMANCE, SET_NAME, SET_ZONE, SET_CLOCK, SET_RESUME, SET_CLEAR_HISTORY,
-    SET_CLEAR_PICTURES, SET_RESET, SET_SLEEP, SET_POWEROFF, SET_RESTART, SET_SECRET, SET_PAIRING,
+    SET_CLEAR_PICTURES, SET_RESET, SET_SLEEP, SET_POWEROFF, SET_RESTART, SET_SECRET, SET_PAIRING, SET_LANGUAGE, SET_SETUP, SET_SETUP_NEXT,
     SET_LIVE_SEARCH, SET_LIVE_CHANNEL, SET_LIVE_VIEW, SET_LIVE_LISTS, SET_LIVE_SOURCE, SET_LIVE_FILE, SET_LIVE_ADDRESS, SET_LIVE_GUIDE,
     SET_FILM_SEARCH, SET_FILM_NAME, SET_SHARE_ADDRESS, SET_SHARE_FOLDER, SET_SHARE_USER, SET_SHARE_PASSWORD, SET_SHARE, SET_SHARE_FORM, SET_WEB, SET_SOUNDS, SET_MATCH
 };
@@ -31,13 +31,13 @@ static const int sleep_minutes[] = {0, 15, 30, 60, 90, 120};
 static const char *backdrops[] = {"Canlı", "Yumuşak", "Karanlık"};
 static const struct { const char *code; const char *name; } countries[] = {
     {"TR", "Türkiye"}, {"DE", "Almanya"}, {"AT", "Avusturya"}, {"AZ", "Azerbaycan"}, {"BE", "Belçika"}, {"FR", "Fransa"},
-    {"NL", "Hollanda"}, {"GB", "Birleşik Krallık"}, {"CH", "İsviçre"}, {"US", "ABD"},
+    {"NL", "Hollanda"}, {"GB", "Birleşik Krallık"}, {"CH", "İsviçre"}, {"US", "ABD"}, {"CN", "Çin"},
 };
 static const struct { const char *name; const char *rule; } zones[] = {
     {"İstanbul", "<+03>-3"}, {"Lefkoşa", "EET-2EEST,M3.5.0/3,M10.5.0/4"}, {"Atina", "EET-2EEST,M3.5.0/3,M10.5.0/4"},
     {"Berlin", "CET-1CEST,M3.5.0,M10.5.0/3"}, {"Paris", "CET-1CEST,M3.5.0,M10.5.0/3"}, {"Londra", "GMT0BST,M3.5.0/1,M10.5.0"},
     {"Bakü", "<+04>-4"}, {"Dubai", "<+04>-4"}, {"Tokyo", "JST-9"}, {"New York", "EST5EDT,M3.2.0,M11.1.0"},
-    {"Los Angeles", "PST8PDT,M3.2.0,M11.1.0"}, {"UTC", "UTC0"},
+    {"Los Angeles", "PST8PDT,M3.2.0,M11.1.0"}, {"UTC", "UTC0"}, {"Şanghay", "CST-8"},
 };
 #define COUNT_OF(list) ((int)(sizeof(list) / sizeof((list)[0])))
 
@@ -54,8 +54,20 @@ static void zone_apply(int zone) {
     tzset();
 }
 
+static bool language_shown(int language) {
+    return language != LANGUAGE_ZH || wide_font();
+}
+
+static void language_apply(Shell *shell, int language) {
+    SDL_AtomicSet(&language_now, language);
+    motion_start(shell);
+}
+
 static void options_load(Shell *shell) {
     Options *options = &shell->options;
+    char language[8];
+    int spoken = settings_text("language", language, sizeof(language)) ? language_find(language) : LANGUAGE_TR;
+    SDL_AtomicSet(&language_now, spoken < 0 || !language_shown(spoken) ? LANGUAGE_EN : spoken);
     options->wifi = settings_number("wifi", 1, 0, 1);
     options->bluetooth = settings_number("bluetooth", 1, 0, 1);
     options->saver = settings_number("screensaver", 10, 0, 240);
@@ -76,7 +88,7 @@ static void options_load(Shell *shell) {
 }
 
 static void option_save(Shell *shell, const char *name, int value) {
-    if (!settings_save_number(name, value)) notice(shell, "Ayar kaydedilemedi.");
+    if (!settings_save_number(name, value)) notice(shell, T("Ayar kaydedilemedi."));
 }
 
 /* The chosen speaker while it is connected, or NULL for the television. */
@@ -132,21 +144,19 @@ static bool interface_carrier(const char *name) {
     return value == 1;
 }
 
-static void build_network(Shell *shell) {
+static void build_wifi(Shell *shell) {
     const WifiView *view = &shell->wifi_view;
-    char address[INET_ADDRSTRLEN];
-    item_add(shell, ITEM_SECTION, 0, 0, "Wi-Fi", NULL);
-    item_add(shell, ITEM_TOGGLE, SET_WIFI, ICON_WIFI, "Wi-Fi", NULL)->on = shell->options.wifi;
+    item_add(shell, ITEM_TOGGLE, SET_WIFI, ICON_WIFI, T("Wi-Fi"), NULL)->on = shell->options.wifi;
     if (shell->options.wifi && view->state == WIFI_OFF) {
         item_add(shell, ITEM_NOTE, 0, 0, SDL_GetTicks64() - shell->wifi_since > 20000 ?
-                 "Wi-Fi hizmetine ulaşılamıyor." : "Wi-Fi başlatılıyor…", NULL);
+                 T("Wi-Fi hizmetine ulaşılamıyor.") : T("Wi-Fi başlatılıyor…"), NULL);
     } else if (shell->options.wifi) {
         for (int i = 0; i < view->count; ++i) {
             const WifiNetwork *network = &view->networks[i];
             bool joining = view->state == WIFI_JOINING && strcmp(view->target, network->name) == 0;
-            const char *state = joining ? "Bağlanıyor…" : network->connected ? "Bağlı" :
-                                network->signal <= -200 ? "Kapsama dışında" : network->saved >= 0 ? "Kayıtlı" :
-                                network->unsupported ? "Desteklenmiyor" : network->secure ? "" : "Açık ağ";
+            const char *state = joining ? T("Bağlanıyor…") : network->connected ? T("Bağlı") :
+                                network->signal <= -200 ? T("Kapsama dışında") : network->saved >= 0 ? T("Kayıtlı") :
+                                network->unsupported ? T("Desteklenmiyor") : network->secure ? "" : T("Açık ağ");
             int signal = network->signal;
             Icon icon = signal > -60 ? ICON_WIFI : signal > -72 ? ICON_WIFI_FAIR : ICON_WIFI_WEAK;
             Item *item = item_add(shell, ITEM_ACTION, SET_NETWORK, icon, network->name, state);
@@ -155,18 +165,24 @@ static void build_network(Shell *shell) {
             item->on = network->connected;
             item->key = catalog_key(network->name, (unsigned long long)network->ssid_length);
         }
-        if (!view->count) item_add(shell, ITEM_NOTE, 0, 0, view->scanned ? "Yakında ağ bulunamadı." : "Ağlar aranıyor…", NULL);
+        if (!view->count) item_add(shell, ITEM_NOTE, 0, 0, view->scanned ? T("Yakında ağ bulunamadı.") : T("Ağlar aranıyor…"), NULL);
         const char *country = view->country;
         for (int i = 0; i < COUNT_OF(countries); ++i)
-            if (strcmp(countries[i].code, view->country) == 0) country = countries[i].name;
-        item_add(shell, ITEM_ACTION, SET_COUNTRY, ICON_GLOBE, "Wi-Fi Bölgesi", country[0] ? country : "Seçilmedi");
+            if (strcmp(countries[i].code, view->country) == 0) country = T(countries[i].name);
+        item_add(shell, ITEM_ACTION, SET_COUNTRY, ICON_GLOBE, T("Wi-Fi Bölgesi"), country[0] ? country : T("Seçilmedi"));
     }
-    item_add(shell, ITEM_SECTION, 0, 0, "Bağlantı", NULL);
+}
+
+static void build_network(Shell *shell) {
+    char address[INET_ADDRSTRLEN];
+    item_add(shell, ITEM_SECTION, 0, 0, T("Wi-Fi"), NULL);
+    build_wifi(shell);
+    item_add(shell, ITEM_SECTION, 0, 0, T("Bağlantı"), NULL);
     bool cable = interface_carrier("eth0");
-    item_add(shell, ITEM_INFO, 0, ICON_GLOBE, "Ethernet", !cable ? "Kablo takılı değil" :
-             interface_address("eth0", address, sizeof(address)) ? address : "Adres alınıyor…");
-    item_add(shell, ITEM_INFO, 0, ICON_WIFI, "Wi-Fi Adresi", interface_address("wlan0", address, sizeof(address)) ? address :
-             view->current[0] ? "Adres alınıyor…" : "Bağlı değil");
+    item_add(shell, ITEM_INFO, 0, ICON_GLOBE, "Ethernet", !cable ? T("Kablo takılı değil") :
+             interface_address("eth0", address, sizeof(address)) ? address : T("Adres alınıyor…"));
+    item_add(shell, ITEM_INFO, 0, ICON_WIFI, T("Wi-Fi Adresi"), interface_address("wlan0", address, sizeof(address)) ? address :
+             shell->wifi_view.current[0] ? T("Adres alınıyor…") : T("Bağlı değil"));
 }
 
 static Icon device_icon(const BluetoothDevice *device) {
@@ -176,15 +192,15 @@ static Icon device_icon(const BluetoothDevice *device) {
 
 static void build_bluetooth(Shell *shell) {
     const BluetoothView *view = &shell->bluetooth_view;
-    item_add(shell, ITEM_SECTION, 0, 0, "Bluetooth", NULL);
-    item_add(shell, ITEM_TOGGLE, SET_BLUETOOTH, ICON_BLUETOOTH, "Bluetooth", NULL)->on = shell->options.bluetooth;
+    item_add(shell, ITEM_SECTION, 0, 0, T("Bluetooth"), NULL);
+    item_add(shell, ITEM_TOGGLE, SET_BLUETOOTH, ICON_BLUETOOTH, T("Bluetooth"), NULL)->on = shell->options.bluetooth;
     if (!shell->options.bluetooth) {
-        item_add(shell, ITEM_NOTE, 0, 0, "Kulaklık, hoparlör, klavye ve kumanda bağlamak için aç.", NULL);
+        item_add(shell, ITEM_NOTE, 0, 0, T("Kulaklık, hoparlör, klavye ve kumanda bağlamak için aç."), NULL);
         return;
     }
     if (!view->ready) {
         item_add(shell, ITEM_NOTE, 0, 0, SDL_GetTicks64() - shell->bluetooth_since > 25000 ?
-                 "Bluetooth hizmetine ulaşılamıyor." : "Bluetooth başlatılıyor…", NULL);
+                 T("Bluetooth hizmetine ulaşılamıyor.") : T("Bluetooth başlatılıyor…"), NULL);
         return;
     }
     for (int paired = 1; paired >= 0; --paired) {
@@ -192,43 +208,43 @@ static void build_bluetooth(Shell *shell) {
         for (int i = 0; i < view->count; ++i) {
             const BluetoothDevice *device = &view->devices[i];
             if (device->paired != paired) continue;
-            if (!heading) item_add(shell, ITEM_SECTION, 0, 0, paired ? "Cihazların" : "Yakındaki Cihazlar", NULL);
+            if (!heading) item_add(shell, ITEM_SECTION, 0, 0, paired ? T("Cihazların") : T("Yakındaki Cihazlar"), NULL);
             heading = true;
             bool target = view->busy && strcmp(view->target, device->name) == 0;
             Item *item = item_add(shell, ITEM_ACTION, SET_DEVICE, device_icon(device), device->name,
-                                  target ? "Bağlanıyor…" : device->connected ? "Bağlı" : paired ? "Bağlı değil" : "");
+                                  target ? T("Bağlanıyor…") : device->connected ? T("Bağlı") : paired ? T("Bağlı değil") : "");
             item->index = i;
             item->on = device->connected;
             item->key = catalog_key(device->address, 0);
         }
         if (!paired) {
-            if (!heading) item_add(shell, ITEM_SECTION, 0, 0, "Yakındaki Cihazlar", NULL);
-            item_add(shell, ITEM_NOTE, 0, 0, "Aranıyor… Bağlamak istediğin cihazı eşleştirme moduna al.", NULL);
+            if (!heading) item_add(shell, ITEM_SECTION, 0, 0, T("Yakındaki Cihazlar"), NULL);
+            item_add(shell, ITEM_NOTE, 0, 0, T("Aranıyor… Bağlamak istediğin cihazı eşleştirme moduna al."), NULL);
         }
     }
 }
 
 static void build_sound(Shell *shell) {
     char value[128];
-    item_add(shell, ITEM_SECTION, 0, 0, "Ses", NULL);
-    snprintf(value, sizeof(value), "%%%d", shell->volume);
-    item_add(shell, ITEM_SLIDER, SET_VOLUME, ICON_SPEAKER, "Ses Düzeyi", value)->level = shell->volume;
-    item_add(shell, ITEM_TOGGLE, SET_MUTE, ICON_SPEAKER, "Sessiz", NULL)->on = shell->muted;
-    item_add(shell, ITEM_TOGGLE, SET_SOUNDS, ICON_KEYBOARD, "Tuş Sesleri", NULL)->on = shell->options.sounds;
-    const char *output = "Televizyon (HDMI)";
+    item_add(shell, ITEM_SECTION, 0, 0, T("Ses"), NULL);
+    snprintf(value, sizeof(value), T("%%%d"), shell->volume);
+    item_add(shell, ITEM_SLIDER, SET_VOLUME, ICON_SPEAKER, T("Ses Düzeyi"), value)->level = shell->volume;
+    item_add(shell, ITEM_TOGGLE, SET_MUTE, ICON_SPEAKER, T("Sessiz"), NULL)->on = shell->muted;
+    item_add(shell, ITEM_TOGGLE, SET_SOUNDS, ICON_KEYBOARD, T("Tuş Sesleri"), NULL)->on = shell->options.sounds;
+    const char *output = T("Televizyon (HDMI)");
     bool waiting = shell->options.speaker[0] && !active_speaker(shell);
     for (int i = 0; i < shell->bluetooth_view.count; ++i)
         if (strcmp(shell->bluetooth_view.devices[i].address, shell->options.speaker) == 0) output = shell->bluetooth_view.devices[i].name;
-    item_add(shell, ITEM_ACTION, SET_OUTPUT, ICON_TV, "Ses Çıkışı", output);
-    if (waiting) item_add(shell, ITEM_NOTE, 0, 0, "Seçili hoparlör bağlı değil. Ses şimdilik televizyondan çıkıyor.", NULL);
+    item_add(shell, ITEM_ACTION, SET_OUTPUT, ICON_TV, T("Ses Çıkışı"), output);
+    if (waiting) item_add(shell, ITEM_NOTE, 0, 0, T("Seçili hoparlör bağlı değil. Ses şimdilik televizyondan çıkıyor."), NULL);
     else if (shell->remote.enabled && !active_speaker(shell))
-        item_add(shell, ITEM_NOTE, 0, 0, "Uzak ekranda ses iletilmez. Televizyon veya Bluetooth hoparlör gerekir.", NULL);
+        item_add(shell, ITEM_NOTE, 0, 0, T("Uzak ekranda ses iletilmez. Televizyon veya Bluetooth hoparlör gerekir."), NULL);
 }
 
 static void minutes_label(int minutes, char *value, size_t size) {
-    if (!minutes) snprintf(value, size, "Kapalı");
-    else if (minutes % 60 == 0) snprintf(value, size, "%d saat", minutes / 60);
-    else snprintf(value, size, "%d dakika", minutes);
+    if (!minutes) snprintf(value, size, T("Kapalı"));
+    else if (minutes % 60 == 0) snprintf(value, size, T("%d saat"), minutes / 60);
+    else snprintf(value, size, T("%d dakika"), minutes);
 }
 
 static const char *display_driver(const Shell *shell) {
@@ -240,44 +256,50 @@ static const char *display_driver(const Shell *shell) {
 static void build_display(Shell *shell) {
     char value[128];
     int width = 0, height = 0;
-    item_add(shell, ITEM_SECTION, 0, 0, "Görüntü", NULL);
+    item_add(shell, ITEM_SECTION, 0, 0, T("Görüntü"), NULL);
     minutes_label(shell->options.saver, value, sizeof(value));
-    item_add(shell, ITEM_ACTION, SET_SAVER, ICON_MOON, "Ekran Koruyucu", value);
-    item_add(shell, ITEM_ACTION, SET_BACKDROP, ICON_DISPLAY, "Arka Plan", backdrops[shell->options.backdrop]);
-    item_add(shell, ITEM_ACTION, SET_PERFORMANCE, ICON_GAUGE, "Performans Modu", preferences[shell->preference]);
-    item_add(shell, ITEM_NOTE, 0, 0, shell->lite ? "Şu an animasyonlar kapalı." : "Şu an animasyonlar açık.", NULL);
+    item_add(shell, ITEM_ACTION, SET_SAVER, ICON_MOON, T("Ekran Koruyucu"), value);
+    item_add(shell, ITEM_ACTION, SET_BACKDROP, ICON_DISPLAY, T("Arka Plan"), T(backdrops[shell->options.backdrop]));
+    item_add(shell, ITEM_ACTION, SET_PERFORMANCE, ICON_GAUGE, T("Performans Modu"), T(preferences[shell->preference]));
+    item_add(shell, ITEM_NOTE, 0, 0, shell->lite ? T("Şu an animasyonlar kapalı.") : T("Şu an animasyonlar açık."), NULL);
 #ifdef FOS_HAVE_GSTREAMER
     if (screen_video.ready) {
-        item_add(shell, ITEM_TOGGLE, SET_MATCH, ICON_FILM, "TV'yi Filmin Hızına Geçir", NULL)->on = shell->options.match;
-        item_add(shell, ITEM_NOTE, 0, 0, "Filmler saniyede 24 karedir. Hareketler daha düzgün olur, ama ekran film başlarken ve biterken bir an kararır.", NULL);
+        item_add(shell, ITEM_TOGGLE, SET_MATCH, ICON_FILM, T("TV'yi Filmin Hızına Geçir"), NULL)->on = shell->options.match;
+        item_add(shell, ITEM_NOTE, 0, 0, T("Filmler saniyede 24 karedir. Hareketler daha düzgün olur, ama ekran film başlarken ve biterken bir an kararır."), NULL);
     }
 #endif
-    item_add(shell, ITEM_SECTION, 0, 0, "Ekran Bilgisi", NULL);
+    item_add(shell, ITEM_SECTION, 0, 0, T("Ekran Bilgisi"), NULL);
     SDL_GetRendererOutputSize(shell->renderer, &width, &height);
     snprintf(value, sizeof(value), "%d × %d", width, height);
-    item_add(shell, ITEM_INFO, 0, ICON_DISPLAY, "Çözünürlük", value);
-    item_add(shell, ITEM_INFO, 0, ICON_TV, "Çıkış", shell->remote.enabled ? "Uzak ekran" : display_driver(shell));
+    item_add(shell, ITEM_INFO, 0, ICON_DISPLAY, T("Çözünürlük"), value);
+    item_add(shell, ITEM_INFO, 0, ICON_TV, T("Çıkış"), shell->remote.enabled ? T("Uzak ekran") : display_driver(shell));
     if (shell->cec.fd >= 0) {
         bool heard = SDL_AtomicGet(&shell->cec.answered) > 0;
-        item_add(shell, ITEM_INFO, 0, ICON_TV, "TV Kumandası (HDMI-CEC)", heard ? "Bağlı" : "TV yanıt vermiyor");
-        if (!heard) item_add(shell, ITEM_NOTE, 0, 0, "Televizyonun ayarlarından HDMI-CEC özelliğini aç. Adı markaya göre değişir: T-Link, Anynet+, Simplink…", NULL);
+        item_add(shell, ITEM_INFO, 0, ICON_TV, T("TV Kumandası (HDMI-CEC)"), heard ? T("Bağlı") : T("TV yanıt vermiyor"));
+        if (!heard) item_add(shell, ITEM_NOTE, 0, 0, T("Televizyonun ayarlarından HDMI-CEC özelliğini aç. Adı markaya göre değişir: T-Link, Anynet+, Simplink…"), NULL);
     }
 }
 
+static void build_time(Shell *shell) {
+    item_add(shell, ITEM_ACTION, SET_ZONE, ICON_GLOBE, T("Saat Dilimi"), T(zones[shell->options.zone < 0 ? 0 : shell->options.zone].name));
+    item_add(shell, ITEM_TOGGLE, SET_CLOCK, ICON_CLOCK, T("24 Saat Biçimi"), NULL)->on = !shell->options.clock12;
+}
+
 static void build_general(Shell *shell) {
-    item_add(shell, ITEM_SECTION, 0, 0, "Genel", NULL);
-    item_add(shell, ITEM_ACTION, SET_NAME, ICON_TV, "Cihaz Adı", shell->options.name);
-    item_add(shell, ITEM_ACTION, SET_ZONE, ICON_GLOBE, "Saat Dilimi", zones[shell->options.zone < 0 ? 0 : shell->options.zone].name);
-    item_add(shell, ITEM_TOGGLE, SET_CLOCK, ICON_CLOCK, "24 Saat Biçimi", NULL)->on = !shell->options.clock12;
-    item_add(shell, ITEM_SECTION, 0, 0, "İzleme", NULL);
-    item_add(shell, ITEM_TOGGLE, SET_RESUME, ICON_PLAY, "Kaldığın Yerden Devam Et", NULL)->on = shell->options.resume;
-    item_add(shell, ITEM_TOGGLE, SET_WEB, ICON_FILM, "Film Bilgilerini İnternetten Al", NULL)->on = shell->options.web;
-    item_add(shell, ITEM_NOTE, 0, 0, "Film ve dizi adları Vikipedi ve TVmaze sitelerinde aranır.", NULL);
+    item_add(shell, ITEM_SECTION, 0, 0, T("Genel"), NULL);
+    item_add(shell, ITEM_ACTION, SET_LANGUAGE, ICON_GLOBE, T("Dil"), interface_languages[SDL_AtomicGet(&language_now)].name);
+    item_add(shell, ITEM_ACTION, SET_NAME, ICON_TV, T("Cihaz Adı"), shell->options.name);
+    build_time(shell);
+    item_add(shell, ITEM_SECTION, 0, 0, T("İzleme"), NULL);
+    item_add(shell, ITEM_TOGGLE, SET_RESUME, ICON_PLAY, T("Kaldığın Yerden Devam Et"), NULL)->on = shell->options.resume;
+    item_add(shell, ITEM_TOGGLE, SET_WEB, ICON_FILM, T("Film Bilgilerini İnternetten Al"), NULL)->on = shell->options.web;
+    item_add(shell, ITEM_NOTE, 0, 0, T("Film ve dizi adları Vikipedi ve TVmaze sitelerinde aranır."), NULL);
     char value[64];
-    snprintf(value, sizeof(value), shell->resume.count ? "%d video" : "Boş", shell->resume.count);
-    item_add(shell, ITEM_ACTION, SET_CLEAR_HISTORY, ICON_RESTART, "İzleme Geçmişini Temizle", value);
-    item_add(shell, ITEM_SECTION, 0, 0, "Sıfırlama", NULL);
-    item_add(shell, ITEM_ACTION, SET_RESET, ICON_RESTART, "Ayarları Sıfırla", NULL);
+    snprintf(value, sizeof(value), shell->resume.count ? T("%d video") : T("Boş"), shell->resume.count);
+    item_add(shell, ITEM_ACTION, SET_CLEAR_HISTORY, ICON_RESTART, T("İzleme Geçmişini Temizle"), value);
+    item_add(shell, ITEM_SECTION, 0, 0, T("Kurulum ve Sıfırlama"), NULL);
+    item_add(shell, ITEM_ACTION, SET_SETUP, ICON_GEAR, T("Kurulum Ekranını Aç"), NULL);
+    item_add(shell, ITEM_ACTION, SET_RESET, ICON_RESTART, T("Ayarları Sıfırla"), NULL);
 }
 
 static bool pictures_path(char *path, size_t size, const char *kind) {
@@ -304,7 +326,7 @@ static double pictures_visit_one(bool remove, const char *kind) {
 }
 
 static double pictures_visit(bool remove) {
-    return pictures_visit_one(remove, "pictures") + pictures_visit_one(remove, "posters");
+    return pictures_visit_one(remove, "pictures") + pictures_visit_one(remove, "posters") + pictures_visit_one(remove, "scenes");
 }
 
 static void storage_item(Shell *shell, Icon icon, const char *title, const char *path) {
@@ -312,27 +334,27 @@ static void storage_item(Shell *shell, Icon icon, const char *title, const char 
     char value[96];
     if (statvfs(path, &status) != 0 || !status.f_blocks) return;
     double total = (double)status.f_blocks * status.f_frsize / 1e9, left = (double)status.f_bavail * status.f_frsize / 1e9;
-    if (total < 1) snprintf(value, sizeof(value), "%.0f MB boş / %.0f MB", left * 1000, total * 1000);
-    else snprintf(value, sizeof(value), "%.1f GB boş / %.1f GB", left, total);
+    if (total < 1) snprintf(value, sizeof(value), T("%.0f MB boş / %.0f MB"), left * 1000, total * 1000);
+    else snprintf(value, sizeof(value), T("%.1f GB boş / %.1f GB"), left, total);
     item_add(shell, ITEM_INFO, 0, icon, title, value)->level = (int)((1 - left / total) * 100);
 }
 
 static void build_storage(Shell *shell) {
     char root[PATH_MAX], line[1024], device[256], mount[512], value[64];
     library_root(root, sizeof(root));
-    item_add(shell, ITEM_SECTION, 0, 0, "Bu Cihaz", NULL);
-    storage_item(shell, ICON_DISK, "Veri Alanı", root);
+    item_add(shell, ITEM_SECTION, 0, 0, T("Bu Cihaz"), NULL);
+    storage_item(shell, ICON_DISK, T("Veri Alanı"), root);
     snprintf(value, sizeof(value), "%.1f MB", pictures_visit(false) / 1e6);
-    item_add(shell, ITEM_ACTION, SET_CLEAR_PICTURES, ICON_FILM, "Afiş ve Küçük Resimleri Temizle", value);
-    item_add(shell, ITEM_SECTION, 0, 0, "Ağ Klasörleri", NULL);
+    item_add(shell, ITEM_ACTION, SET_CLEAR_PICTURES, ICON_FILM, T("Afiş ve Küçük Resimleri Temizle"), value);
+    item_add(shell, ITEM_SECTION, 0, 0, T("Ağ Klasörleri"), NULL);
     for (int i = 0; i < shell->shares.count; ++i) {
-        Item *item = item_add(shell, ITEM_ACTION, SET_SHARE, ICON_GLOBE, shell->shares.list[i].name, share_states[shell->shares.states[i]]);
+        Item *item = item_add(shell, ITEM_ACTION, SET_SHARE, ICON_GLOBE, shell->shares.list[i].name, T(share_states[shell->shares.states[i]]));
         item->index = i;
         item->key = (uint64_t)i + 1;
     }
-    if (shell->shares.count < SHARE_LIMIT) item_add(shell, ITEM_ACTION, SET_SHARE_ADDRESS, ICON_FOLDER, "Ağ Klasörü Ekle", NULL);
-    item_add(shell, ITEM_NOTE, 0, 0, "Bilgisayar veya NAS üzerindeki paylaşılan klasörler. Yalnızca okunur.", NULL);
-    item_add(shell, ITEM_SECTION, 0, 0, "USB Bellekler", NULL);
+    if (shell->shares.count < SHARE_LIMIT) item_add(shell, ITEM_ACTION, SET_SHARE_ADDRESS, ICON_FOLDER, T("Ağ Klasörü Ekle"), NULL);
+    item_add(shell, ITEM_NOTE, 0, 0, T("Bilgisayar veya NAS üzerindeki paylaşılan klasörler. Yalnızca okunur."), NULL);
+    item_add(shell, ITEM_SECTION, 0, 0, T("USB Bellekler"), NULL);
     int before = shell->item_count;
     FILE *file = fopen("/proc/mounts", "r");
     size_t length = strlen(root);
@@ -342,26 +364,26 @@ static void build_storage(Shell *shell) {
         storage_item(shell, ICON_DISK, mount + length + 5, mount);
     }
     if (file) fclose(file);
-    if (shell->item_count == before) item_add(shell, ITEM_NOTE, 0, 0, "Takılı USB bellek yok.", NULL);
+    if (shell->item_count == before) item_add(shell, ITEM_NOTE, 0, 0, T("Takılı USB bellek yok."), NULL);
 }
 
 static void build_system(Shell *shell) {
     const SystemInfo *info = &shell->system;
     char value[160];
-    item_add(shell, ITEM_SECTION, 0, 0, "Sistem", NULL);
-    item_add(shell, ITEM_INFO, 0, ICON_INFO, "FOS Sürümü", FOS_VERSION);
-    item_add(shell, ITEM_INFO, 0, ICON_CHIP, "Cihaz", info->model);
-    snprintf(value, sizeof(value), "%ld / %ld MB kullanımda", info->memory_total_mb - info->memory_available_mb, info->memory_total_mb);
-    item_add(shell, ITEM_INFO, 0, ICON_DISK, "Bellek", value)->level =
+    item_add(shell, ITEM_SECTION, 0, 0, T("Sistem"), NULL);
+    item_add(shell, ITEM_INFO, 0, ICON_INFO, T("FOS Sürümü"), FOS_VERSION);
+    item_add(shell, ITEM_INFO, 0, ICON_CHIP, T("Cihaz"), info->model);
+    snprintf(value, sizeof(value), T("%ld / %ld MB kullanımda"), info->memory_total_mb - info->memory_available_mb, info->memory_total_mb);
+    item_add(shell, ITEM_INFO, 0, ICON_DISK, T("Bellek"), value)->level =
         info->memory_total_mb > 0 ? (int)(100 - info->memory_available_mb * 100 / info->memory_total_mb) : -1;
     if (info->temperature_c >= 0) snprintf(value, sizeof(value), "%.0f °C", info->temperature_c);
-    else snprintf(value, sizeof(value), "Bilinmiyor");
-    item_add(shell, ITEM_INFO, 0, ICON_HEAT, "İşlemci Sıcaklığı", value);
+    else snprintf(value, sizeof(value), T("Bilinmiyor"));
+    item_add(shell, ITEM_INFO, 0, ICON_HEAT, T("İşlemci Sıcaklığı"), value);
     long uptime = info->uptime_s >= 0 ? (long)info->uptime_s : 0;
-    snprintf(value, sizeof(value), "%ld sa %ld dk", uptime / 3600, uptime / 60 % 60);
-    item_add(shell, ITEM_INFO, 0, ICON_CLOCK, "Çalışma Süresi", value);
-    item_add(shell, ITEM_INFO, 0, ICON_GEAR, "Linux Çekirdeği", info->kernel);
-    item_add(shell, ITEM_INFO, 0, ICON_GAUGE, "Grafik Motoru", shell->info.name ? shell->info.name : "Bilinmiyor");
+    snprintf(value, sizeof(value), T("%ld sa %ld dk"), uptime / 3600, uptime / 60 % 60);
+    item_add(shell, ITEM_INFO, 0, ICON_CLOCK, T("Çalışma Süresi"), value);
+    item_add(shell, ITEM_INFO, 0, ICON_GEAR, T("Linux Çekirdeği"), info->kernel);
+    item_add(shell, ITEM_INFO, 0, ICON_GAUGE, T("Grafik Motoru"), shell->info.name ? shell->info.name : T("Bilinmiyor"));
 }
 
 static void build_power(Shell *shell) {
@@ -369,13 +391,17 @@ static void build_power(Shell *shell) {
     minutes_label(0, value, sizeof(value));
     if (shell->sleep_at) {
         long left = (long)((shell->sleep_at - SDL_GetTicks64()) / 60000) + 1;
-        snprintf(value, sizeof(value), "%ld dakika kaldı", left);
+        snprintf(value, sizeof(value), T("%ld dakika kaldı"), left);
     }
-    item_add(shell, ITEM_SECTION, 0, 0, "Güç", NULL);
-    item_add(shell, ITEM_ACTION, SET_SLEEP, ICON_MOON, "Uyku Zamanlayıcısı", value);
-    item_add(shell, ITEM_ACTION, SET_RESTART, ICON_RESTART, "Yeniden Başlat", NULL);
-    item_add(shell, ITEM_ACTION, SET_POWEROFF, ICON_POWER, "Kapat", NULL);
+    item_add(shell, ITEM_SECTION, 0, 0, T("Güç"), NULL);
+    item_add(shell, ITEM_ACTION, SET_SLEEP, ICON_MOON, T("Uyku Zamanlayıcısı"), value);
+    item_add(shell, ITEM_ACTION, SET_RESTART, ICON_RESTART, T("Yeniden Başlat"), NULL);
+    item_add(shell, ITEM_ACTION, SET_POWEROFF, ICON_POWER, T("Kapat"), NULL);
 }
+
+static void setup_items(Shell *shell);
+static void setup_open(Shell *shell);
+static void setup_next(Shell *shell);
 
 /* Rebuild the current tab. The selection follows its item when a list changes order. */
 static void settings_build(Shell *shell) {
@@ -386,8 +412,9 @@ static void settings_build(Shell *shell) {
     if (shell->item < shell->item_count) selected = shell->items[shell->item];
     int previous = shell->item;
     shell->item_count = 0;
-    builders[shell->settings_tab](shell);
-    int y = 122, match = -1, nearest = -1;
+    if (shell->setup) setup_items(shell);
+    else builders[shell->settings_tab](shell);
+    int y = shell->setup ? 200 : 122, match = -1, nearest = -1;
     for (int i = 0; i < shell->item_count; ++i) {
         Item *item = &shell->items[i];
         if (item->kind == ITEM_SECTION && i) y += 12;
@@ -427,19 +454,20 @@ static void draw_toggle(Shell *shell, float x, float y, bool on, bool covered) {
 }
 
 static void draw_item(Shell *shell, const Item *item, float y, bool focused) {
-    if (y > UI_HEIGHT || y + item->height < NAV_BOTTOM) return;
+    const int side_x = shell->setup ? 612 : SIDE_X, side_w = shell->setup ? 596 : SIDE_W;
+    if (y > UI_HEIGHT || y + item->height < (shell->setup ? 0 : NAV_BOTTOM)) return;
     if (item->kind == ITEM_SECTION) {
-        text(shell, FONT_CLOCK, item->title, SIDE_X, y + 18, 0, 0, white, 1);
+        text(shell, FONT_CLOCK, item->title, side_x, y + 18, 0, 0, white, 1);
         return;
     }
     if (item->kind == ITEM_NOTE) {
-        text(shell, FONT_SMALL, item->title, SIDE_X + 4, y + 16, 0, SIDE_W - 8, muted, 1);
+        text(shell, FONT_SMALL, item->title, side_x + 4, y + 16, 0, side_w - 8, muted, 1);
         return;
     }
-    panel(shell, SIDE_X, y, SIDE_W, ITEM_H, 14, focused ? 1 : 0, 0, item->kind == ITEM_INFO && !focused ? 0.72f : 0.92f);
+    panel(shell, side_x, y, side_w, ITEM_H, 14, focused ? 1 : 0, 0, item->kind == ITEM_INFO && !focused ? 0.72f : 0.92f);
     SDL_Color color = focused ? ink : white, quiet = focused ? quiet_ink : soft;
-    float middle = y + ITEM_H / 2.0f, right = SIDE_X + SIDE_W - 22;
-    art_icon(&shell->art, item->icon, SIDE_X + 20, y + 15, 24, item->on && item->kind == ITEM_ACTION && !focused ? amber : color, 1);
+    float middle = y + ITEM_H / 2.0f, right = side_x + side_w - 22;
+    art_icon(&shell->art, item->icon, side_x + 20, y + 15, 24, item->on && item->kind == ITEM_ACTION && !focused ? amber : color, 1);
     if (item->kind == ITEM_TOGGLE) {
         draw_toggle(shell, right - 52, y + 13, item->on, focused);
         right -= 70;
@@ -452,25 +480,27 @@ static void draw_item(Shell *shell, const Item *item, float y, bool focused) {
         }
     } else if (item->kind == ITEM_SLIDER) {
         right -= text(shell, FONT_BODY, item->value, right, middle, 1, 0, color, 1);
-        right = SIDE_X + SIDE_W - 92;
+        right = side_x + side_w - 100;
         SDL_Color track = focused ? (SDL_Color){190, 190, 198, 255} : (SDL_Color){74, 74, 84, 255};
         fill(shell->renderer, (int)right - 360, (int)middle - 3, 360, 6, track);
         fill(shell->renderer, (int)right - 360, (int)middle - 3, 360 * item->level / 100, 6, color);
         art_shape(&shell->art, SPRITE_PANEL, right - 360 + 3.6f * item->level - 9, middle - 9, 18, 18, 9, color, color, 0, 1);
-        text(shell, FONT_BODY, item->title, SIDE_X + 62, middle, 0, 280, color, 1);
+        text(shell, FONT_BODY, item->title, side_x + 62, middle, 0, 280, color, 1);
         return;
     }
     float width = text(shell, FONT_SMALL, item->value, right, middle, 1, 420, quiet, 1);
     float raise = item->level >= 0 ? 4 : 0;
-    text(shell, FONT_BODY, item->title, SIDE_X + 62, middle - raise, 0, (int)(right - width - SIDE_X - 86), color, 1);
+    text(shell, FONT_BODY, item->title, side_x + 62, middle - raise, 0, (int)(right - width - side_x - 86), color, 1);
     if (item->level >= 0) {
-        fill(shell->renderer, SIDE_X + 62, (int)y + ITEM_H - 11, SIDE_W - 84, 3, focused ? (SDL_Color){190, 190, 198, 255} : (SDL_Color){74, 74, 84, 255});
-        fill(shell->renderer, SIDE_X + 62, (int)y + ITEM_H - 11, (SIDE_W - 84) * item->level / 100, 3, color);
+        fill(shell->renderer, side_x + 62, (int)y + ITEM_H - 11, side_w - 84, 3, focused ? (SDL_Color){190, 190, 198, 255} : (SDL_Color){74, 74, 84, 255});
+        fill(shell->renderer, side_x + 62, (int)y + ITEM_H - 11, (side_w - 84) * item->level / 100, 3, color);
     }
 }
 
 static void draw_settings(Shell *shell) {
-    text(shell, FONT_HERO, "Ayarlar", PAGE_X - 2, 142, 0, 0, white, 1);
+    /* The German word is too long for the large letters. */
+    const char *title = T("Ayarlar");
+    text(shell, text_width(shell, FONT_HERO, title) > SIDE_X - PAGE_X - 24 ? FONT_TITLE : FONT_HERO, title, PAGE_X - 2, 142, 0, 0, white, 1);
     text(shell, FONT_BODY, shell->options.name, PAGE_X + 3, 192, 0, 270, soft, 1);
     for (int i = 0; i < SETTINGS_COUNT; ++i) panel(shell, PAGE_X, 236 + 58.0f * i, 276, 50, 14, 0, 0, 0.85f);
     float marker = shell->list_y.value;
@@ -482,7 +512,7 @@ static void draw_settings(Shell *shell) {
         bool covered = focused && fabsf(marker - y) < 26;
         SDL_Color color = covered ? ink : white;
         art_icon(&shell->art, settings_icons[i], PAGE_X + 20, y + 13, 24, color, 1);
-        text(shell, FONT_BODY, settings_tabs[i], PAGE_X + 62, y + 25, 0, 0, color, 1);
+        text(shell, FONT_BODY, T(settings_tabs[i]), PAGE_X + 62, y + 25, 0, 0, color, 1);
         if (covered) art_icon(&shell->art, ICON_CHEVRON, PAGE_X + 246, y + 17, 16, color, 1);
     }
     SDL_RenderSetClipRect(shell->renderer, &(SDL_Rect){SIDE_X - 30, NAV_BOTTOM + 4, UI_WIDTH - SIDE_X + 30, UI_HEIGHT - NAV_BOTTOM - 4});
@@ -528,10 +558,10 @@ static const char *keyboard_action(const Dialog *dialog, int action) {
     switch (action) {
         case 0: return dialog->layer == 1 ? "abc" : "ABC";
         case 1: return dialog->layer == 2 ? "abc" : "#+=";
-        case 2: return "Boşluk";
-        case 3: return "Sil";
-        case 4: return !dialog->secret ? "Temizle" : dialog->reveal ? "Gizle" : "Göster";
-        default: return "Tamam";
+        case 2: return T("Boşluk");
+        case 3: return T("Sil");
+        case 4: return !dialog->secret ? T("Temizle") : dialog->reveal ? T("Gizle") : T("Göster");
+        default: return T("Tamam");
     }
 }
 
@@ -625,13 +655,13 @@ static void dialog_select(Dialog *dialog, int option) {
 
 static void dialog_confirm(Shell *shell, int id, const char *title, const char *message, const char *accept) {
     Dialog *dialog = dialog_open(shell, DIALOG_LIST, id, title, message);
-    dialog_option(dialog, "Vazgeç");
+    dialog_option(dialog, T("Vazgeç"));
     dialog_option(dialog, accept);
 }
 
 static void dialog_secret(Shell *shell, const WifiNetwork *network) {
     WifiNetwork copy = *network;
-    Dialog *dialog = dialog_open(shell, DIALOG_KEYBOARD, SET_SECRET, copy.name, "Wi-Fi parolasını gir");
+    Dialog *dialog = dialog_open(shell, DIALOG_KEYBOARD, SET_SECRET, copy.name, T("Wi-Fi parolasını gir"));
     dialog->network = copy;
     dialog->secret = true;
     dialog->minimum = 8;
@@ -664,36 +694,36 @@ static void item_activate(Shell *shell, const Item *item) {
             break;
         case SET_NETWORK: {
             const WifiNetwork *network = &shell->wifi_view.networks[item->index];
-            if (shell->wifi_view.state == WIFI_JOINING) notice(shell, "Önce süren bağlantının tamamlanmasını bekle.");
+            if (shell->wifi_view.state == WIFI_JOINING) notice(shell, T("Önce süren bağlantının tamamlanmasını bekle."));
             else if (network->saved >= 0) {
-                dialog = dialog_open(shell, DIALOG_LIST, SET_NETWORK, network->name, network->connected ? "Bu ağa bağlısın" : "Kayıtlı ağ");
+                dialog = dialog_open(shell, DIALOG_LIST, SET_NETWORK, network->name, network->connected ? T("Bu ağa bağlısın") : T("Kayıtlı ağ"));
                 dialog->network = *network;
-                if (!network->connected && network->signal > -200) dialog_option(dialog, "Bağlan");
-                if (network->secure && !network->unsupported && network->signal > -200) dialog_option(dialog, "Parolayı Değiştir");
-                dialog_option(dialog, "Ağı Unut");
-                dialog_option(dialog, "Vazgeç");
-            } else if (network->unsupported) notice(shell, "Kurumsal ve WEP ağları henüz desteklenmiyor.");
+                if (!network->connected && network->signal > -200) dialog_option(dialog, T("Bağlan"));
+                if (network->secure && !network->unsupported && network->signal > -200) dialog_option(dialog, T("Parolayı Değiştir"));
+                dialog_option(dialog, T("Ağı Unut"));
+                dialog_option(dialog, T("Vazgeç"));
+            } else if (network->unsupported) notice(shell, T("Kurumsal ve WEP ağları henüz desteklenmiyor."));
             else if (network->secure) dialog_secret(shell, network);
             else wifi_request(&shell->wifi, WIFI_JOIN, network, NULL);
             break;
         }
         case SET_COUNTRY:
-            dialog = dialog_open(shell, DIALOG_LIST, SET_COUNTRY, "Wi-Fi Bölgesi", "Bulunduğun ülke, izin verilen kanalları belirler");
+            dialog = dialog_open(shell, DIALOG_LIST, SET_COUNTRY, T("Wi-Fi Bölgesi"), T("Bulunduğun ülke, izin verilen kanalları belirler"));
             for (int i = 0; i < COUNT_OF(countries); ++i) {
-                dialog_option(dialog, countries[i].name);
+                dialog_option(dialog, T(countries[i].name));
                 if (strcmp(countries[i].code, shell->wifi_view.country) == 0) dialog->active = i;
             }
             dialog_select(dialog, dialog->active < 0 ? 0 : dialog->active);
             break;
         case SET_DEVICE: {
             const BluetoothDevice *device = &shell->bluetooth_view.devices[item->index];
-            if (shell->bluetooth_view.busy) notice(shell, "Önce süren bağlantının tamamlanmasını bekle.");
+            if (shell->bluetooth_view.busy) notice(shell, T("Önce süren bağlantının tamamlanmasını bekle."));
             else if (device->paired) {
-                dialog = dialog_open(shell, DIALOG_LIST, SET_DEVICE, device->name, device->connected ? "Bağlı" : "Bağlı değil");
+                dialog = dialog_open(shell, DIALOG_LIST, SET_DEVICE, device->name, device->connected ? T("Bağlı") : T("Bağlı değil"));
                 dialog->device = *device;
-                dialog_option(dialog, device->connected ? "Bağlantıyı Kes" : "Bağlan");
-                dialog_option(dialog, "Cihazı Kaldır");
-                dialog_option(dialog, "Vazgeç");
+                dialog_option(dialog, device->connected ? T("Bağlantıyı Kes") : T("Bağlan"));
+                dialog_option(dialog, T("Cihazı Kaldır"));
+                dialog_option(dialog, T("Vazgeç"));
             } else {
                 snprintf(shell->pairing, sizeof(shell->pairing), "%s", device->address);
                 bluetooth_request(&shell->bluetooth, BLUETOOTH_PAIR, device, NULL);
@@ -704,8 +734,8 @@ static void item_activate(Shell *shell, const Item *item) {
             shell->muted = !shell->muted;
             break;
         case SET_OUTPUT:
-            dialog = dialog_open(shell, DIALOG_LIST, SET_OUTPUT, "Ses Çıkışı", "");
-            dialog_option(dialog, "Televizyon (HDMI)");
+            dialog = dialog_open(shell, DIALOG_LIST, SET_OUTPUT, T("Ses Çıkışı"), "");
+            dialog_option(dialog, T("Televizyon (HDMI)"));
             dialog->active = 0;
             for (int i = 0; i < shell->bluetooth_view.count && dialog->count < DIALOG_OPTIONS; ++i) {
                 const BluetoothDevice *device = &shell->bluetooth_view.devices[i];
@@ -715,10 +745,10 @@ static void item_activate(Shell *shell, const Item *item) {
                 dialog_option(dialog, device->name);
             }
             dialog_select(dialog, dialog->active);
-            if (dialog->count == 1) snprintf(dialog->text, sizeof(dialog->text), "Hoparlör eklemek için Bluetooth sayfasını kullan");
+            if (dialog->count == 1) snprintf(dialog->text, sizeof(dialog->text), T("Hoparlör eklemek için Bluetooth sayfasını kullan"));
             break;
         case SET_SAVER:
-            dialog = dialog_open(shell, DIALOG_LIST, SET_SAVER, "Ekran Koruyucu", "Kullanılmadığında ekranı karartır");
+            dialog = dialog_open(shell, DIALOG_LIST, SET_SAVER, T("Ekran Koruyucu"), T("Kullanılmadığında ekranı karartır"));
             for (int i = 0; i < COUNT_OF(saver_minutes); ++i) {
                 minutes_label(saver_minutes[i], label, sizeof(label));
                 dialog_option(dialog, label);
@@ -727,26 +757,26 @@ static void item_activate(Shell *shell, const Item *item) {
             dialog_select(dialog, dialog->active);
             break;
         case SET_BACKDROP:
-            dialog = dialog_open(shell, DIALOG_LIST, SET_BACKDROP, "Arka Plan", "");
-            for (int i = 0; i < COUNT_OF(backdrops); ++i) dialog_option(dialog, backdrops[i]);
+            dialog = dialog_open(shell, DIALOG_LIST, SET_BACKDROP, T("Arka Plan"), "");
+            for (int i = 0; i < COUNT_OF(backdrops); ++i) dialog_option(dialog, T(backdrops[i]));
             dialog->active = options->backdrop;
             dialog_select(dialog, dialog->active);
             break;
         case SET_PERFORMANCE:
-            dialog = dialog_open(shell, DIALOG_LIST, SET_PERFORMANCE, "Performans Modu", "Hafif modda animasyonlar kapanır");
-            for (int i = 0; i < PERFORMANCE_COUNT; ++i) dialog_option(dialog, preferences[i]);
+            dialog = dialog_open(shell, DIALOG_LIST, SET_PERFORMANCE, T("Performans Modu"), T("Hafif modda animasyonlar kapanır"));
+            for (int i = 0; i < PERFORMANCE_COUNT; ++i) dialog_option(dialog, T(preferences[i]));
             dialog->active = (int)shell->preference;
             dialog_select(dialog, dialog->active);
             break;
         case SET_NAME:
-            dialog = dialog_open(shell, DIALOG_KEYBOARD, SET_NAME, "Cihaz Adı", "Bluetooth cihazları bu adı görür");
+            dialog = dialog_open(shell, DIALOG_KEYBOARD, SET_NAME, T("Cihaz Adı"), T("Bluetooth cihazları bu adı görür"));
             snprintf(dialog->input, sizeof(dialog->input), "%s", options->name);
             dialog->minimum = 1;
             dialog->limit = 30;
             break;
         case SET_ZONE:
-            dialog = dialog_open(shell, DIALOG_LIST, SET_ZONE, "Saat Dilimi", "");
-            for (int i = 0; i < COUNT_OF(zones); ++i) dialog_option(dialog, zones[i].name);
+            dialog = dialog_open(shell, DIALOG_LIST, SET_ZONE, T("Saat Dilimi"), "");
+            for (int i = 0; i < COUNT_OF(zones); ++i) dialog_option(dialog, T(zones[i].name));
             dialog->active = options->zone < 0 ? 0 : options->zone;
             dialog_select(dialog, dialog->active);
             break;
@@ -754,6 +784,20 @@ static void item_activate(Shell *shell, const Item *item) {
             options->clock12 = !options->clock12;
             option_save(shell, "clock12", options->clock12);
             break;
+        case SET_LANGUAGE:
+            if (shell->setup) {
+                language_apply(shell, item->index);
+                if (!settings_save_text("language", language_code_now())) notice(shell, T("Ayar kaydedilemedi."));
+                setup_next(shell);
+                break;
+            }
+            dialog = dialog_open(shell, DIALOG_LIST, SET_LANGUAGE, T("Dil"), "");
+            for (int i = 0; i < LANGUAGE_COUNT; ++i) if (language_shown(i)) dialog_option(dialog, interface_languages[i].name);
+            dialog->active = SDL_AtomicGet(&language_now);
+            dialog_select(dialog, dialog->active);
+            break;
+        case SET_SETUP: setup_open(shell); break;
+        case SET_SETUP_NEXT: setup_next(shell); break;
         case SET_RESUME:
             options->resume = !options->resume;
             option_save(shell, "resume_row", options->resume);
@@ -777,33 +821,33 @@ static void item_activate(Shell *shell, const Item *item) {
             break;
         case SET_SHARE_ADDRESS: share_form_open(shell, NULL); break;
         case SET_SHARE:
-            dialog = dialog_open(shell, DIALOG_LIST, SET_SHARE, shell->shares.list[item->index].name, share_states[shell->shares.states[item->index]]);
+            dialog = dialog_open(shell, DIALOG_LIST, SET_SHARE, shell->shares.list[item->index].name, T(share_states[shell->shares.states[item->index]]));
             dialog->number = item->index;
-            dialog_option(dialog, "Düzenle");
-            dialog_option(dialog, "Klasörü Kaldır");
-            dialog_option(dialog, "Vazgeç");
+            dialog_option(dialog, T("Düzenle"));
+            dialog_option(dialog, T("Klasörü Kaldır"));
+            dialog_option(dialog, T("Vazgeç"));
             break;
         case SET_CLEAR_HISTORY:
-            dialog_confirm(shell, SET_CLEAR_HISTORY, "İzleme geçmişi silinsin mi?", "Kalınan yerler ve izlendi işaretleri silinir. Geri alınamaz.", "Geçmişi Sil");
+            dialog_confirm(shell, SET_CLEAR_HISTORY, T("İzleme geçmişi silinsin mi?"), T("Kalınan yerler ve izlendi işaretleri silinir. Geri alınamaz."), T("Geçmişi Sil"));
             break;
         case SET_CLEAR_PICTURES:
-            dialog_confirm(shell, SET_CLEAR_PICTURES, "Küçük resimler silinsin mi?", "Gerektiğinde yeniden oluşturulurlar.", "Temizle");
+            dialog_confirm(shell, SET_CLEAR_PICTURES, T("Küçük resimler silinsin mi?"), T("Gerektiğinde yeniden oluşturulurlar."), T("Temizle"));
             break;
         case SET_RESET:
-            dialog_confirm(shell, SET_RESET, "Ayarlar sıfırlansın mı?", "Wi-Fi ağların, Bluetooth cihazların ve geçmişin korunur.", "Sıfırla");
+            dialog_confirm(shell, SET_RESET, T("Ayarlar sıfırlansın mı?"), T("Wi-Fi ağların, Bluetooth cihazların ve geçmişin korunur."), T("Sıfırla"));
             break;
         case SET_SLEEP:
-            dialog = dialog_open(shell, DIALOG_LIST, SET_SLEEP, "Uyku Zamanlayıcısı", "Süre dolunca cihaz kapanır");
+            dialog = dialog_open(shell, DIALOG_LIST, SET_SLEEP, T("Uyku Zamanlayıcısı"), T("Süre dolunca cihaz kapanır"));
             for (int i = 0; i < COUNT_OF(sleep_minutes); ++i) {
                 minutes_label(sleep_minutes[i], label, sizeof(label));
                 dialog_option(dialog, label);
             }
             break;
         case SET_POWEROFF:
-            dialog_confirm(shell, SET_POWEROFF, "Cihaz kapatılsın mı?", "", "Kapat");
+            dialog_confirm(shell, SET_POWEROFF, T("Cihaz kapatılsın mı?"), "", T("Kapat"));
             break;
         case SET_RESTART:
-            dialog_confirm(shell, SET_RESTART, "Cihaz yeniden başlatılsın mı?", "", "Yeniden Başlat");
+            dialog_confirm(shell, SET_RESTART, T("Cihaz yeniden başlatılsın mı?"), "", T("Yeniden Başlat"));
             break;
         default: break;
     }
@@ -829,7 +873,7 @@ static void settings_reset(Shell *shell) {
     bluetooth_request(&shell->bluetooth, BLUETOOTH_RENAME, NULL, shell->options.name);
     apply_profile(shell);
     refresh_continued(shell);
-    notice(shell, "Ayarlar sıfırlandı.");
+    notice(shell, T("Ayarlar sıfırlandı."));
 }
 
 static void tv_accept(Shell *shell, const Dialog *done);
@@ -846,9 +890,9 @@ static void dialog_accept(Shell *shell) {
     dialog_close(shell);
     switch (done.id) {
         case SET_NETWORK:
-            if (strcmp(name, "Bağlan") == 0) wifi_request(&shell->wifi, WIFI_JOIN, &done.network, NULL);
-            else if (strcmp(name, "Parolayı Değiştir") == 0) dialog_secret(shell, &done.network);
-            else if (strcmp(name, "Ağı Unut") == 0) wifi_request(&shell->wifi, WIFI_FORGET, &done.network, NULL);
+            if (strcmp(name, T("Bağlan")) == 0) wifi_request(&shell->wifi, WIFI_JOIN, &done.network, NULL);
+            else if (strcmp(name, T("Parolayı Değiştir")) == 0) dialog_secret(shell, &done.network);
+            else if (strcmp(name, T("Ağı Unut")) == 0) wifi_request(&shell->wifi, WIFI_FORGET, &done.network, NULL);
             break;
         case SET_COUNTRY: wifi_request(&shell->wifi, WIFI_COUNTRY, NULL, countries[choice].code); break;
         case SET_DEVICE:
@@ -858,7 +902,7 @@ static void dialog_accept(Shell *shell) {
         case SET_PAIRING: bluetooth_answer(&shell->bluetooth, choice == 0 && done.count == 2 ? "yes" : ""); break;
         case SET_OUTPUT:
             snprintf(options->speaker, sizeof(options->speaker), "%s", done.values[choice]);
-            if (!settings_save_text("audio_output", options->speaker)) notice(shell, "Ayar kaydedilemedi.");
+            if (!settings_save_text("audio_output", options->speaker)) notice(shell, T("Ayar kaydedilemedi."));
             for (int i = 0; i < shell->bluetooth_view.count; ++i) {
                 const BluetoothDevice *device = &shell->bluetooth_view.devices[i];
                 if (options->speaker[0] && !device->connected && strcmp(device->address, options->speaker) == 0)
@@ -878,8 +922,12 @@ static void dialog_accept(Shell *shell) {
             shell->preference = (PerformancePreference)choice;
             shell->adaptive_lite = false;
             shell->slow_frames = 0;
-            if (!settings_save(shell->preference)) notice(shell, "Ayar kaydedilemedi.");
+            if (!settings_save(shell->preference)) notice(shell, T("Ayar kaydedilemedi."));
             apply_profile(shell);
+            break;
+        case SET_LANGUAGE:
+            language_apply(shell, choice);
+            if (!settings_save_text("language", language_code_now())) notice(shell, T("Ayar kaydedilemedi."));
             break;
         case SET_ZONE:
             options->zone = choice;
@@ -892,13 +940,13 @@ static void dialog_accept(Shell *shell) {
             shell->film.watched.count = 0;
             watched_set(&shell->film.watched, 0, true);
             watched_set(&shell->film.watched, 0, false);
-            notice(shell, resume_save(&shell->resume) ? "İzleme geçmişi silindi." : "İzleme geçmişi silinemedi.");
+            notice(shell, resume_save(&shell->resume) ? T("İzleme geçmişi silindi.") : T("İzleme geçmişi silinemedi."));
             refresh_continued(shell);
             break;
         case SET_CLEAR_PICTURES:
             if (choice != 1) break;
             pictures_visit(true);
-            notice(shell, "Küçük resimler temizlendi.");
+            notice(shell, T("Küçük resimler temizlendi."));
             break;
         case SET_RESET:
             if (choice == 1) settings_reset(shell);
@@ -924,7 +972,7 @@ static void keyboard_accept(Shell *shell) {
     Dialog *dialog = &shell->dialog;
     Options *options = &shell->options;
     if ((int)strlen(dialog->input) < dialog->minimum || (dialog->id == SET_SECRET && !wifi_secret_valid(dialog->input))) {
-        snprintf(dialog->text, sizeof(dialog->text), dialog->id == SET_SECRET ? "Parola 8–63 karakter olmalı" : "Bu alan boş bırakılamaz");
+        snprintf(dialog->text, sizeof(dialog->text), dialog->id == SET_SECRET ? T("Parola 8–63 karakter olmalı") : T("Bu alan boş bırakılamaz"));
         return;
     }
     if (dialog->id >= SET_LIVE_SEARCH) {
@@ -944,7 +992,7 @@ static void keyboard_accept(Shell *shell) {
         bluetooth_answer(&shell->bluetooth, dialog->input);
     } else {
         snprintf(options->name, sizeof(options->name), "%.40s", dialog->input);
-        if (!settings_save_text("device_name", options->name)) notice(shell, "Ayar kaydedilemedi.");
+        if (!settings_save_text("device_name", options->name)) notice(shell, T("Ayar kaydedilemedi."));
         bluetooth_request(&shell->bluetooth, BLUETOOTH_RENAME, NULL, options->name);
     }
     dialog_close(shell);
@@ -1092,16 +1140,16 @@ static bool services_sync(Shell *shell) {
         if (next.prompt_number != shell->bluetooth_view.prompt_number && next.prompt != PROMPT_NONE) {
             Dialog *dialog;
             if (next.prompt == PROMPT_ENTER) {
-                dialog = dialog_open(shell, DIALOG_KEYBOARD, SET_PAIRING, next.target, "Cihazın kodunu gir");
+                dialog = dialog_open(shell, DIALOG_KEYBOARD, SET_PAIRING, next.target, T("Cihazın kodunu gir"));
                 dialog->minimum = 1;
                 dialog->limit = 16;
                 dialog->row = 0;
             } else {
-                dialog = dialog_open(shell, DIALOG_LIST, SET_PAIRING, next.prompt == PROMPT_CONFIRM ? "Kod aynı mı?" :
-                                     "Bu kodu klavyede yaz ve Enter'a bas", next.code);
+                dialog = dialog_open(shell, DIALOG_LIST, SET_PAIRING, next.prompt == PROMPT_CONFIRM ? T("Kod aynı mı?") :
+                                     T("Bu kodu klavyede yaz ve Enter'a bas"), next.code);
                 dialog->large = true;
-                if (next.prompt == PROMPT_CONFIRM) dialog_option(dialog, "Eşleştir");
-                dialog_option(dialog, "Vazgeç");
+                if (next.prompt == PROMPT_CONFIRM) dialog_option(dialog, T("Eşleştir"));
+                dialog_option(dialog, T("Vazgeç"));
             }
         } else if (next.prompt == PROMPT_NONE && shell->dialog.kind && shell->dialog.id == SET_PAIRING) {
             dialog_close(shell);
@@ -1128,7 +1176,7 @@ static bool services_sync(Shell *shell) {
 /* Search for networks and devices only while their page is open. */
 static void services_show(Shell *shell) {
     bool open = shell->page == PAGE_SETTINGS && !shell->player.active && !shell->saver;
-    wifi_show(&shell->wifi, open && shell->settings_tab == 0);
+    wifi_show(&shell->wifi, (open && shell->settings_tab == 0) || (shell->setup && !shell->saver));
     if (shell->bluetooth.thread) SDL_AtomicSet(&shell->bluetooth.visible, open && shell->settings_tab == 1);
 }
 

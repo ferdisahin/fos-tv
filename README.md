@@ -8,11 +8,13 @@ FOS TV is an experimental Linux TV operating system, starting with the Raspberry
 
 ## Where things stand
 
-The project is at version **0.9.1**, an early development milestone. The independent BusyBox-based system now boots on a Raspberry Pi 4 from microSD, with a native launcher and local media playback. The interface is currently in Turkish.
+The project is at version **0.9.2**, an early development milestone. The independent BusyBox-based system now boots on a Raspberry Pi 4 from microSD, with a native launcher and local media playback. The interface speaks Turkish, English and German. Chinese is translated too, and appears in the list once a font with Chinese characters is installed (see below).
 
 Here is what I have running on the Pi so far.
 
 - A full-screen launcher with a tab bar, app shortcuts and rows of cards, driven by a keyboard or remote.
+- A first setup on the screen: language, internet, time zone and a last page, all with a remote. It can be opened again from the settings.
+- Film summaries in the language of the interface, where Wikipedia has them, and otherwise in English or Turkish.
 - A sliding film area on the home screen: a large frame of the film, its poster, year, length, genre and summary, with buttons to watch it or read more.
 - A film archive built from local, USB and network videos, with posters, summaries, search, and series sorted into seasons and episodes.
 - 4K, 10-bit and HDR10 films in HEVC, decoded by the Pi's video hardware and shown without copying the pictures. HDR reaches a TV that supports it, and is converted for others.
@@ -31,7 +33,7 @@ Here is what I have running on the Pi so far.
 - A native remote display that sends frames directly from FOS over VNC through an SSH tunnel. With a TV connected it shows a copy of the TV.
 - Physical HDMI output, USB keyboard navigation and safe power controls.
 - Support for USB remotes, including their media, channel, information and power keys.
-- Support for the TV's own remote over HDMI-CEC. The one real TV tried so far answers FOS but does not pass on its keys. *Ayarlar > Görüntü* shows whether the TV answers.
+- Support for the TV's own remote over HDMI-CEC. The one real TV tried so far answers FOS but does not pass on its keys. *Settings > Display* shows whether the TV answers.
 - Output at 1080 lines and 60 Hz on a TV, with pictures shown at the moment they are due. Optionally the TV switches to the frame rate of the film.
 - A film pauses while the TV drops the connection, for example when it changes its input, and continues after it.
 - Sounds for keys in the menus, which can be switched off.
@@ -59,6 +61,10 @@ The headless display uses a shared framebuffer. The renderer and the remote disp
   <tr>
     <td><img src="docs/screenshots/fos-0.6-keyboard.png" alt="On-screen keyboard for a Wi-Fi password"><br><sub>On-screen keyboard</sub></td>
     <td><img src="docs/screenshots/fos-0.6-bluetooth.png" alt="Bluetooth settings on FOS TV"><br><sub>Bluetooth settings, shown with made-up devices</sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/fos-0.9.2-setup.png" alt="Choosing a network during the first setup"><br><sub>First setup, with made-up networks</sub></td>
+    <td></td>
   </tr>
 </table>
 
@@ -166,7 +172,7 @@ The result is kept in a hidden `.nfo` file and picture beside the video, so it i
 
 Subtitles inside the video (SRT, ASS) and files beside it (`Film.tr.srt`) are supported, including older Turkish encodings. So are the picture subtitles of Blu-ray discs (PGS). Those of DVDs (VobSub) are not shown.
 
-Shared folders are added under *Ayarlar > Depolama > Ağ Klasörü Ekle*, with the address of the computer, the folder and, if needed, a user name and password. The password is stored on the data partition, readable by the system only. SMB 2 or later is required.
+Shared folders are added under *Settings > Storage > Add Network Folder*, with the address of the computer, the folder and, if needed, a user name and password. The password is stored on the data partition, readable by the system only. SMB 2 or later is required.
 
 ### Video formats
 
@@ -179,7 +185,7 @@ Measured on a Raspberry Pi 4 with its picture on a TV:
 | H.264 1080p, 10 bit | Processor | Smooth, high load |
 | H.264 4K | Processor | Plays at 24 pictures a second with almost no reserve |
 
-The picture leaves the Pi at 1080 lines, so a 4K film is scaled down. Turn on *Ayarlar > Görüntü > TV'yi Filmin Hızına Geçir* to run the TV at the frame rate of the film. The screen goes dark for a moment when a film starts and ends.
+The picture leaves the Pi at 1080 lines, so a 4K film is scaled down. Turn on *Settings > Display > Match TV to Film Rate* to run the TV at the frame rate of the film. The screen goes dark for a moment when a film starts and ends.
 
 ### Live TV
 
@@ -191,11 +197,13 @@ The picture is limited to 1080 lines on HDMI and 720 on the remote display, and 
 
 ### Artwork
 
+The texts are in `shell/languages.h`, with the Turkish text as the key. `tools/check-languages.py` finds texts without a translation, and the self-test checks that every translation takes the same values. A font with Chinese characters is too large to embed. The shell looks for one at `/usr/share/fonts/fos/wide.otf`, and offers Chinese only when it is there.
+
 The wallpaper and the fonts are embedded in the shell, so an update or rollback always includes them. The wallpaper is rendered by `tools/make-wallpaper.py` from procedural noise, and `tools/make-assets.py` packs it with a subset of [Inter](https://rsms.me/inter/) (SIL Open Font License, see `shell/assets/Inter-LICENSE.txt`).
 
 ## Install the image
 
-A ready image for the Raspberry Pi 4 is on the [releases page](https://github.com/ferdisahin/fos-tv/releases). Write `fos-tv-<version>-rpi4.img.xz` to a microSD card of 2 GB or more, for example with Raspberry Pi Imager (*Use custom*, no customisation). **This erases the card.** Connect the TV and a keyboard or USB remote, then switch on. Wi-Fi is set up under *Ayarlar > Ağ*.
+A ready image for the Raspberry Pi 4 is on the [releases page](https://github.com/ferdisahin/fos-tv/releases). Write `fos-tv-<version>-rpi4.img.xz` to a microSD card of 2 GB or more, for example with Raspberry Pi Imager (*Use custom*, no customisation). **This erases the card.** Connect the TV and a keyboard or USB remote, then switch on. The first setup asks for the language, Wi-Fi and time zone (from version 0.9.2; older images set up Wi-Fi under *Ayarlar > Ağ*).
 
 The image contains no accounts with passwords, networks or keys. SSH and the remote display stay off until you supply your own key, as described in `fos/README.txt` on the boot partition.
 
@@ -217,7 +225,7 @@ The resulting image is `/path/to/output/images/sdcard.img`. A separate media-ena
 - Measure complete cold-boot time from power-on and validate physical HDMI audio and CEC key reception.
 - Verify Wi-Fi association and Bluetooth pairing with real networks and devices. Scanning works on the Pi; joining and pairing have only been tested against simulated services.
 - Update from the settings.
-- Offer a choice of resolution and picture size, and a first-run setup.
+- Offer a choice of resolution and picture size.
 - Verify actual USB hotplug.
 - Then add a music library and control from a phone.
 - Refine storage, recovery and application isolation.

@@ -278,6 +278,7 @@ static void film_free(Shell *shell) {
     subtitle_reset(shell);
     if (film->subtitle_font) TTF_CloseFont(film->subtitle_font);
     if (film->subtitle_fallback) TTF_CloseFont(film->subtitle_fallback);
+    if (film->subtitle_wide) TTF_CloseFont(film->subtitle_wide);
     if (film->scene) SDL_DestroyTexture(film->scene);
     archive_free(film->data);
     free(film->grid);
@@ -306,8 +307,8 @@ static void film_facts(Shell *shell, int index, char *value, size_t size) {
         int seasons = 0, last = -1;
         for (int i = work->first; i < work->first + work->count; ++i)
             if (shell->film.data->files[i].season != last) ++seasons, last = shell->film.data->files[i].season;
-        if (seasons > 1) snprintf(part, sizeof(part), "%d sezon, %d bölüm", seasons, work->count);
-        else snprintf(part, sizeof(part), "%d bölüm", work->count);
+        if (seasons > 1) snprintf(part, sizeof(part), T("%d sezon, %d bölüm"), seasons, work->count);
+        else snprintf(part, sizeof(part), T("%d bölüm"), work->count);
         film_join(value, size, part);
     } else {
         const PictureSlot *frame = film_frame(shell, work->first);
@@ -325,7 +326,19 @@ static void film_facts(Shell *shell, int index, char *value, size_t size) {
 }
 
 static void film_episode(const ArchiveFile *file, char *value, size_t size) {
-    snprintf(value, size, "%d. Sezon %d. Bölüm", file->season, file->episode);
+    snprintf(value, size, T("%d. Sezon %d. Bölüm"), file->season, file->episode);
+}
+
+/* Where the details come from. They are stored in Turkish and shown in the language of the interface. */
+static void film_source(const char *source, char *value, size_t size) {
+    static const char lead[] = "Kaynak: ", wiki[] = "Vikipedi";
+    if (strncmp(source, lead, sizeof(lead) - 1) != 0) {
+        snprintf(value, size, "%s", T(source));
+        return;
+    }
+    const char *from = source + sizeof(lead) - 1;
+    bool known = strncmp(from, wiki, sizeof(wiki) - 1) == 0;
+    snprintf(value, size, "%s%s%s", T("Kaynak: "), known ? T("Vikipedi") : "", from + (known ? sizeof(wiki) - 1 : 0));
 }
 
 static void film_plate(Shell *shell, uint64_t key, Icon icon, float x, float y, int w, int h, float grow) {
@@ -356,9 +369,9 @@ static void film_card(Shell *shell, int file, bool whole, float x, float y, int 
     char detail[96] = "", span[32];
     if (resume) {
         format_span(resume->duration - resume->position, span, sizeof(span));
-        if (item->episode) snprintf(detail, sizeof(detail), "S%d B%d  ·  %s kaldı", item->season, item->episode, span);
-        else snprintf(detail, sizeof(detail), "%s kaldı", span);
-    } else if (whole && work->kind == WORK_SERIES) snprintf(detail, sizeof(detail), "%d bölüm", work->count);
+        if (item->episode) snprintf(detail, sizeof(detail), T("S%d B%d  ·  %s kaldı"), item->season, item->episode, span);
+        else snprintf(detail, sizeof(detail), T("%s kaldı"), span);
+    } else if (whole && work->kind == WORK_SERIES) snprintf(detail, sizeof(detail), T("%d bölüm"), work->count);
     else if (slot && slot->header.duration > 0) format_span(slot->header.duration, detail, sizeof(detail));
     int room = wide ? w - 76 : w - 28;
     if (wide) {
@@ -463,13 +476,13 @@ static void draw_episode(Shell *shell, int r, float y) {
     }
     char name[260], length[40] = "";
     if (file->episode && file->title[0]) snprintf(name, sizeof(name), "%d.  %s", file->episode, file->title);
-    else if (file->episode) snprintf(name, sizeof(name), "%d. Bölüm", file->episode);
+    else if (file->episode) snprintf(name, sizeof(name), T("%d. Bölüm"), file->episode);
     else snprintf(name, sizeof(name), "%s", file->title);
     const ResumePoint *resume = resume_find(&shell->resume, file->key);
     if (resume) {
         char span[32];
         format_span(resume->duration - resume->position, span, sizeof(span));
-        snprintf(length, sizeof(length), "%s kaldı", span);
+        snprintf(length, sizeof(length), T("%s kaldı"), span);
     } else if (slot && slot->header.duration > 0) format_span(slot->header.duration, length, sizeof(length));
     bool line = file->overview[0] || resume;
     text(shell, FONT_BODY, name, PAGE_X + 150, y + (line ? 28 : 42), 0, 760, color, 1);
@@ -498,10 +511,12 @@ static void draw_detail(Shell *shell) {
             text(shell, FONT_BODY, work->other, DETAIL_TEXT_X, y, 0, 890, amber, 1);
             y += 28;
         }
-        const char *empty = work->looked || !SDL_AtomicGet(&shell->films.working) ? "Bu video için özet bulunamadı. Adını düzelterek yeniden arayabilirsin." : "Bilgiler aranıyor…";
+        const char *empty = work->looked || !SDL_AtomicGet(&shell->films.working) ? T("Bu video için özet bulunamadı. Adını düzelterek yeniden arayabilirsin.") : T("Bilgiler aranıyor…");
         int lines = (int)((top + 392 - y) / (font_sizes[FONT_BODY] * 1.4f));
         paragraph(shell, FONT_BODY, work->overview[0] ? work->overview : empty, DETAIL_TEXT_X, y + 4, 890, lines, work->overview[0] ? white : muted, 1);
-        text(shell, FONT_SMALL, work->source, PAGE_RIGHT, top + 474, 1, 600, muted, 1);
+        char source[160];
+        film_source(work->source, source, sizeof(source));
+        text(shell, FONT_SMALL, source, PAGE_RIGHT, top + 474, 1, 600, muted, 1);
     }
     for (int pass = 0; pass < 2; ++pass)
         for (int r = 1; r < shell->row_count; ++r) {
@@ -516,19 +531,19 @@ static void draw_detail(Shell *shell) {
                     int target = film_target(shell, film->work), action = film_action(shell, i);
                     const ArchiveFile *file = &film->data->files[target];
                     if (action == ACTION_PLAY) {
-                        const char *verb = row->count == 4 ? "Devam Et" : "İzle";
-                        if (file->episode) snprintf(label, sizeof(label), "S%d B%d  %s", file->season, file->episode, verb);
+                        const char *verb = row->count == 4 ? T("Devam Et") : T("İzle");
+                        if (file->episode) snprintf(label, sizeof(label), T("S%d B%d  %s"), file->season, file->episode, verb);
                         else snprintf(label, sizeof(label), "%s", verb);
-                    } else if (action == ACTION_RESTART) snprintf(label, sizeof(label), "Baştan"), icon = ICON_RESTART;
-                    else if (action == ACTION_WATCHED) snprintf(label, sizeof(label), film_seen(shell) ? "İzlenmedi Yap" : "İzlendi Yap"), icon = ICON_CHECK;
-                    else snprintf(label, sizeof(label), "Adı Düzelt"), icon = ICON_KEYBOARD;
+                    } else if (action == ACTION_RESTART) snprintf(label, sizeof(label), T("Baştan")), icon = ICON_RESTART;
+                    else if (action == ACTION_WATCHED) snprintf(label, sizeof(label), film_seen(shell) ? T("İzlenmedi Yap") : T("İzlendi Yap")), icon = ICON_CHECK;
+                    else snprintf(label, sizeof(label), T("Adı Düzelt")), icon = ICON_KEYBOARD;
                     x += button(shell, icon, label, x, y, focus_of(shell, r, i), 1) + 14;
                 }
             } else if (row->kind == ROW_SEASONS) {
                 float x = PAGE_X;
                 for (int i = 0; i < row->count; ++i) {
                     char label[32];
-                    snprintf(label, sizeof(label), "%d. Sezon", film->seasons[i]);
+                    snprintf(label, sizeof(label), T("%d. Sezon"), film->seasons[i]);
                     int width = (int)text_width(shell, FONT_BODY, label) + 40;
                     float focus = focus_of(shell, r, i);
                     bool chosen = i == film->season;
@@ -582,7 +597,7 @@ static bool film_play(Shell *shell, int file, bool restart) {
     const ArchiveFile *item = &data->files[file];
     const Work *work = &data->works[item->work];
     char title[256], path[PATH_MAX];
-    if (item->episode) snprintf(title, sizeof(title), "%.120s  ·  S%d B%d%s%.100s", work->name, item->season, item->episode, item->title[0] ? "  ·  " : "", item->title);
+    if (item->episode) snprintf(title, sizeof(title), T("%.120s  ·  S%d B%d%s%.100s"), work->name, item->season, item->episode, item->title[0] ? "  ·  " : "", item->title);
     else snprintf(title, sizeof(title), "%.250s", work->name);
     text_trim(title);
     snprintf(path, sizeof(path), "%s", item->path);
@@ -592,7 +607,7 @@ static bool film_play(Shell *shell, int file, bool restart) {
 }
 
 static void film_search(Shell *shell) {
-    Dialog *dialog = dialog_open(shell, DIALOG_KEYBOARD, SET_FILM_SEARCH, "Film ve Dizi Ara", "Adının bir bölümünü yaz");
+    Dialog *dialog = dialog_open(shell, DIALOG_KEYBOARD, SET_FILM_SEARCH, T("Film ve Dizi Ara"), T("Adının bir bölümünü yaz"));
     dialog->minimum = 1;
     dialog->limit = 40;
 }
@@ -621,9 +636,9 @@ static bool film_activate(Shell *shell) {
         }
         if (seen) resume_save(&shell->resume);
         refresh_continued(shell);
-        notice(shell, seen ? "İzlendi olarak işaretlendi." : "İzlenmedi olarak işaretlendi.");
+        notice(shell, seen ? T("İzlendi olarak işaretlendi.") : T("İzlenmedi olarak işaretlendi."));
     } else {
-        Dialog *dialog = dialog_open(shell, DIALOG_KEYBOARD, SET_FILM_NAME, "Adı Düzelt", "Adı ve varsa yılı yaz, örneğin: Sintel 2010");
+        Dialog *dialog = dialog_open(shell, DIALOG_KEYBOARD, SET_FILM_NAME, T("Adı Düzelt"), T("Adı ve varsa yılı yaz, örneğin: Sintel 2010"));
         dialog->minimum = 1;
         dialog->limit = 100;
         dialog->subject = work->key;
@@ -657,14 +672,14 @@ static void subtitle_choose(Shell *shell, int choice) {
     film->choice = -1;
     player_choose_text(&shell->player, choice >= film->file_count ? choice - film->file_count : -1);
     if (choice >= 0 && choice < film->file_count && !subtitles_load(film->files[choice].path, &film->subtitles)) {
-        notice(shell, "Altyazı dosyası okunamadı.");
+        notice(shell, T("Altyazı dosyası okunamadı."));
         return;
     }
     film->choice = choice;
 }
 
 static void track_label(const char *language, const char *title, const char *fallback, int number, char *value, size_t size) {
-    const char *name = language_name(language_code(language));
+    const char *name = T(language_name(language_code(language)));
     if (name[0] && title[0]) snprintf(value, size, "%s (%.40s)", name, title);
     else if (name[0] || title[0]) snprintf(value, size, "%s", name[0] ? name : title);
     else snprintf(value, size, "%s %d", fallback, number);
@@ -682,13 +697,13 @@ static void film_begin(Shell *shell, const char *path) {
     film->next_at = 0;
 }
 
-/* The viewer's languages, or else Turkish: subtitles when the sound is in another language. */
+/* The viewer's languages, or else that of the interface: subtitles when the sound is in another language. */
 static void film_decide(Shell *shell) {
     FilmUi *film = &shell->film;
     Player *player = &shell->player;
-    char sound[16] = "tr", subtitle[16] = "auto";
+    char sound[16], subtitle[16] = "auto";
     film->decided = true;
-    if (!settings_text("sound_language", sound, sizeof(sound))) strcpy(sound, "tr");
+    if (!settings_text("sound_language", sound, sizeof(sound))) snprintf(sound, sizeof(sound), "%s", language_code_now());
     if (!settings_text("subtitle_language", subtitle, sizeof(subtitle))) strcpy(subtitle, "auto");
     for (int i = 0; i < player->sound_count; ++i)
         if (strcmp(language_code(player->sounds[i].language), sound) == 0) {
@@ -698,8 +713,8 @@ static void film_decide(Shell *shell) {
     if (strcmp(subtitle, "off") == 0) return;
     const char *spoken = player->sound < player->sound_count ? language_code(player->sounds[player->sound].language) : "";
     bool automatic = strcmp(subtitle, "auto") == 0;
-    if (automatic && strcmp(spoken, "tr") == 0) return;
-    const char *wanted = automatic ? "tr" : subtitle;
+    if (automatic && strcmp(spoken, language_code_now()) == 0) return;
+    const char *wanted = automatic ? language_code_now() : subtitle;
     int choice = -1;
     for (int i = subtitle_choices(shell) - 1; i >= 0; --i) if (subtitle_usable(shell, i) && strcmp(subtitle_language(shell, i), wanted) == 0) choice = i;
     /* A file beside the video without a language is most likely meant to be used. */
@@ -765,6 +780,8 @@ static void draw_subtitles(Shell *shell, bool raised) {
         SDL_RWops *stream = SDL_RWFromConstMem(fos_font_strong, fos_font_strong_size);
         film->subtitle_font = stream ? TTF_OpenFontRW(stream, 1, size) : NULL;
         film->subtitle_fallback = open_fallback(size);
+        if (film->subtitle_wide) TTF_CloseFont(film->subtitle_wide);
+        film->subtitle_wide = wide_font() ? TTF_OpenFont(wide_font(), size) : NULL;
         film->font_size = size;
         film->shown[0] = '\0';
     }
@@ -783,7 +800,9 @@ static void draw_subtitles(Shell *shell, bool raised) {
             snprintf(line, sizeof(line), "%.*s", length > 295 ? 295 : (int)length, at);
             text_trim(line);
             TTF_Font *font = film->subtitle_font;
-            if (film->subtitle_fallback && font_for(shell, FONT_HEAD, line) != shell->fonts[FONT_HEAD]) font = film->subtitle_fallback;
+            TTF_Font *face = font_for(shell, FONT_HEAD, line);
+            if (face == shell->wide[FONT_HEAD] && film->subtitle_wide) font = film->subtitle_wide;
+            else if (face != shell->fonts[FONT_HEAD] && film->subtitle_fallback) font = film->subtitle_fallback;
             /* Break lines that are wider than the screen. */
             int width = 0, extent = 0, fit = 0;
             size_t taken = strlen(line);
@@ -835,28 +854,28 @@ static void panel_value(const Shell *shell, int row, char *value, size_t size) {
         if (film->choice < 0) {
             int usable = 0;
             for (int i = 0; i < subtitle_choices(shell); ++i) usable += subtitle_usable(shell, i);
-            snprintf(value, size, "%s", usable ? "Kapalı" : player->text_count ? "Gösterilemeyen biçim" : "Yok");
+            snprintf(value, size, "%s", usable ? T("Kapalı") : player->text_count ? T("Gösterilemeyen biçim") : T("Yok"));
         } else if (film->choice < film->file_count) {
             const SubtitleFile *file = &film->files[film->choice];
-            const char *name = language_name(file->language);
-            if (name[0]) snprintf(value, size, "%s (dosya)", name);
+            const char *name = T(language_name(file->language));
+            if (name[0]) snprintf(value, size, T("%s (dosya)"), name);
             else snprintf(value, size, "%.60s", strrchr(file->path, '/') + 1);
         } else {
             const PlayerTrack *track = &player->texts[film->choice - film->file_count];
-            track_label(track->language, track->title, "Altyazı", film->choice - film->file_count + 1, value, size);
+            track_label(track->language, track->title, T("Altyazı"), film->choice - film->file_count + 1, value, size);
         }
     } else if (row == PANEL_SOUND) {
-        if (!player->sound_count) snprintf(value, size, "Yok");
+        if (!player->sound_count) snprintf(value, size, T("Yok"));
         else {
             const PlayerTrack *track = &player->sounds[player->sound < player->sound_count ? player->sound : 0];
-            track_label(track->language, track->title, "Ses", player->sound + 1, value, size);
+            track_label(track->language, track->title, T("Ses"), player->sound + 1, value, size);
         }
-    } else if (row == PANEL_SIZE) snprintf(value, size, "%s", subtitle_size_names[film->size]);
+    } else if (row == PANEL_SIZE) snprintf(value, size, "%s", T(subtitle_size_names[film->size]));
     else if (row == PANEL_DELAY) {
-        if (fabs(film->delay) < 0.05) snprintf(value, size, "Normal");
-        else snprintf(value, size, "%.1f sn %s", fabs(film->delay), film->delay > 0 ? "geç" : "erken");
-    } else if (shell->muted) snprintf(value, size, "Sessiz");
-    else snprintf(value, size, "%%%d", shell->volume);
+        if (fabs(film->delay) < 0.05) snprintf(value, size, T("Normal"));
+        else snprintf(value, size, T("%.1f sn %s"), fabs(film->delay), film->delay > 0 ? T("geç") : T("erken"));
+    } else if (shell->muted) snprintf(value, size, T("Sessiz"));
+    else snprintf(value, size, T("%%%d"), shell->volume);
 }
 
 static void draw_panel(Shell *shell) {
@@ -871,7 +890,7 @@ static void draw_panel(Shell *shell) {
         SDL_Color color = current ? ink : white;
         panel(shell, x + 22, ky, 536, 50, 14, current ? 1 : 0, 0, 1);
         art_icon(&shell->art, icons[i], x + 40, ky + 14, 22, color, 1);
-        text(shell, FONT_BODY, names[i], x + 76, ky + 25, 0, 0, color, 1);
+        text(shell, FONT_BODY, T(names[i]), x + 76, ky + 25, 0, 0, color, 1);
         panel_value(shell, i, value, sizeof(value));
         if (current) {
             text(shell, FONT_BODY, "‹", x + 262, ky + 24, 0.5f, 0, quiet_ink, 1);
@@ -953,12 +972,12 @@ static void draw_next(Shell *shell) {
     char value[200];
     int left = now < shell->film.next_at ? (int)((shell->film.next_at - now + 999) / 1000) : 0;
     art_shape(&shell->art, SPRITE_PANEL, 390, 270, 500, 170, 24, (SDL_Color){34, 34, 42, 246}, (SDL_Color){24, 24, 30, 246}, 0, 1);
-    snprintf(value, sizeof(value), "Sonraki bölüm %d saniye içinde", left);
+    snprintf(value, sizeof(value), T("Sonraki bölüm %d saniye içinde"), left);
     text(shell, FONT_SMALL, value, 640, 304, 0.5f, 0, soft, 1);
     film_episode(file, value, sizeof(value));
     text(shell, FONT_CLOCK, value, 640, 340, 0.5f, 460, white, 1);
     text(shell, FONT_BODY, file->title, 640, 374, 0.5f, 460, white, 1);
-    text(shell, FONT_SMALL, "Enter  Şimdi başlat     Esc  Geri", 640, 412, 0.5f, 0, muted, 1);
+    text(shell, FONT_SMALL, T("Enter  Şimdi başlat     Esc  Geri"), 640, 412, 0.5f, 0, muted, 1);
 }
 
 /* Folders on the network and typed names */
@@ -986,8 +1005,8 @@ static void draw_share_form(Shell *shell) {
     ShareForm *form = &shell->share_form;
     const float x = 270, y = 112;
     art_shape(&shell->art, SPRITE_PANEL, x, y, 740, 486, 24, (SDL_Color){38, 38, 46, 255}, (SDL_Color){26, 26, 32, 255}, 0, 1);
-    text(shell, FONT_CLOCK, form->old[0] && !form->created ? "Ağ Klasörünü Düzenle" : "Ağ Klasörü Ekle", x + 34, y + 42, 0, 660, white, 1);
-    text(shell, FONT_SMALL, "Bilgisayarında veya NAS cihazında paylaşıma açtığın klasör", x + 34, y + 72, 0, 660, soft, 1);
+    text(shell, FONT_CLOCK, form->old[0] && !form->created ? T("Ağ Klasörünü Düzenle") : T("Ağ Klasörü Ekle"), x + 34, y + 42, 0, 660, white, 1);
+    text(shell, FONT_SMALL, T("Bilgisayarında veya NAS cihazında paylaşıma açtığın klasör"), x + 34, y + 72, 0, 660, soft, 1);
     for (int i = 0; i < 4; ++i) {
         const char *value = share_field(&form->share, i, NULL);
         bool current = form->field == i;
@@ -998,14 +1017,14 @@ static void draw_share_form(Shell *shell) {
         if (i == 3) for (size_t c = first; c < length; ++c) strcat(shown, "•");
         else snprintf(shown, sizeof(shown), "%s", value + first);
         panel(shell, x + 26, ky, 688, 54, 14, current ? 1 : 0, 0, 1);
-        text(shell, FONT_BODY, names[i], x + 48, ky + 27, 0, 170, current ? ink : white, 1);
-        float width = text(shell, FONT_BODY, shown[0] ? shown : hints[i], x + 220, ky + 27, 0, 480, shown[0] ? (current ? ink : white) : current ? quiet_ink : muted, 1);
+        text(shell, FONT_BODY, T(names[i]), x + 48, ky + 27, 0, 170, current ? ink : white, 1);
+        float width = text(shell, FONT_BODY, shown[0] ? shown : T(hints[i]), x + 220, ky + 27, 0, 480, shown[0] ? (current ? ink : white) : current ? quiet_ink : muted, 1);
         if (current) fill(shell->renderer, (int)(x + 222 + (shown[0] ? width : -6)), (int)ky + 15, 2, 24, ink);
     }
     text(shell, FONT_BODY, form->message, x + 34, y + 366, 0, 672, form->failed ? amber : soft, 1);
     panel(shell, x + 26, y + 394, 688, 54, 14, form->field == 4 ? 1 : 0, 0, 1);
-    text(shell, FONT_BODY, form->waiting ? "Bağlanıyor…" : "Bağlan", x + 370, y + 421, 0.5f, 0, form->field == 4 ? ink : amber, 1);
-    text(shell, FONT_SMALL, "Enter  Ekran klavyesi     Esc  Vazgeç", x + 370, y + 468, 0.5f, 0, muted, 1);
+    text(shell, FONT_BODY, form->waiting ? T("Bağlanıyor…") : T("Bağlan"), x + 370, y + 421, 0.5f, 0, form->field == 4 ? ink : amber, 1);
+    text(shell, FONT_SMALL, T("Enter  Ekran klavyesi     Esc  Vazgeç"), x + 370, y + 468, 0.5f, 0, muted, 1);
 }
 
 static void share_form_say(ShareForm *form, const char *message, int field) {
@@ -1052,16 +1071,16 @@ static void share_form_connect(Shell *shell) {
         strcpy(form->share.folder, parsed.folder);
     }
     if (!form->share.host[0]) {
-        share_form_say(form, "Bilgisayarın adresini yaz.", 0);
+        share_form_say(form, T("Bilgisayarın adresini yaz."), 0);
         return;
     }
     if (!form->share.folder[0]) {
-        share_form_say(form, "Klasörün adını da yaz. Bilgisayarda paylaşıma açtığın addır.", 1);
+        share_form_say(form, T("Klasörün adını da yaz. Bilgisayarda paylaşıma açtığın addır."), 1);
         return;
     }
     snprintf(address, sizeof(address), "%s/%s", form->share.host, form->share.folder);
     if (!share_parse(address, &parsed)) {
-        share_form_say(form, "Adres veya klasör adı geçerli değil.", 0);
+        share_form_say(form, T("Adres veya klasör adı geçerli değil."), 0);
         return;
     }
     strcpy(parsed.user, form->share.user);
@@ -1073,19 +1092,19 @@ static void share_form_connect(Shell *shell) {
     if (form->old[0]) share_remove(shell, form->old);
     share_remove(shell, parsed.name);
     if (shares->count >= SHARE_LIMIT) {
-        share_form_say(form, "En fazla sayıda ağ klasörü eklenmiş.", 4);
+        share_form_say(form, T("En fazla sayıda ağ klasörü eklenmiş."), 4);
         return;
     }
     shares->list[shares->count] = parsed;
     snprintf(form->old, sizeof(form->old), "%s", parsed.name);
     if (!shares_save(shares->list, shares->count + 1)) {
-        share_form_say(form, "Klasör kaydedilemedi.", 4);
+        share_form_say(form, T("Klasör kaydedilemedi."), 4);
         return;
     }
     shares_changed(shares, shares->count + 1);
     form->waiting = true;
     form->failed = form->typed = false;
-    snprintf(form->message, sizeof(form->message), "%.100s bilgisayarına bağlanılıyor…", parsed.host);
+    snprintf(form->message, sizeof(form->message), T("%.100s bilgisayarına bağlanılıyor…"), parsed.host);
 }
 
 /* Show the result of the attempt in the window. */
@@ -1097,16 +1116,16 @@ static void share_form_follow(Shell *shell) {
         if (strcmp(shell->shares.list[i].name, form->old) != 0 || state == SHARE_WAITING) continue;
         if (state == SHARE_READY) {
             char message[120];
-            snprintf(message, sizeof(message), "%.70s bağlandı.", form->share.folder);
+            snprintf(message, sizeof(message), T("%.70s bağlandı."), form->share.folder);
             memset(form, 0, sizeof(*form));
             dialog_close(shell);
             if (shell->page == PAGE_SETTINGS) settings_build(shell);
             notice(shell, message);
         } else if (state == SHARE_DENIED)
-            share_form_say(form, form->share.user[0] ? "Kullanıcı adı veya parola yanlış." : "Bu klasör kullanıcı adı ve parola istiyor.", form->share.user[0] ? 3 : 2);
-        else if (state == SHARE_MISSING) share_form_say(form, "Bilgisayarda bu adda bir paylaşım yok.", 1);
-        else if (state == SHARE_UNREACHABLE) share_form_say(form, "Bilgisayara ulaşılamadı. Açık mı, paylaşım etkin mi?", 0);
-        else share_form_say(form, "Bağlanılamadı. Bilgileri kontrol et.", 0);
+            share_form_say(form, form->share.user[0] ? T("Kullanıcı adı veya parola yanlış.") : T("Bu klasör kullanıcı adı ve parola istiyor."), form->share.user[0] ? 3 : 2);
+        else if (state == SHARE_MISSING) share_form_say(form, T("Bilgisayarda bu adda bir paylaşım yok."), 1);
+        else if (state == SHARE_UNREACHABLE) share_form_say(form, T("Bilgisayara ulaşılamadı. Açık mı, paylaşım etkin mi?"), 0);
+        else share_form_say(form, T("Bağlanılamadı. Bilgileri kontrol et."), 0);
         return;
     }
 }
@@ -1175,8 +1194,8 @@ static void film_typed(Shell *shell, int id, const char *value, uint64_t subject
                 memset(slot, 0, sizeof(*slot));
             }
             films_reload(&shell->films);
-            notice(shell, shell->options.web ? "Bilgiler yeniden aranıyor…" : "Ad kaydedildi.");
-        } else notice(shell, "Ad kaydedilemedi.");
+            notice(shell, shell->options.web ? T("Bilgiler yeniden aranıyor…") : T("Ad kaydedildi."));
+        } else notice(shell, T("Ad kaydedilemedi."));
     } else if (id >= SET_SHARE_ADDRESS && id <= SET_SHARE_PASSWORD) {
         int field = id - SET_SHARE_ADDRESS, limit;
         char *target = share_field(&shell->share_form.share, field, &limit);
@@ -1195,8 +1214,8 @@ static void film_accept(Shell *shell, const Dialog *done) {
     Share gone = shares->list[done->number];
     if (share_remove(shell, gone.name) && shares_save(shares->list, shares->count)) {
         shares_changed(shares, shares->count);
-        notice(shell, "Ağ klasörü kaldırıldı.");
-    } else notice(shell, "Liste kaydedilemedi.");
+        notice(shell, T("Ağ klasörü kaldırıldı."));
+    } else notice(shell, T("Liste kaydedilemedi."));
     memset(&gone, 0, sizeof(gone));
 }
 
