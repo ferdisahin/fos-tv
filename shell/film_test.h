@@ -64,6 +64,12 @@ static bool film_test_text(void) {
     int remake = web_score("Night of the Living Dead 3D", "", "Night of the Living Dead 3D, 2006 yapımı korku filmidir. 1968 yapımı filmin çevrimidir.", "Night of the Living Dead", 1968, false);
     FILM_CHECK(film >= 60 && remake < 60);
     FILM_CHECK(web_score("Hababam Sınıfı (film serisi)", "Türk film serisi", "Hababam Sınıfı, bir film serisidir.", "Hababam Sınıfı", 1975, false) < 60);
+    FILM_CHECK(web_score("Spider-Man: Brand New Day", "2026 Marvel Studios film", "Spider-Man: Brand New Day is a 2026 American superhero film.", "Spider Man Brand New Day", 0, false) >= 85);
+    FILM_CHECK(web_score("Schindler's List", "1993 film", "Schindler\u2019s List is a 1993 American film.", "Schindlers List", 1993, false) >= 100);
+    FILM_CHECK(web_score("Am\u00e9lie", "2001 film", "Am\u00e9lie is a 2001 romantic film.", "Amelie", 2001, false) >= 100);
+    FILM_CHECK(web_score("Fast & Furious", "2009 film", "Fast & Furious is a 2009 action film.", "Fast and Furious", 2009, false) >= 100);
+    FILM_CHECK(web_score("WALL-E", "", "WALL-E, aynı adlı 2008 filme dayanan bir aksiyon-macera video oyunudur.", "WALL E", 2008, false) < 60);
+    FILM_CHECK(web_score("Overkill", "2009 film", "Overkill is a 2009 film.", "Kill", 2009, false) == 0);
     FILM_CHECK(web_score("Kapadokya", "", "Kapadokya, Türkiye'de bir bölgedir.", "Kapadokya", 0, false) == 0);
     return failed;
 }

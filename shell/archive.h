@@ -84,6 +84,7 @@ typedef struct {
 typedef struct {
     uint64_t stamp;
     bool web;
+    bool dated;  /* Looked up by a version that found less. */
     bool found;
     long long when;
     int year;
@@ -241,7 +242,10 @@ static bool info_load(uint64_t key, WorkInfo *info) {
         *value++ = '\0';
 #define FIELD(name, target) else if (strcmp(line, name) == 0) snprintf(target, sizeof(target), "%s", value)
         if (strcmp(line, "stamp") == 0) info->stamp = strtoull(value, NULL, 16);
-        else if (strcmp(line, "web") == 0) info->web = *value == '1';
+        else if (strcmp(line, "web") == 0) {
+            info->web = *value != '0';
+            info->dated = *value == '1';
+        }
         else if (strcmp(line, "found") == 0) info->found = *value == '1';
         else if (strcmp(line, "when") == 0) info->when = atoll(value);
         else if (strcmp(line, "year") == 0) info->year = atoi(value);
@@ -276,7 +280,7 @@ static bool info_save(uint64_t key, const WorkInfo *info) {
         return false;
     }
     used += (size_t)snprintf(text, size, "stamp\t%016llx\nweb\t%d\nfound\t%d\nwhen\t%lld\nyear\t%d\nother\t%s\noverview\t%s\ngenres\t%s\nsource\t%s\nposter\t%s\nrating\t%s\n",
-        (unsigned long long)info->stamp, info->web, info->found, info->when, info->year, info->other, info->overview,
+        (unsigned long long)info->stamp, info->web ? 2 : 0, info->found, info->when, info->year, info->other, info->overview,
         info->genres, info->source, info->poster, info->rating);
     for (int i = 0; i < info->episode_count && used < size; ++i)
         used += (size_t)snprintf(text + used, size - used, "episode\t%d %d %s\t%s\n", info->episodes[i].season, info->episodes[i].episode,
@@ -651,21 +655,58 @@ static int web_first_year(const char *value) {
     return 0;
 }
 
+/* Only the words of a title. File names have no colons, hyphens or accents: "Spider Man" is "Spider-Man:". */
+static void web_words(const char *value, char *output, size_t size) {
+    static const struct { const char *from, *to; } marks[] = {
+        {"\u2019", ""}, {"'", ""}, {"&", " and "}, {"\u00e9", "e"}, {"\u00c9", "e"}, {"\u00e8", "e"}, {"\u00ea", "e"}, {"\u00eb", "e"}, {"\u00e0", "a"},
+        {"\u00e1", "a"}, {"\u00e2", "a"}, {"\u00e4", "a"}, {"\u00c4", "a"}, {"\u00e3", "a"}, {"\u00e5", "a"}, {"\u00c5", "a"}, {"\u00ed", "i"}, {"\u00ee", "i"},
+        {"\u00ef", "i"}, {"\u00f1", "n"}, {"\u00f3", "o"}, {"\u00f4", "o"}, {"\u00f8", "o"}, {"\u00fa", "u"}, {"\u00fb", "u"}, {"\u00f9", "u"}, {"\u2013", " "},
+        {"\u2014", " "}, {"\u00b7", " "}, {"\u2026", " "},
+    };
+    char folded[700];
+    size_t used = 0;
+    text_fold(value, folded, sizeof(folded));
+    for (const char *at = folded; *at && used + 8 < size;) {
+        const char *put = NULL;
+        for (int i = 0; i < (int)(sizeof(marks) / sizeof(marks[0])) && !put; ++i)
+            if (strncmp(at, marks[i].from, strlen(marks[i].from)) == 0) {
+                put = marks[i].to;
+                at += strlen(marks[i].from);
+            }
+        char one[2] = {0};
+        if (!put) {
+            one[0] = isalnum((unsigned char)*at) || *at & 0x80 ? *at : ' ';
+            put = one;
+            ++at;
+        }
+        for (; *put; ++put) if (*put != ' ' || (used && output[used - 1] != ' ')) output[used++] = *put;
+    }
+    while (used && output[used - 1] == ' ') --used;
+    output[used] = '\0';
+}
+
+/* Whether the words are somewhere in a text. A suffix may follow, as in "Matrix'in". */
+static bool web_contains(const char *text, const char *words) {
+    for (const char *at = text; *words && (at = strstr(at, words)); ++at)
+        if (at == text || at[-1] == ' ') return true;
+    return false;
+}
+
 /* How well an article fits: the name, the kind of work and the year have to agree. */
 static int web_score(const char *title, const char *description, const char *extract, const char *name, int year, bool series) {
     char base[200], page[200], wanted[200], start[500], about[260], year_text[8];
     snprintf(base, sizeof(base), "%.*s", (int)strcspn(title, "("), title);
     size_t length = strlen(base);
     while (length && base[length - 1] == ' ') base[--length] = '\0';
-    text_fold(base, page, sizeof(page));
-    text_fold(name, wanted, sizeof(wanted));
-    text_fold(extract, start, sizeof(start));
+    web_words(base, page, sizeof(page));
+    web_words(name, wanted, sizeof(wanted));
+    web_words(extract, start, sizeof(start));
     text_fold(description, about, sizeof(about));
     const char *note = strchr(title, '(');
     char kind[120] = "";
     if (note) text_fold(note, kind, sizeof(kind));
     int score = 0;
-    bool same = strcmp(page, wanted) == 0, inside = strstr(start, wanted) != NULL;
+    bool same = strcmp(page, wanted) == 0, inside = web_contains(start, wanted);
     if (same) score += 50;
     if (inside) score += 20;
     if (!same && !inside) return 0;
@@ -675,6 +716,15 @@ static int web_score(const char *title, const char *description, const char *ext
     score += 20;
     if (!series && (strstr(kind, "seri") || strstr(about, "film seri") || strstr(about, "film dizisi") || strstr(about, "franchise"))) score -= 50;
     if (series && (strstr(kind, "film") || strstr(kind, "sezon") || strstr(kind, "season") || strstr(about, "film"))) score -= 40;
+    /* Games and music of a film carry its name too. The first sentence tells. */
+    static const char *others[] = {"video oyun", "video game", "soundtrack", "film score", "film muzi", "album"};
+    char first_words[160];
+    snprintf(first_words, sizeof(first_words), "%.159s", start);
+    for (int i = 0; i < (int)(sizeof(others) / sizeof(others[0])); ++i)
+        if (strstr(about, others[i]) || strstr(kind, others[i]) || strstr(first_words, others[i])) {
+            score -= 80;
+            break;
+        }
     if (year) {
         snprintf(year_text, sizeof(year_text), "%d", year);
         int noted = web_first_year(note ? note : ""), first = web_first_year(extract), described = web_first_year(description);
@@ -749,7 +799,8 @@ static bool web_wikipedia(Films *films, const char *edition, const char *search,
         if (thumbnail && web_portrait(thumbnail)) json_text(json_member(thumbnail, "source"), item.picture, sizeof(item.picture));
         json_text(json_member(link, "title"), item.turkish, sizeof(item.turkish));
         item.score = exact ? 100 : web_score(item.title, description, item.extract, name, year, series) + (item.picture[0] ? 5 : 0);
-        item.year = web_film_year(item.extract);
+        item.year = web_first_year(description);
+        if (!item.year) item.year = web_film_year(item.extract);
         if (item.score > best->score) *best = item;
     }
     free(download.data);
@@ -770,8 +821,8 @@ static bool web_tvmaze(Films *films, const char *name, WorkInfo *info) {
     }
     const char *show = download.data;
     json_text(json_member(show, "name"), found, sizeof(found));
-    text_fold(found, folded, sizeof(folded));
-    text_fold(name, wanted, sizeof(wanted));
+    web_words(found, folded, sizeof(folded));
+    web_words(name, wanted, sizeof(wanted));
     if (strcmp(folded, wanted) == 0) {
         if (!info->overview[0] && json_text(json_member(show, "summary"), info->overview, sizeof(info->overview))) web_summary(info->overview, 900);
         if (!info->poster[0]) json_text(json_member(json_member(show, "image"), "original"), info->poster, sizeof(info->poster));
@@ -831,7 +882,7 @@ static bool web_info(Films *films, const Work *work, WorkInfo *info) {
             snprintf(info->other, sizeof(info->other), "%.*s", (int)strcspn(page.title, "("), page.title);
             text_plain(info->other);
         }
-        if (!info->year && !series) info->year = page.year;
+        if (!info->year && !series) info->year = work->year ? work->year : page.year;
         if (!local) snprintf(info->source, sizeof(info->source), "Kaynak: Vikipedi");
         info->found = true;
     }
@@ -853,7 +904,7 @@ static bool info_wanted(const Work *work, bool web) {
     bool known = info_load(work->key, &info) && info.stamp == work->stamp;
     bool eligible = web && work->kind != WORK_VIDEO;
     long long age = (long long)time(NULL) - info.when;
-    if (known && eligible) known = info.web && (info.found || (age >= 0 && age < ARCHIVE_WEB_AGE));
+    if (known && eligible) known = info.web && (info.found || (!info.dated && age >= 0 && age < ARCHIVE_WEB_AGE));
     info_free(&info);
     return !known;
 }

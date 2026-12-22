@@ -10,7 +10,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
-#define FOS_VERSION "0.9"
+#define FOS_VERSION "0.9.1"
 
 #include "system.h"
 #include "library.h"
