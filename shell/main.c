@@ -1,5 +1,6 @@
 #include <SDL.h>
 #include <SDL_ttf.h>
+#include <SDL_syswm.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -10,12 +11,15 @@
 #include "library.h"
 #include "player.h"
 #include "remote_client.h"
+#include "cec_input.h"
 
 #define UI_WIDTH 1280
 #define UI_HEIGHT 720
 #define TEXT_CACHE_SIZE 72
 #define FILE_ROWS 5
-#define SETTINGS_COUNT 4
+#define SETTINGS_COUNT 5
+#define FOS_EXIT_POWEROFF 70
+#define FOS_EXIT_REBOOT 71
 #define CARD_X(index) (56 + 237 * (index))
 
 typedef struct {
@@ -91,6 +95,7 @@ typedef struct {
     SDL_Window *window;
     SDL_Renderer *renderer;
     RemoteDisplay remote;
+    CecInput cec;
     TTF_Font *display_font;
     TTF_Font *body_font;
     TTF_Font *small_font;
@@ -100,12 +105,21 @@ typedef struct {
     SystemInfo system;
     SettingsWriter writer;
     Uint64 last_system_check;
+    Uint64 last_library_check;
+    Uint64 volume_changed_at;
     Library library;
     Player player;
     Uint64 player_controls_until;
     PerformancePreference preference;
     int selected;
+    int volume;
+    bool muted;
+    bool volume_dirty;
     int settings_tab;
+    int power_selection;
+    int power_request;
+    bool power_confirm;
+    bool power_confirm_yes;
     int slow_frames;
     bool opened;
     bool running;
@@ -136,7 +150,7 @@ static const App apps[] = {
 #define APP_COUNT ((int)(sizeof(apps) / sizeof(apps[0])))
 
 static const char *preferences[] = {"Otomatik", "Hafif", "Standart"};
-static const char *settings_tabs[] = {"Performans", "Sistem", "Ağ ve depolama", "Görüntü"};
+static const char *settings_tabs[] = {"Performans", "Sistem", "Ağ ve depolama", "Görüntü", "Güç"};
 static const SDL_Color background = {10, 17, 28, 255};
 static const SDL_Color white = {242, 245, 249, 255};
 static const SDL_Color muted = {147, 163, 181, 255};
@@ -261,6 +275,10 @@ static void status_bar(Shell *shell) {
     if (local) strftime(clock, sizeof(clock), "%H:%M", local);
     label(shell, shell->display_font, "fos.", 56, 30, white);
     label(shell, shell->small_font, "TV", 184, 57, muted);
+    char sound[32];
+    if (shell->muted) snprintf(sound, sizeof(sound), "Sessiz");
+    else snprintf(sound, sizeof(sound), "Ses %%%d", shell->volume);
+    label(shell, shell->small_font, sound, 960, 54, muted);
     label(shell, shell->body_font, clock, 1120, 48, white);
 }
 
@@ -356,7 +374,7 @@ static void draw_network(Shell *shell) {
         return;
     }
     snprintf(text, sizeof(text), "%.1f GB boş / %.1f GB", shell->system.storage_available_gb, shell->system.storage_total_gb);
-    setting_value(shell, "Sistem depolaması", text, 404, 370, 750);
+    setting_value(shell, "Veri depolaması", text, 404, 370, 750);
     double ratio = shell->system.storage_total_gb > 0 ?
         (shell->system.storage_total_gb - shell->system.storage_available_gb) / shell->system.storage_total_gb : 0;
     if (ratio < 0) ratio = 0;
@@ -381,9 +399,29 @@ static void draw_display(Shell *shell) {
     setting_value(shell, "Grafik motoru", shell->info.name ? shell->info.name : "Bilinmiyor", 404, 354, 370);
     snprintf(text, sizeof(text), "%.1f ms", shell->last_frame_ms);
     setting_value(shell, "Son kare çizimi", text, 798, 354, 370);
-    setting_value(shell, "FOS sürümü", "0.2.0-dev", 404, 450, 370);
+    setting_value(shell, "FOS sürümü", "0.4-dev", 404, 450, 370);
     snprintf(text, sizeof(text), "%d", SDL_GetCPUCount());
     setting_value(shell, "İşlemci çekirdeği", text, 798, 450, 370);
+}
+
+static void draw_power(Shell *shell) {
+    SDL_Renderer *renderer = shell->renderer;
+    const char *actions[] = {"Kapat", "Yeniden Başlat"};
+    if (shell->power_confirm) {
+        label(shell, shell->body_font, actions[shell->power_selection], 404, 260, white);
+        label(shell, shell->small_font, "İşlemi onaylıyor musunuz?", 404, 318, muted);
+        fill(renderer, 404, 390, 330, 78, shell->power_confirm_yes ? card : highlight);
+        fill(renderer, 770, 390, 330, 78, shell->power_confirm_yes ? highlight : card);
+        label(shell, shell->body_font, "Vazgeç", 428, 414, white);
+        label(shell, shell->body_font, "Onayla", 794, 414, white);
+        return;
+    }
+    label(shell, shell->body_font, "Güç seçenekleri", 404, 260, white);
+    for (int index = 0; index < 2; ++index) {
+        int x = 404 + index * 366;
+        fill(renderer, x, 350, 330, 78, shell->power_selection == index ? highlight : card);
+        label(shell, shell->body_font, actions[index], x + 24, 374, white);
+    }
 }
 
 static void draw_settings(Shell *shell) {
@@ -401,9 +439,11 @@ static void draw_settings(Shell *shell) {
         case 1: draw_system(shell); break;
         case 2: draw_network(shell); break;
         case 3: draw_display(shell); break;
+        case 4: draw_power(shell); break;
     }
     label(shell, shell->small_font, shell->settings_tab == 0 ?
           "↑ ↓  Bölüm        ← →  Mod değiştir        Esc  Geri" :
+          shell->settings_tab == 4 ? "← →  Seç        Enter  Onayla        Esc  Geri" :
           "↑ ↓  Bölüm        Esc  Geri", 56, 634, muted);
 }
 
@@ -464,14 +504,16 @@ static void draw_player(Shell *shell) {
     SDL_Color black = {0, 0, 0, 255};
     fill(renderer, 0, 0, UI_WIDTH, UI_HEIGHT, black);
     if (player->texture && player->width > 0 && player->height > 0) {
-        double scale_x = (double)UI_WIDTH / player->width;
-        double scale_y = (double)UI_HEIGHT / player->height;
-        double scale = scale_x < scale_y ? scale_x : scale_y;
-        int width = (int)(player->width * scale), height = (int)(player->height * scale);
+        double ratio = player->aspect > 0 ? player->aspect : (double)player->width / player->height;
+        int width = UI_WIDTH, height = (int)(width / ratio);
+        if (height > UI_HEIGHT) {
+            height = UI_HEIGHT;
+            width = (int)(height * ratio);
+        }
         SDL_Rect destination = {(UI_WIDTH - width) / 2, (UI_HEIGHT - height) / 2, width, height};
         SDL_RenderCopy(renderer, player->texture, NULL, &destination);
     }
-    bool controls = player->failed || player->paused || player->finished || !player->texture ||
+    bool controls = player->direct || player->failed || player->paused || player->finished || !player->texture ||
                     SDL_GetTicks64() < shell->player_controls_until;
     if (!controls) return;
     fill(renderer, 0, 0, UI_WIDTH, 94, background);
@@ -479,7 +521,7 @@ static void draw_player(Shell *shell) {
     if (player->failed) {
         label(shell, shell->body_font, "Oynatma başlatılamadı", 56, 275, white);
         clipped_label(shell, shell->small_font, player->error, 56, 326, 1120, muted);
-    } else if (!player->texture) {
+    } else if (!player->texture && !player->direct) {
         const char *status = player->position > 0 ? "Ses oynatılıyor" : "Medya açılıyor...";
         if (player->paused) status = "Duraklatıldı";
         label(shell, shell->display_font, status, 56, 282, white);
@@ -497,9 +539,13 @@ static void draw_player(Shell *shell) {
     format_time(player->duration, duration, sizeof(duration));
     snprintf(times, sizeof(times), "%s / %s", position, duration);
     label(shell, shell->small_font, times, 56, 629, white);
+    char sound[48];
+    if (shell->muted) snprintf(sound, sizeof(sound), "Sessiz");
+    else snprintf(sound, sizeof(sound), "Ses %%%d", shell->volume);
+    label(shell, shell->small_font, sound, 550, 629, muted);
     const char *state = player->failed ? "Hata" : player->finished ? "Tamamlandı" : player->paused ? "Duraklatıldı" : "Oynatılıyor";
     label(shell, shell->small_font, state, 1070, 629, muted);
-    label(shell, shell->small_font, "Enter  Oynat/Duraklat    ← →  10 sn    Esc  Geri", 56, 665, muted);
+    label(shell, shell->small_font, "Enter  Oynat/Duraklat    ← →  10 sn    ↑ ↓  Ses    Esc  Geri", 56, 665, muted);
     if (player->silent) label(shell, shell->small_font, "Sanal ekran · Ses kapalı", 964, 665, muted);
 }
 
@@ -574,6 +620,32 @@ static bool is_enter(SDL_Keycode key) {
 }
 
 static bool handle_settings(Shell *shell, SDL_Keycode key) {
+    if (shell->settings_tab == 4 && shell->power_confirm) {
+        if (key == SDLK_LEFT || key == SDLK_RIGHT) {
+            shell->power_confirm_yes = key == SDLK_RIGHT;
+            return true;
+        }
+        if (is_enter(key)) {
+            if (shell->power_confirm_yes) {
+                shell->power_request = shell->power_selection == 0 ? FOS_EXIT_POWEROFF : FOS_EXIT_REBOOT;
+                shell->running = false;
+            }
+            shell->power_confirm = false;
+            return true;
+        }
+        return false;
+    }
+    if (shell->settings_tab == 4) {
+        if (key == SDLK_LEFT || key == SDLK_RIGHT) {
+            shell->power_selection = key == SDLK_RIGHT;
+            return true;
+        }
+        if (is_enter(key)) {
+            shell->power_confirm = true;
+            shell->power_confirm_yes = false;
+            return true;
+        }
+    }
     if (key == SDLK_UP || key == SDLK_DOWN) {
         int direction = key == SDLK_UP ? -1 : 1;
         shell->settings_tab = (shell->settings_tab + SETTINGS_COUNT + direction) % SETTINGS_COUNT;
@@ -593,11 +665,66 @@ static bool handle_settings(Shell *shell, SDL_Keycode key) {
     return false;
 }
 
+static int direct_video_fd(Shell *shell) {
+#if defined(SDL_VIDEO_DRIVER_KMSDRM)
+    const char *enabled = getenv("FOS_KMS_VIDEO");
+    if (enabled && strcmp(enabled, "1") == 0 && shell->window) {
+        SDL_SysWMinfo info;
+        SDL_VERSION(&info.version);
+        if (SDL_GetWindowWMInfo(shell->window, &info) && info.subsystem == SDL_SYSWM_KMSDRM)
+            return info.info.kmsdrm.drm_fd;
+    }
+#else
+    (void)shell;
+#endif
+    return -1;
+}
+
+static int drm_connector_id(void) {
+    const char *value = getenv("FOS_DRM_CONNECTOR_ID");
+    if (!value) return -1;
+    char *end = NULL;
+    long id = strtol(value, &end, 10);
+    return end && *end == '\0' && id > 0 && id <= INT_MAX ? (int)id : -1;
+}
+
 static bool handle_key(Shell *shell, SDL_Keycode key) {
+    if (key == SDLK_AC_BACK) key = SDLK_ESCAPE;
+    if (key == SDLK_VOLUMEUP || key == SDLK_VOLUMEDOWN || key == SDLK_AUDIOMUTE ||
+        key == SDLK_PLUS || key == SDLK_EQUALS || key == SDLK_MINUS || key == SDLK_m ||
+        (shell->player.active && (key == SDLK_UP || key == SDLK_DOWN))) {
+        if (key == SDLK_AUDIOMUTE || key == SDLK_m) shell->muted = !shell->muted;
+        else {
+            int change = key == SDLK_VOLUMEDOWN || key == SDLK_MINUS || key == SDLK_DOWN ? -5 : 5;
+            shell->volume += change;
+            if (shell->volume < 0) shell->volume = 0;
+            if (shell->volume > 100) shell->volume = 100;
+            shell->muted = false;
+            shell->volume_dirty = true;
+            shell->volume_changed_at = SDL_GetTicks64();
+        }
+        if (shell->player.active) {
+            player_set_volume(&shell->player, shell->volume, shell->muted);
+            shell->player_controls_until = SDL_GetTicks64() + 4000;
+        }
+        return true;
+    }
+    if (key == SDLK_HOME || key == SDLK_AC_HOME) {
+        if (shell->player.active) player_stop(&shell->player);
+        shell->opened = false;
+        shell->animating = false;
+        shell->focus_x = (float)CARD_X(shell->selected);
+        return true;
+    }
+
     if (shell->player.active) {
         shell->player_controls_until = SDL_GetTicks64() + 4000;
-        if (key == SDLK_ESCAPE || key == SDLK_BACKSPACE) player_stop(&shell->player);
-        else if (is_enter(key)) player_toggle(&shell->player);
+        if (key == SDLK_ESCAPE || key == SDLK_BACKSPACE || key == SDLK_AUDIOSTOP) player_stop(&shell->player);
+        else if (key == SDLK_AUDIOPLAY) {
+            if (shell->player.paused || shell->player.finished) player_toggle(&shell->player);
+        } else if (key == SDLK_PAUSE) {
+            if (!shell->player.paused) player_toggle(&shell->player);
+        } else if (is_enter(key)) player_toggle(&shell->player);
         else if (key == SDLK_LEFT) player_seek(&shell->player, -10);
         else if (key == SDLK_RIGHT) player_seek(&shell->player, 10);
         else return false;
@@ -606,6 +733,10 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
 
     if (key == SDLK_ESCAPE || key == SDLK_BACKSPACE) {
         if (!shell->opened) return false;
+        if (shell->selected == APP_COUNT - 1 && shell->power_confirm) {
+            shell->power_confirm = false;
+            return true;
+        }
         if (is_library_app(shell->selected) && library_back(&shell->library)) return true;
         shell->opened = false;
         return true;
@@ -632,7 +763,11 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
                 snprintf(shell->player.title, sizeof(shell->player.title), "%.255s", item->name);
                 shell->player_controls_until = SDL_GetTicks64() + 4000;
                 draw(shell, NULL);
-                player_start(&shell->player, path, item->name, silent);
+                int width = UI_WIDTH, height = UI_HEIGHT;
+                SDL_GetRendererOutputSize(shell->renderer, &width, &height);
+                int fd = shell->selected == 0 ? direct_video_fd(shell) : -1;
+                player_start(&shell->player, path, item->name, silent, width, height, fd, drm_connector_id());
+                player_set_volume(&shell->player, shell->volume, shell->muted);
                 return true;
             }
             return library_select(library);
@@ -647,6 +782,8 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
         shell->focus_x = (float)CARD_X(shell->selected);
         if (shell->selected == APP_COUNT - 1) {
             shell->settings_tab = 0;
+            shell->power_selection = 0;
+            shell->power_confirm = false;
             system_read(&shell->system);
             apply_profile(shell);
         } else if (is_library_app(shell->selected)) {
@@ -659,9 +796,11 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
 
 static int init(Shell *shell, bool self_test, bool remote_mode) {
     shell->remote.frame_fd = shell->remote.input_fd = shell->remote.lock_fd = -1;
+    shell->cec.fd = -1;
     shell->self_test = self_test;
     shell->focus_x = CARD_X(0);
     shell->preference = self_test ? PERFORMANCE_AUTO : settings_load();
+    shell->volume = self_test ? 100 : settings_volume();
     if (self_test) SDL_setenv("SDL_VIDEODRIVER", "dummy", 1);
     Uint32 subsystems = SDL_INIT_EVENTS | SDL_INIT_TIMER;
     if (!remote_mode) subsystems |= SDL_INIT_VIDEO;
@@ -701,10 +840,16 @@ static int init(Shell *shell, bool self_test, bool remote_mode) {
     apply_profile(shell);
     SDL_RenderSetLogicalSize(shell->renderer, UI_WIDTH, UI_HEIGHT);
     if (!shell->remote.enabled) SDL_ShowCursor(SDL_DISABLE);
+    if (!self_test && !remote_mode) {
+        const char *cec_device = getenv("FOS_CEC_DEVICE");
+        if (cec_device && *cec_device && !cec_start(&shell->cec, cec_device))
+            fprintf(stderr, "FOS_CEC_UNAVAILABLE device=%s\n", cec_device);
+    }
     return 0;
 }
 
 static void cleanup(Shell *shell) {
+    cec_stop(&shell->cec);
     stop_settings_writer(&shell->writer);
     player_stop(&shell->player);
     for (int i = 0; i < TEXT_CACHE_SIZE; ++i)
@@ -723,13 +868,28 @@ static int core_test(Shell *shell) {
     char directory[] = "/tmp/fos-core-test-XXXXXX";
     if (!mkdtemp(directory)) return 2;
     char settings_path[PATH_MAX], subdirectory[PATH_MAX], media_path[PATH_MAX], text_path[PATH_MAX];
+    char generation_path[PATH_MAX], second_media[PATH_MAX], volume_path[PATH_MAX];
     snprintf(settings_path, sizeof(settings_path), "%s/performance", directory);
     snprintf(subdirectory, sizeof(subdirectory), "%s/Movies", directory);
     snprintf(media_path, sizeof(media_path), "%s/Movies/example.mp4", directory);
     snprintf(text_path, sizeof(text_path), "%s/readme.txt", directory);
+    snprintf(generation_path, sizeof(generation_path), "%s/.generation", directory);
+    snprintf(second_media, sizeof(second_media), "%s/new.mp4", directory);
+    snprintf(volume_path, sizeof(volume_path), "%s/volume", directory);
+    SDL_setenv("FOS_MEDIA_GENERATION", generation_path, 1);
     SDL_setenv("FOS_SETTINGS_DIR", directory, 1);
     SDL_setenv("FOS_MEDIA_DIR", directory, 1);
     int result = 0;
+    handle_key(shell, SDLK_VOLUMEDOWN);
+    if (shell->volume != 95) result = 2;
+    handle_key(shell, SDLK_AUDIOMUTE);
+    if (!shell->muted) result = 2;
+    handle_key(shell, SDLK_VOLUMEUP);
+    if (shell->volume != 100 || shell->muted) result = 2;
+    shell->volume_dirty = false;
+    if (cec_key(CEC_OP_UI_CMD_SELECT) != SDLK_RETURN || cec_key(CEC_OP_UI_CMD_BACK) != SDLK_ESCAPE ||
+        cec_key(CEC_OP_UI_CMD_UP) != SDLK_UP || cec_key(CEC_OP_UI_CMD_DEVICE_ROOT_MENU) != SDLK_HOME ||
+        cec_key(0xff) != SDLK_UNKNOWN) result = 2;
 
     if (!settings_save(PERFORMANCE_LITE) || settings_load() != PERFORMANCE_LITE) result = 2;
     SettingsWriter writer = {0};
@@ -742,6 +902,18 @@ static int core_test(Shell *shell) {
     if (file) fclose(file); else result = 2;
     file = fopen(text_path, "w");
     if (file) fclose(file); else result = 2;
+    if (!settings_save_number("volume", 45) || settings_volume() != 45) result = 2;
+    unlink(volume_path);
+    Library hotplug;
+    library_open(&hotplug, LIBRARY_VIDEO);
+    file = fopen(second_media, "w");
+    if (file) fclose(file); else result = 2;
+    file = fopen(generation_path, "w");
+    if (file) { fputs("1\n", file); fclose(file); } else result = 2;
+    if (!library_refresh(&hotplug, FILE_ROWS) || hotplug.count != 2 ||
+        strcmp(hotplug.entries[hotplug.selected].name, "Movies") != 0) result = 2;
+    unlink(second_media);
+    unlink(generation_path);
 
     handle_key(shell, SDLK_LEFT);
     handle_key(shell, SDLK_RETURN);
@@ -749,6 +921,18 @@ static int core_test(Shell *shell) {
     draw(shell, NULL);
     handle_key(shell, SDLK_RIGHT);
     if (shell->preference != PERFORMANCE_LITE || !shell->lite) result = 2;
+    handle_key(shell, SDLK_UP);
+    if (shell->settings_tab != 4) result = 2;
+    handle_key(shell, SDLK_RETURN);
+    if (!shell->power_confirm || shell->power_confirm_yes) result = 2;
+    handle_key(shell, SDLK_ESCAPE);
+    if (shell->power_confirm || !shell->opened) result = 2;
+    handle_key(shell, SDLK_RIGHT);
+    handle_key(shell, SDLK_RETURN);
+    handle_key(shell, SDLK_RIGHT);
+    handle_key(shell, SDLK_RETURN);
+    if (shell->power_request != FOS_EXIT_REBOOT) result = 2;
+    shell->power_request = 0;
     handle_key(shell, SDLK_ESCAPE);
     handle_key(shell, SDLK_RIGHT);
     handle_key(shell, SDLK_RETURN);
@@ -772,7 +956,7 @@ static int core_test(Shell *shell) {
 }
 
 static int media_test(Shell *shell, const char *path) {
-    if (!player_start(&shell->player, path, "FOS medya testi", true)) {
+    if (!player_start(&shell->player, path, "FOS medya testi", true, UI_WIDTH, UI_HEIGHT, -1, -1)) {
         fprintf(stderr, "FOS_MEDIA_TEST FAIL: %s\n", shell->player.error);
         return 2;
     }
@@ -783,7 +967,7 @@ static int media_test(Shell *shell, const char *path) {
     }
     bool passed = shell->player.frames >= 30 && shell->player.position > 0 && !shell->player.failed;
     bool controls = passed && player_toggle(&shell->player) && shell->player.paused &&
-        player_seek(&shell->player, 3) && player_toggle(&shell->player) && !shell->player.paused;
+        player_seek(&shell->player, shell->player.duration > 6.0 ? 3 : -2) && player_toggle(&shell->player) && !shell->player.paused;
     int previous_frames = shell->player.frames;
     deadline = SDL_GetTicks64() + 5000;
     while (controls && SDL_GetTicks64() < deadline && shell->player.frames < previous_frames + 12 && !shell->player.failed) {
@@ -791,20 +975,42 @@ static int media_test(Shell *shell, const char *path) {
         SDL_Delay(10);
     }
     passed = passed && controls && shell->player.frames >= previous_frames + 12 && !shell->player.failed;
-    printf("FOS_MEDIA_TEST %s frames=%d video=%dx%d position=%.2f duration=%.2f controls=%s\n",
+    const char *require_hw = getenv("FOS_REQUIRE_HARDWARE");
+    if (require_hw && strcmp(require_hw, "1") == 0 && !shell->player.hardware_decoder) passed = false;
+    printf("FOS_MEDIA_TEST %s frames=%d video=%dx%d position=%.2f duration=%.2f controls=%s decoder=%s hardware=%s\n",
            passed ? "PASS" : "FAIL", shell->player.frames, shell->player.width,
-           shell->player.height, shell->player.position, shell->player.duration, controls ? "ok" : "failed");
+           shell->player.height, shell->player.position, shell->player.duration, controls ? "ok" : "failed",
+           shell->player.decoder[0] ? shell->player.decoder : "unknown", shell->player.hardware_decoder ? "yes" : "no");
     if (!passed && shell->player.error[0]) fprintf(stderr, "%s\n", shell->player.error);
     return passed ? 0 : 2;
 }
 
+static int audio_test(Shell *shell, const char *path) {
+    if (!player_start(&shell->player, path, "FOS audio test", false, UI_WIDTH, UI_HEIGHT, -1, -1)) {
+        fprintf(stderr, "FOS_AUDIO_TEST FAIL: %s\n", shell->player.error);
+        return 2;
+    }
+    Uint64 deadline = SDL_GetTicks64() + 8000;
+    while (SDL_GetTicks64() < deadline && shell->player.position < 1.0 && !shell->player.failed) {
+        player_poll(&shell->player, shell->renderer);
+        SDL_Delay(20);
+    }
+    bool passed = !shell->player.failed && shell->player.position >= 1.0;
+    printf("FOS_AUDIO_TEST %s position=%.2f\n", passed ? "PASS" : "FAIL", shell->player.position);
+    if (!passed) fprintf(stderr, "%s\n", shell->player.error);
+    return passed ? 0 : 2;
+}
+
 int main(int argc, char **argv) {
+    if (argc > 1 && strcmp(argv[1], "--cec-probe") == 0) return cec_probe();
+
     bool self_test = argc > 1 && strcmp(argv[1], "--self-test") == 0;
     bool test_media = argc > 2 && strcmp(argv[1], "--media-test") == 0;
+    bool test_audio = argc > 2 && strcmp(argv[1], "--audio-test") == 0;
     bool remote_mode = argc > 1 && strcmp(argv[1], "--remote") == 0;
     const char *snapshot = self_test && argc > 2 ? argv[2] : NULL;
     Shell shell = {0};
-    if (init(&shell, self_test || test_media, remote_mode) != 0) {
+    if (init(&shell, self_test || test_media || test_audio, remote_mode) != 0) {
         fprintf(stderr, "Display initialization failed: %s\n", SDL_GetError());
         cleanup(&shell);
         return 1;
@@ -821,8 +1027,8 @@ int main(int argc, char **argv) {
            shell.lite ? "lite" : "standard", (unsigned long long)ready_ticks, shell.system.uptime_s);
     fflush(stdout);
 
-    if (test_media) {
-        int result = media_test(&shell, argv[2]);
+    if (test_media || test_audio) {
+        int result = test_audio ? audio_test(&shell, argv[2]) : media_test(&shell, argv[2]);
         cleanup(&shell);
         return result;
     }
@@ -836,7 +1042,9 @@ int main(int argc, char **argv) {
     shell.running = true;
     while (shell.running) {
         SDL_Event event;
-        int timeout = shell.animating ? 16 : shell.opened && shell.selected == APP_COUNT - 1 ? 5000 : 30000;
+        bool browsing = shell.opened && is_library_app(shell.selected) && !shell.player.active;
+        int timeout = shell.animating ? 16 : browsing ? 1000 : shell.opened && shell.selected == APP_COUNT - 1 ? 5000 : 30000;
+        if (shell.volume_dirty && timeout > 1000) timeout = 1000;
         if (shell.player.active && !shell.player.failed) timeout = shell.player.paused ? 250 : 12;
         bool redraw = false;
         bool received;
@@ -856,9 +1064,18 @@ int main(int argc, char **argv) {
                 system_read(&shell.system);
                 apply_profile(&shell);
             }
-            redraw = !shell.player.active;
+            redraw = !shell.player.active && !browsing;
         }
         if (shell.player.active) redraw = player_poll(&shell.player, shell.renderer) || redraw;
+        Uint64 now = SDL_GetTicks64();
+        if (browsing && now - shell.last_library_check >= 1000) {
+            shell.last_library_check = now;
+            redraw = library_refresh(&shell.library, FILE_ROWS) || redraw;
+        }
+        if (shell.volume_dirty && now - shell.volume_changed_at >= 1000) {
+            settings_save_number("volume", shell.volume);
+            shell.volume_dirty = false;
+        }
         if (SDL_GetTicks64() - shell.last_system_check >= 5000) {
             bool previous = shell.lite;
             system_read(&shell.system);
@@ -868,6 +1085,8 @@ int main(int argc, char **argv) {
         }
         if (shell.running && (redraw || shell.animating)) draw(&shell, NULL);
     }
+    int result = shell.power_request;
+    if (shell.volume_dirty) settings_save_number("volume", shell.volume);
     cleanup(&shell);
-    return 0;
+    return result;
 }

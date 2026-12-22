@@ -1,0 +1,149 @@
+#!/bin/sh
+# Apply a verified development runtime update. Root remains read-only between updates.
+set -eu
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+umask 077
+[ "$(id -u)" -eq 0 ] || { echo 'FOS update requires the authorized administrator.' >&2; exit 1; }
+state=/var/lib/fos/dev
+pending=$state/update-pending
+backup=$state/update-backup
+lock=/run/fos/update.lock
+work=
+writable=0
+
+allowed() {
+    case "$1" in
+        usr/bin/fos-shell|usr/bin/fos-remote-server|usr/bin/fos-session|usr/bin/fos-network|usr/bin/fos-udhcpc|usr/bin/fos-sshd|usr/bin/fos-coldplug|usr/bin/fos-input-init|usr/bin/fos-provision|usr/bin/fos-storage|usr/bin/fos-partition|usr/bin/fos-recovery|usr/bin/fos-clock|usr/bin/fos-chronyd|usr/bin/fos-usb-media|usr/bin/fos-blkid|usr/bin/fos-wifi|etc/inittab|etc/init.d/rcS) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+cleanup() {
+    if [ "$writable" -eq 1 ]; then sync; mount -o remount,ro / || true; fi
+    [ -z "$work" ] || rm -rf "$work"
+    rmdir "$lock" 2>/dev/null || true
+}
+mkdir "$lock" || { echo 'Another update is running.' >&2; exit 1; }
+trap cleanup EXIT
+trap 'exit 1' INT TERM
+
+enable_writes() {
+    mount -o remount,rw /
+    writable=1
+}
+
+restart_updated() {
+    paths=$1
+    while IFS= read -r path; do
+        case "$path" in
+            usr/bin/fos-shell|usr/bin/fos-remote-server|usr/bin/fos-session|usr/bin/fos-network|usr/bin/fos-clock|usr/bin/fos-usb-media)
+                name=${path##*/}
+                pids=$(pidof "$name" 2>/dev/null || true)
+                [ -n "$pids" ] || continue
+                kill $pids 2>/dev/null || true
+                for pid in $pids; do
+                    for attempt in 1 2 3 4 5; do
+                        kill -0 "$pid" 2>/dev/null || break
+                        sleep 1
+                    done
+                    if kill -0 "$pid" 2>/dev/null; then
+                        kill -KILL "$pid" 2>/dev/null || true
+                    fi
+                done
+                ;;
+        esac
+    done < "$paths"
+}
+
+restore() {
+    source=$1
+    [ -f "$source/ready" ] || return 1
+    enable_writes
+    while IFS= read -r path; do
+        allowed "$path" || return 1
+        if [ -f "$source/absent" ] && grep -Fxq "$path" "$source/absent"; then
+            rm -f "/$path"
+        else
+            cp -p "$source/files/$path" "/$path.fos-old"
+            mv -f "/$path.fos-old" "/$path"
+        fi
+    done < "$source/paths"
+    restart_updated "$source/paths"
+    sync
+    mount -o remount,ro /
+    writable=0
+}
+
+case "${1:-}" in
+    recover)
+        if [ -f "$pending/ready" ]; then
+            restore "$pending"
+            rm -rf "$pending"
+            echo 'FOS_UPDATE_RECOVERED'
+        elif [ -d "$pending" ]; then
+            rm -rf "$pending"
+        fi
+        ;;
+    rollback)
+        restore "$backup"
+        echo 'FOS_UPDATE_ROLLED_BACK'
+        ;;
+    status)
+        cat /etc/os-release
+        grep '^FOS_READY ' /run/fos-shell.log 2>/dev/null | tail -1 || true
+        [ ! -f "$backup/ready" ] || echo 'FOS_UPDATE_ROLLBACK_AVAILABLE'
+        ;;
+    apply)
+        [ -d "$state" ] && [ ! -e "$pending" ] || { echo 'Recovery required before updating.' >&2; exit 1; }
+        work=$(mktemp -d /run/fos/update.XXXXXX)
+        cat > "$work/package.tar"
+        tar -xOf "$work/package.tar" manifest.sha256 > "$work/manifest.sha256"
+        : > "$work/paths"
+        while read -r hash path extra; do
+            [ -z "$extra" ] && [ "${#hash}" -eq 64 ] || exit 1
+            case "$hash" in *[!0-9a-f]*) exit 1 ;; esac
+            allowed "$path" || { echo "Unsupported update path: $path" >&2; exit 1; }
+            ! grep -Fxq "$path" "$work/paths" || exit 1
+            [ ! -L "/$path" ] || exit 1
+            [ ! -e "/$path" ] || [ -f "/$path" ] || exit 1
+            mkdir -p "$work/files/$(dirname "$path")"
+            tar -xOf "$work/package.tar" "$path" > "$work/files/$path"
+            printf '%s  %s\n' "$hash" "$path" >> "$work/checksums"
+            printf '%s\n' "$path" >> "$work/paths"
+        done < "$work/manifest.sha256"
+        [ -s "$work/paths" ] || exit 1
+        (cd "$work/files" && sha256sum -c "$work/checksums")
+        mkdir -p "$pending/files"
+        cp "$work/paths" "$pending/paths"
+        : > "$pending/absent"
+        while IFS= read -r path; do
+            mkdir -p "$pending/files/$(dirname "$path")"
+            if [ -f "/$path" ]; then
+                cp -p "/$path" "$pending/files/$path"
+            else
+                printf '%s\n' "$path" >> "$pending/absent"
+            fi
+        done < "$pending/paths"
+        touch "$pending/ready"
+        sync
+        enable_writes
+        while IFS= read -r path; do
+            cp "$work/files/$path" "/$path.fos-new"
+            case "$path" in etc/inittab) chmod 644 "/$path.fos-new" ;; *) chmod 755 "/$path.fos-new" ;; esac
+            chown 0:0 "/$path.fos-new"
+            mv -f "/$path.fos-new" "/$path"
+        done < "$pending/paths"
+        restart_updated "$pending/paths"
+        sync
+        mount -o remount,ro /
+        writable=0
+        rm -rf "$backup"
+        mv "$pending" "$backup"
+        sync
+        echo 'FOS_UPDATE_APPLIED'
+        ;;
+    *)
+        echo 'Usage: fos-update status|apply|rollback|recover' >&2
+        exit 2
+        ;;
+esac

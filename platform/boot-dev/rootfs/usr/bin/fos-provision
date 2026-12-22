@@ -1,0 +1,60 @@
+#!/bin/sh
+# Import explicitly supplied device provisioning without including credentials in a generic image.
+set -eu
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+umask 077
+config=/boot/fos
+data=/var/lib/fos
+log=/run/fos/provision.log
+: > "$log"
+
+if [ -f "$config/wpa_supplicant.conf" ]; then
+    size=$(wc -c < "$config/wpa_supplicant.conf")
+    if [ "$size" -gt 0 ] && [ "$size" -le 16384 ] &&
+        grep -Eq '^[[:space:]]*network[[:space:]]*=' "$config/wpa_supplicant.conf"; then
+        {
+            printf 'ctrl_interface=/run/fos/wpa\nupdate_config=0\n'
+            sed '/^[[:space:]]*ctrl_interface[[:space:]]*=/d; /^[[:space:]]*update_config[[:space:]]*=/d' "$config/wpa_supplicant.conf"
+        } > "$data/settings/.wpa.new"
+        chmod 600 "$data/settings/.wpa.new"
+        mv -f "$data/settings/.wpa.new" "$data/settings/wpa_supplicant.conf"
+        echo 'FOS_WIFI_CONFIGURED' >> "$log"
+    else
+        echo 'FOS_WIFI_CONFIG_REJECTED' >> "$log"
+    fi
+fi
+
+if [ -f "$config/development.enabled" ]; then
+    key="$config/authorized_keys"
+    pass="$config/vnc.pass"
+    if [ -f "$key" ] && [ -f "$pass" ] &&
+        [ "$(wc -c < "$key")" -le 4096 ] && [ "$(wc -c < "$pass")" -eq 8 ] &&
+        awk 'NR != 1 || $1 != "ssh-ed25519" || $2 !~ /^[A-Za-z0-9+\/=]+$/ {bad=1} END {exit bad || NR != 1}' "$key"; then
+        cp "$key" "$data/developer/.ssh/.authorized.new"
+        chmod 600 "$data/developer/.ssh/.authorized.new"
+        chown 1000:1000 "$data/developer/.ssh/.authorized.new"
+        mv -f "$data/developer/.ssh/.authorized.new" "$data/developer/.ssh/authorized_keys"
+        cp "$pass" "$data/dev/.vnc.new"
+        chmod 600 "$data/dev/.vnc.new"
+        mv -f "$data/dev/.vnc.new" "$data/dev/vnc.pass"
+        touch "$data/dev/enabled"
+        chmod 600 "$data/dev/enabled"
+        admin="$config/admin_authorized_keys"
+        if [ -f "$admin" ] && [ "$(wc -c < "$admin")" -le 4096 ] &&
+            awk 'NR != 1 || $1 != "ssh-ed25519" || $2 !~ /^[A-Za-z0-9+\/=]+$/ {bad=1} END {exit bad || NR != 1}' "$admin"; then
+            cp "$admin" "$data/dev/.admin.new"
+            chmod 600 "$data/dev/.admin.new"
+            chown 0:0 "$data/dev/.admin.new"
+            mv -f "$data/dev/.admin.new" "$data/dev/admin_authorized_keys"
+            echo 'FOS_ADMIN_DEVELOPMENT_ENABLED' >> "$log"
+        fi
+        echo 'FOS_DEVELOPMENT_ENABLED' >> "$log"
+    else
+        echo 'FOS_DEVELOPMENT_CONFIG_REJECTED' >> "$log"
+    fi
+fi
+# Disable access even if stale provisioning exists when the operator explicitly requests it.
+if [ -f "$config/development.disabled" ]; then
+    rm -f "$data/dev/enabled" "$data/dev/admin_authorized_keys"
+    echo 'FOS_DEVELOPMENT_DISABLED' >> "$log"
+fi

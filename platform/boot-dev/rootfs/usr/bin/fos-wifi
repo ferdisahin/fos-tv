@@ -1,0 +1,43 @@
+#!/bin/sh
+# Install a Wi-Fi profile delivered through the authenticated development SSH connection.
+set -eu
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+umask 077
+[ "$(id -u)" -eq 0 ] || exit 1
+case "${1:-}" in
+    configure)
+        IFS= read -r country
+        IFS= read -r ssid
+        IFS= read -r psk
+        IFS= read -r sae
+        case "$country" in [A-Z][A-Z]) ;; *) exit 2 ;; esac
+        case "$ssid" in ''|*[!0-9a-f]*) exit 2 ;; esac
+        [ "${#ssid}" -le 64 ] && [ $((${#ssid} % 2)) -eq 0 ] || exit 2
+        case "$psk" in *[!0-9a-f]*) exit 2 ;; esac
+        [ "${#psk}" -eq 64 ] || exit 2
+        case "$sae" in *[!0-9a-f]*) exit 2 ;; esac
+        if [ -n "$sae" ]; then
+            [ "${#sae}" -ge 16 ] && [ "${#sae}" -le 126 ] && [ $((${#sae} % 2)) -eq 0 ] || exit 2
+        fi
+        profile=${FOS_WIFI_CONFIG_PATH:-/var/lib/fos/settings/wpa_supplicant.conf}
+        temporary=$(mktemp "${profile}.XXXXXX")
+        trap 'rm -f "$temporary"' EXIT
+        {
+            printf 'ctrl_interface=/run/fos/wpa\nupdate_config=0\ncountry=%s\n' "$country"
+            printf 'network={\n    ssid=%s\n    psk=%s\n' "$ssid" "$psk"
+            if [ -n "$sae" ]; then
+                printf '    sae_password=%s\n    key_mgmt=SAE WPA-PSK\n    ieee80211w=1\n' "$sae"
+            else
+                printf '    key_mgmt=WPA-PSK\n'
+            fi
+            printf '}\n'
+        } > "$temporary"
+        chmod 600 "$temporary"
+        mv -f "$temporary" "$profile"
+        echo 'FOS_WIFI_PROFILE_SAVED'
+        ;;
+    *)
+        echo 'Usage: fos-wifi configure (country, hex SSID, PSK and optional hex SAE password on stdin)' >&2
+        exit 2
+        ;;
+esac

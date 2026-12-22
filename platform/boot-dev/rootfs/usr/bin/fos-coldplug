@@ -1,0 +1,13 @@
+#!/bin/sh
+# Load drivers for devices already enumerated before userspace starts.
+set -eu
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+for module in i2c-bcm2835 vc4 v3d; do
+    /sbin/modprobe "$module" 2>/dev/null || true
+done
+find /sys/devices -name modalias -type f -exec cat {} + 2>/dev/null |
+    sort -u |
+    while IFS= read -r alias; do
+        [ -n "$alias" ] || continue
+        /sbin/modprobe "$alias" 2>/dev/null || true
+    done

@@ -1,0 +1,45 @@
+#!/bin/sh
+set -eu
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export LD_LIBRARY_PATH=/usr/lib/aarch64-linux-gnu:/usr/lib
+stamp=/var/lib/fos/settings/clock.epoch
+log=/run/fos/clock.log
+chronyd=/usr/bin/fos-chronyd
+
+save_clock() {
+    now=$(date +%s)
+    # Do not persist the 1970 clock on a device without an RTC.
+    [ "$now" -ge 1704067200 ] || return 0
+    umask 077
+    printf '%s\n' "$now" > "$stamp.new"
+    mv -f "$stamp.new" "$stamp"
+}
+
+if [ "${1:-}" = save ]; then save_clock; exit; fi
+if [ -r "$stamp" ]; then
+    read -r saved < "$stamp" || saved=
+    case "$saved" in
+        ''|*[!0-9]*) ;;
+        *)
+            if [ "${#saved}" -le 10 ] && [ "$saved" -ge 1704067200 ] &&
+                [ "$saved" -gt "$(date +%s)" ]; then
+                date -u -s "@$saved" >/dev/null
+                echo 'FOS_CLOCK_RESTORED' >> "$log"
+            fi
+            ;;
+    esac
+fi
+while :; do
+    if [ -x "$chronyd" ] && ip route | grep -q '^default '; then
+        if "$chronyd" -n -q -t 20 -u root -f /dev/null \
+            'server time.cloudflare.com iburst' 'server time.google.com iburst' \
+            'pool pool.ntp.org iburst maxsources 2' 'port 0' 'cmdport 0' \
+            'pidfile /run/fos/chronyd.pid' >> "$log" 2>&1; then
+            save_clock
+            printf 'FOS_CLOCK_SYNCHRONIZED %s\n' "$(date -u +%FT%TZ)" >> "$log"
+            sleep 3600
+            continue
+        fi
+    fi
+    sleep 30
+done

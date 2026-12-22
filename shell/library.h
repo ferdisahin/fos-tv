@@ -31,6 +31,7 @@ typedef struct {
     bool detail;
     bool truncated;
     bool failed;
+    unsigned long generation;
 } Library;
 
 static bool library_matches(const char *name, LibraryFilter filter) {
@@ -52,7 +53,20 @@ static int library_compare(const void *left, const void *right) {
     return strcasecmp(a->name, b->name);
 }
 
+static unsigned long library_generation(void) {
+    const char *path = getenv("FOS_MEDIA_GENERATION");
+    if (!path || !*path) path = "/run/fos/media-generation";
+    FILE *file = fopen(path, "r");
+    unsigned long generation = 0;
+    if (file) {
+        if (fscanf(file, "%lu", &generation) != 1) generation = 0;
+        fclose(file);
+    }
+    return generation;
+}
+
 static void library_scan(Library *library) {
+    library->generation = library_generation();
     library->count = 0;
     library->selected = 0;
     library->scroll = 0;
@@ -84,6 +98,23 @@ static void library_scan(Library *library) {
     }
     closedir(directory);
     qsort(library->entries, (size_t)library->count, sizeof(library->entries[0]), library_compare);
+}
+
+static bool library_refresh(Library *library, int rows) {
+    if (library_generation() == library->generation) return false;
+    char selected[256] = "";
+    if (library->count > 0)
+        snprintf(selected, sizeof(selected), "%s", library->entries[library->selected].name);
+    bool detail = library->detail;
+    library_scan(library);
+    for (int i = 0; i < library->count; ++i) {
+        if (strcmp(selected, library->entries[i].name) != 0) continue;
+        library->selected = i;
+        library->scroll = i >= rows ? i - rows + 1 : 0;
+        library->detail = detail;
+        break;
+    }
+    return true;
 }
 
 static void library_open(Library *library, LibraryFilter filter) {

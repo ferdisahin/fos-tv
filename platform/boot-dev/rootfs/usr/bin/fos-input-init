@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export LD_LIBRARY_PATH=/usr/lib/aarch64-linux-gnu:/usr/lib/aarch64-linux-gnu/systemd:/usr/lib
+if [ -x /usr/lib/systemd/systemd-udevd ] && [ -x /usr/bin/udevadm ]; then
+    mkdir -p /run/udev
+    /usr/lib/systemd/systemd-udevd --daemon --resolve-names=never
+    /usr/bin/udevadm trigger --action=add --subsystem-match=input
+    /usr/bin/udevadm settle --timeout=2 || true
+fi

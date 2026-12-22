@@ -1,5 +1,7 @@
 # FOS TV
 
+> **Archived version 0.4.** This branch was assembled afterwards from the preserved 0.4 sources. The text and screenshots below were written for 0.3. The current version is on the [main branch](https://github.com/ferdisahin/fos-tv).
+
 I started FOS because I wanted a TV system that could run on inexpensive hardware and still feel responsive. I wanted to spend as little time as possible waiting for the device to turn on, move through menus, or start playing a video.
 
 FOS TV is an experimental Linux TV operating system, starting with the Raspberry Pi 4. The shell is written in C with SDL2, and GStreamer handles media playback.
