@@ -254,14 +254,18 @@ static bool films_sync(Shell *shell) {
     return true;
 }
 
-static void subtitle_reset(Shell *shell) {
-    FilmUi *film = &shell->film;
-    subtitles_free(&film->subtitles);
+static void subtitle_reset_lines(FilmUi *film) {
     for (int i = 0; i < SUBTITLE_LINES; ++i) {
         if (film->lines[i]) SDL_DestroyTexture(film->lines[i]);
         film->lines[i] = NULL;
     }
     film->shown[0] = '\0';
+}
+
+static void subtitle_reset(Shell *shell) {
+    FilmUi *film = &shell->film;
+    subtitles_free(&film->subtitles);
+    subtitle_reset_lines(film);
 }
 
 static void film_free(Shell *shell) {
@@ -708,8 +712,26 @@ static void subtitle_now(Shell *shell, char *value, size_t size) {
     if (film->choice < film->file_count) subtitles_at(&film->subtitles, shell->player.clock - film->delay, value, size);
     else {
         player_cue(&shell->player, shell->player.clock - film->delay, value, size);
-        subtitle_clean(value);
+        if (value[0] != PLAYER_PICTURE) subtitle_clean(value);
     }
+}
+
+/* Pictures are made for the whole screen. Only the controls move them. */
+static void draw_picture_subtitles(Shell *shell, bool raised) {
+    FilmUi *film = &shell->film;
+    float scale = fminf((float)UI_WIDTH / (float)film->canvas.w, (float)UI_HEIGHT / (float)film->canvas.h), lift = 0;
+    float left = (UI_WIDTH - (float)film->canvas.w * scale) / 2, top = (UI_HEIGHT - (float)film->canvas.h * scale) / 2;
+    for (int pass = 0; pass < 2; ++pass)
+        for (int i = 0; i < SUBTITLE_LINES; ++i) {
+            int width, height;
+            if (!film->lines[i] || SDL_QueryTexture(film->lines[i], NULL, NULL, &width, &height) != 0) continue;
+            SDL_FRect area = {left + (float)film->spots[i].x * scale, top + (float)film->spots[i].y * scale, (float)width * scale, (float)height * scale};
+            if (!pass && raised && area.y > UI_HEIGHT / 2.0f) lift = fmaxf(lift, area.y + area.h - 580);
+            if (pass) {
+                if (area.y > UI_HEIGHT / 2.0f) area.y -= lift;
+                SDL_RenderCopyF(shell->renderer, film->lines[i], NULL, &area);
+            }
+        }
 }
 
 static void draw_subtitles(Shell *shell, bool raised) {
@@ -717,6 +739,24 @@ static void draw_subtitles(Shell *shell, bool raised) {
     if (film->choice < 0) return;
     char value[sizeof(film->shown)];
     subtitle_now(shell, value, sizeof(value));
+    if (value[0] == PLAYER_PICTURE) {
+        if (strcmp(value, film->shown) != 0) {
+            PictureSubtitle picture;
+            subtitle_reset_lines(film);
+            strcpy(film->shown, value);
+            if (player_cue_picture(&shell->player, value, &picture)) {
+                film->canvas = (SDL_Rect){0, 0, picture.canvas_width, picture.canvas_height};
+                for (int i = 0; i < picture.count && i < SUBTITLE_LINES; ++i) {
+                    film->lines[i] = SDL_CreateTextureFromSurface(shell->renderer, picture.parts[i].surface);
+                    film->spots[i] = (SDL_Point){picture.parts[i].x, picture.parts[i].y};
+                    if (film->lines[i]) SDL_SetTextureScaleMode(film->lines[i], SDL_ScaleModeLinear);
+                }
+            }
+            picture_free(&picture);
+        }
+        draw_picture_subtitles(shell, raised);
+        return;
+    }
     int size = (int)lroundf((float)subtitle_sizes[film->size] * shell->art.scale), outline = size / 14 + 1;
     if (!film->subtitle_font || film->font_size != size) {
         if (film->subtitle_font) TTF_CloseFont(film->subtitle_font);

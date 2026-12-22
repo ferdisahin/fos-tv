@@ -17,6 +17,7 @@
 #include <gst/video/videooverlay.h>
 #endif
 #include "screen_video.h"
+#include "picture_subtitles.h"
 
 #define PLAYER_TRACKS 16
 #define PLAYER_CUES 768
@@ -25,7 +26,8 @@
 typedef struct {
     char language[12];
     char title[64];
-    bool usable; /* Subtitles that are pictures cannot be shown. */
+    bool usable; /* Subtitles of DVDs cannot be shown. */
+    bool pictures; /* Subtitles of Blu-ray discs. */
     const void *stream;
 } PlayerTrack;
 
@@ -78,6 +80,7 @@ typedef struct {
     int text;        /* The subtitle stream that is shown, or -1. */
     PlayerCue cues[PLAYER_CUES];
     int cue_next;
+    PictureStore pictures;
     int volume;
     bool muted;
     Uint64 last_query;
@@ -125,6 +128,7 @@ static void player_stop(Player *player) {
     if (player->sink) gst_object_unref(player->sink);
     if (player->text_sink) gst_object_unref(player->text_sink);
     if (player->pipeline) gst_object_unref(player->pipeline);
+    picture_clear(&player->pictures);
 #endif
     if (player->texture) SDL_DestroyTexture(player->texture);
     memset(player, 0, sizeof(*player));
@@ -384,9 +388,10 @@ static GstPadProbeReturn player_cue_arrived(GstPad *pad, GstPadProbeInfo *probe,
     GstBuffer *buffer = GST_PAD_PROBE_INFO_BUFFER(probe);
     GstCaps *caps = gst_pad_get_current_caps(pad);
     bool plain = caps && gst_structure_has_name(gst_caps_get_structure(caps, 0), "text/x-raw");
+    bool pictures = caps && gst_structure_has_name(gst_caps_get_structure(caps, 0), "subpicture/x-pgs");
     if (caps) gst_caps_unref(caps);
     GstMapInfo map;
-    if (!plain || !buffer || !GST_BUFFER_PTS_IS_VALID(buffer) || !gst_buffer_map(buffer, &map, GST_MAP_READ)) return GST_PAD_PROBE_OK;
+    if ((!plain && !pictures) || !buffer || !GST_BUFFER_PTS_IS_VALID(buffer) || !gst_buffer_map(buffer, &map, GST_MAP_READ)) return GST_PAD_PROBE_OK;
     GstClockTime start = GST_BUFFER_PTS(buffer);
     GstEvent *event = gst_pad_get_sticky_event(pad, GST_EVENT_SEGMENT, 0);
     if (event) {
@@ -397,6 +402,12 @@ static GstPadProbeReturn player_cue_arrived(GstPad *pad, GstPadProbeInfo *probe,
         gst_event_unref(event);
     }
     g_mutex_lock(&player_cue_lock);
+    if (pictures) {
+        picture_add(&player->pictures, pad, (double)start / GST_SECOND, map.data, map.size);
+        g_mutex_unlock(&player_cue_lock);
+        gst_buffer_unmap(buffer, &map);
+        return GST_PAD_PROBE_OK;
+    }
     PlayerCue *cue = &player->cues[player->cue_next];
     cue->stream = pad;
     cue->start = (double)start / GST_SECOND;
@@ -596,7 +607,8 @@ static void player_track_read(Player *player, bool text, int index, PlayerTrack 
         GstCaps *caps = gst_pad_get_current_caps(pad);
         if (caps) {
             const char *kind = gst_structure_get_name(gst_caps_get_structure(caps, 0));
-            track->usable = strncmp(kind, "text/", 5) == 0 || strncmp(kind, "application/x-ass", 17) == 0 || strncmp(kind, "application/x-ssa", 17) == 0;
+            track->pictures = strcmp(kind, "subpicture/x-pgs") == 0;
+            track->usable = track->pictures || strncmp(kind, "text/", 5) == 0 || strncmp(kind, "application/x-ass", 17) == 0 || strncmp(kind, "application/x-ssa", 17) == 0;
             gst_caps_unref(caps);
         }
         gst_object_unref(pad);
@@ -617,12 +629,21 @@ static void player_tracks_read(Player *player) {
 #endif
 
 /* The newest embedded subtitle at a moment, or an empty text. */
+/* A picture is named by a mark and its number, so that it can be compared like a text. */
+#define PLAYER_PICTURE '\001'
+
 static void player_cue(Player *player, double moment, char *value, size_t size) {
     value[0] = '\0';
     if (player->text < 0 || player->text >= player->text_count) return;
 #ifdef FOS_HAVE_GSTREAMER
     const PlayerCue *found = NULL;
     g_mutex_lock(&player_cue_lock);
+    if (player->texts[player->text].pictures) {
+        const PicturePacket *packet = picture_at(&player->pictures, player->texts[player->text].stream, moment);
+        if (packet) snprintf(value, size, "%c%u", PLAYER_PICTURE, packet->order);
+        g_mutex_unlock(&player_cue_lock);
+        return;
+    }
     for (int i = 0; i < PLAYER_CUES; ++i) {
         const PlayerCue *cue = &player->cues[i];
         if (cue->stream == player->texts[player->text].stream && cue->start <= moment && cue->end > moment && (!found || cue->start >= found->start)) found = cue;
@@ -633,6 +654,24 @@ static void player_cue(Player *player, double moment, char *value, size_t size) 
     (void)moment;
     (void)size;
 #endif
+}
+
+/* Draw the picture that player_cue named. */
+static bool player_cue_picture(Player *player, const char *value, PictureSubtitle *picture) {
+    bool ok = false;
+#ifdef FOS_HAVE_GSTREAMER
+    unsigned order = (unsigned)strtoul(value + 1, NULL, 10);
+    g_mutex_lock(&player_cue_lock);
+    for (int i = 0; i < PICTURE_PACKETS && !ok; ++i)
+        if (player->pictures.packets[i].data && player->pictures.packets[i].order == order)
+            ok = picture_decode(&player->pictures, &player->pictures.packets[i], picture);
+    g_mutex_unlock(&player_cue_lock);
+#else
+    (void)player;
+    (void)value;
+    (void)picture;
+#endif
+    return ok;
 }
 
 static bool player_toggle(Player *player) {
@@ -663,6 +702,10 @@ static bool player_seek(Player *player, int seconds) {
     if (target < 0) target = 0;
     if (player->duration > 0 && target >= player->duration) target = player->duration - 0.05;
     if (target < 0) target = 0;
+    /* The packet that would have hidden the last picture may never come. */
+    g_mutex_lock(&player_cue_lock);
+    picture_clear(&player->pictures);
+    g_mutex_unlock(&player_cue_lock);
     if (!gst_element_seek_simple(player->pipeline, GST_FORMAT_TIME, GST_SEEK_FLAG_FLUSH | GST_SEEK_FLAG_KEY_UNIT,
                                  (gint64)(target * GST_SECOND))) return false;
     player->position = player->clock = target;

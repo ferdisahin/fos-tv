@@ -103,6 +103,49 @@ static bool film_test_subtitles(const char *directory) {
     return failed;
 }
 
+/* A Blu-ray packet: a box of 4 by 2 with two colours, and damaged copies of it. */
+static bool film_test_pictures(void) {
+    static const uint8_t packet[] = {
+        0x16, 0, 19, 7, 128, 4, 56, 0x10, 0, 1, 0x80, 0, 0, 1, 0, 5, 0, 0, 3, 32, 3, 232,
+        0x14, 0, 12, 0, 0, 1, 235, 128, 128, 255, 2, 16, 128, 128, 128,
+        0x15, 0, 21, 0, 5, 0, 0xc0, 0, 0, 14, 0, 4, 0, 2, 0, 0x84, 1, 0, 0, 2, 0, 0x83, 1, 0, 0, 0x80, 0, 0};
+    static const uint8_t empty[] = {0x16, 0, 11, 7, 128, 4, 56, 0x10, 0, 2, 0, 0, 0, 0, 0x80, 0, 0};
+    PictureStore *store = calloc(1, sizeof(*store));
+    PictureSubtitle picture;
+    if (!store) return true;
+    picture_add(store, "a", 10, packet, sizeof(packet));
+    picture_add(store, "b", 11, packet, sizeof(packet));
+    picture_add(store, "a", 12, empty, sizeof(empty));
+    bool failed = picture_at(store, "a", 9.9) || picture_at(store, "a", 12.1) || !picture_at(store, "b", 12.1) || picture_at(store, "b", 80);
+    const PicturePacket *shown = picture_at(store, "a", 11);
+    if (!shown || !picture_decode(store, shown, &picture)) failed = true;
+    else {
+        const SDL_Surface *surface = picture.parts[0].surface;
+        const uint32_t *first = surface->pixels, *second = (const uint32_t *)((const uint8_t *)surface->pixels + surface->pitch);
+        failed = failed || picture.count != 1 || surface->w != 4 || surface->h != 2 || picture.parts[0].x != 800 || picture.parts[0].y != 1000 ||
+            first[0] >> 24 != 255 || (first[3] & 255) < 250 || second[0] != 0x80000000u || (second[3] & 255) < 250;
+        picture_free(&picture);
+    }
+    picture_clear(store);
+    uint32_t random = 7;
+    for (int i = 0; i < 4000; ++i) {
+        uint8_t broken[sizeof(packet)];
+        memcpy(broken, packet, sizeof(packet));
+        for (int k = 0; k < 3; ++k) {
+            random = random * 1664525u + 1013904223u;
+            broken[(random >> 8) % sizeof(broken)] = (uint8_t)(random >> 24);
+        }
+        picture_add(store, "a", i, broken, 1 + (random >> 4) % sizeof(broken));
+        shown = picture_at(store, "a", i);
+        if (shown) picture_decode(store, shown, &picture), picture_free(&picture);
+    }
+    picture_clear(store);
+    failed = failed || store->bytes != 0;
+    free(store);
+    if (failed) fprintf(stderr, "Blu-ray subtitle test failed\n");
+    return failed;
+}
+
 static bool film_test_shares(void) {
     bool failed = false;
     Share share = {0}, loaded[SHARE_LIMIT];
@@ -135,6 +178,7 @@ static bool film_test(Shell *shell, const char *directory) {
     bool failed = film_test_names();
     failed = film_test_text() || failed;
     failed = film_test_subtitles(directory) || failed;
+    failed = film_test_pictures() || failed;
     failed = film_test_shares() || failed;
 
     char root[PATH_MAX - 100], path[PATH_MAX], cache[PATH_MAX], command[PATH_MAX * 2];

@@ -113,6 +113,8 @@ typedef struct {
     int size;
     char shown[1024];
     SDL_Texture *lines[SUBTITLE_LINES];
+    SDL_Point spots[SUBTITLE_LINES]; /* Of subtitles that are pictures. */
+    SDL_Rect canvas;
     TTF_Font *subtitle_font;
     TTF_Font *subtitle_fallback;
     int font_size;
