@@ -20,13 +20,13 @@ static const char *subtitle_size_names[] = {"Küçük", "Normal", "Büyük", "Ç
 
 /* Pictures */
 
-static PictureSlot *film_picture(Shell *shell, uint64_t key, bool poster, const char *source) {
+static PictureSlot *film_picture(Shell *shell, uint64_t key, int kind, const char *source) {
     FilmUi *film = &shell->film;
     PictureSlot *oldest = &film->slots[0], *slot = NULL;
     if (!source[0]) return NULL;
     for (int i = 0; i < FILM_SLOTS && !slot; ++i) {
         PictureSlot *item = &film->slots[i];
-        if (item->used && item->key == key && item->poster == poster) slot = item;
+        if (item->used && item->key == key && item->kind == kind) slot = item;
         else if (item->used < oldest->used) oldest = item;
     }
     Uint64 now = SDL_GetTicks64();
@@ -34,12 +34,12 @@ static PictureSlot *film_picture(Shell *shell, uint64_t key, bool poster, const 
         slot = oldest;
         SDL_FreeSurface(slot->surface);
         for (int i = 0; i < 2; ++i) if (slot->cards[i]) SDL_DestroyTexture(slot->cards[i]);
-        *slot = (PictureSlot){.key = key, .poster = poster};
+        *slot = (PictureSlot){.key = key, .kind = kind};
     }
     /* A request can be pushed out of the queue by newer ones, so it is repeated. */
     if (!slot->done && (!slot->asked || now - slot->asked > 15000)) {
         slot->asked = now;
-        films_picture(&shell->films, key, poster, source);
+        films_picture(&shell->films, key, kind, source);
     }
     slot->used = ++film->order;
     return slot;
@@ -60,7 +60,7 @@ static SDL_Texture *film_texture(Shell *shell, PictureSlot *slot, int w, int h, 
 
 static PictureSlot *film_frame(Shell *shell, int file) {
     const ArchiveFile *item = &shell->film.data->files[file];
-    return film_picture(shell, item->key, false, item->path);
+    return film_picture(shell, item->key, PICTURE_FRAME, item->path);
 }
 
 /* Lists */
@@ -79,6 +79,7 @@ static void refresh_continued(Shell *shell) {
             int file = film_find(shell, shell->resume.points[i].key);
             if (file >= 0) film->continued[film->continue_count++] = file;
         }
+    hero_collect(shell);
     layout(shell);
 }
 
@@ -197,7 +198,7 @@ static bool films_sync(Shell *shell) {
         PictureResult *result = &shell->films.results[i];
         PictureSlot *slot = NULL;
         for (int j = 0; j < FILM_SLOTS && !slot; ++j)
-            if (film->slots[j].used && film->slots[j].key == result->key && film->slots[j].poster == result->poster) slot = &film->slots[j];
+            if (film->slots[j].used && film->slots[j].key == result->key && film->slots[j].kind == result->kind) slot = &film->slots[j];
         if (slot && !slot->done) {
             slot->surface = result->surface;
             slot->header = result->header;
@@ -377,14 +378,14 @@ static void film_poster(Shell *shell, int index, float x, float y, int w, int h,
     const Work *work = &shell->film.data->works[index];
     float grow = 0.045f * focus;
     SDL_FRect target = {x - w * grow / 2, y - h * grow / 2, w * (1 + grow), h * (1 + grow)};
-    PictureSlot *slot = film_picture(shell, work->key, true, work->poster);
+    PictureSlot *slot = film_picture(shell, work->key, PICTURE_POSTER, work->poster);
     bool poster = slot && (slot->surface || !slot->done);
     if (!poster) slot = film_frame(shell, work->first);
     if (focus > 0.01f) art_shape(&shell->art, SPRITE_GLOW, x, y, w, h, 14, glow_color, glow_color, grow, focus);
     SDL_Texture *card = film_texture(shell, slot, w, h, 14, !poster);
     if (card) SDL_RenderCopyF(shell->renderer, card, NULL, &target);
     else film_plate(shell, work->key, work->kind == WORK_SERIES ? ICON_TV : ICON_FILM, x, y, w, h, grow);
-    if (!card || !poster) paragraph(shell, FONT_BODY, work->name, x + 14, y + h - 64, w - 28, 2, white);
+    if (!card || !poster) paragraph(shell, FONT_BODY, work->name, x + 14, y + h - 64, w - 28, 2, white, 1);
     if (focus > 0.01f) art_shape(&shell->art, SPRITE_RING, x, y, w, h, 14, white, white, grow, focus);
     const ResumePoint *resume = work->count == 1 ? resume_find(&shell->resume, shell->film.data->files[work->first].key) : NULL;
     if (resume) progress(shell, x + 14, y + h - 12, w - 28, resume->position / resume->duration);
@@ -499,7 +500,7 @@ static void draw_detail(Shell *shell) {
         }
         const char *empty = work->looked || !SDL_AtomicGet(&shell->films.working) ? "Bu video için özet bulunamadı. Adını düzelterek yeniden arayabilirsin." : "Bilgiler aranıyor…";
         int lines = (int)((top + 392 - y) / (font_sizes[FONT_BODY] * 1.4f));
-        paragraph(shell, FONT_BODY, work->overview[0] ? work->overview : empty, DETAIL_TEXT_X, y + 4, 890, lines, work->overview[0] ? white : muted);
+        paragraph(shell, FONT_BODY, work->overview[0] ? work->overview : empty, DETAIL_TEXT_X, y + 4, 890, lines, work->overview[0] ? white : muted, 1);
         text(shell, FONT_SMALL, work->source, PAGE_RIGHT, top + 474, 1, 600, muted, 1);
     }
     for (int pass = 0; pass < 2; ++pass)
@@ -1168,7 +1169,7 @@ static void film_typed(Shell *shell, int id, const char *value, uint64_t subject
             }
             for (int i = 0; i < FILM_SLOTS; ++i) {
                 PictureSlot *slot = &shell->film.slots[i];
-                if (slot->key != subject || !slot->poster) continue;
+                if (slot->key != subject || slot->kind != PICTURE_POSTER) continue;
                 SDL_FreeSurface(slot->surface);
                 for (int c = 0; c < 2; ++c) if (slot->cards[c]) SDL_DestroyTexture(slot->cards[c]);
                 memset(slot, 0, sizeof(*slot));

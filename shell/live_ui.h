@@ -340,7 +340,7 @@ static void draw_tv(Shell *shell) {
 }
 
 /* Text over several lines. Returns the height that was used. */
-static float paragraph(Shell *shell, int font, const char *value, float x, float y, int width, int lines, SDL_Color color) {
+static float paragraph(Shell *shell, int font, const char *value, float x, float y, int width, int lines, SDL_Color color, float alpha) {
     TTF_Font *face = font_for(shell, font, value);
     float step = font_sizes[font] * 1.4f, top = y;
     while (*value && lines-- > 0) {
@@ -360,7 +360,7 @@ static float paragraph(Shell *shell, int font, const char *value, float x, float
             if (*end && space) end = space;
             snprintf(line, sizeof(line), "%.*s", (int)(end - value), value);
         }
-        text(shell, font, line, x, y, 0, width, color, 1);
+        if (alpha > 0) text(shell, font, line, x, y, 0, width, color, alpha);
         value = end;
         while (*value == ' ') ++value;
         y += step;
@@ -408,7 +408,7 @@ static void draw_live(Shell *shell) {
         text(shell, FONT_HEAD, shown ? tv->guide->text + shown->title : "Bu kanalın yayın akışı bilgisi yok", PAGE_X + 32, 370, 0, 640, white, 1);
         const char *detail = shown && shown->detail ? tv->guide->text + shown->detail : shown ? "Bu program için açıklama verilmemiş." :
                              "Kanal listesi bir yayın akışı adresi içeriyorsa programlar burada görünür.";
-        paragraph(shell, FONT_SMALL, detail, PAGE_X + 32, 404, 640, 5, soft);
+        paragraph(shell, FONT_SMALL, detail, PAGE_X + 32, 404, 640, 5, soft, 1);
         text(shell, FONT_SMALL, "SIRADAKİLER", PAGE_X + 730, 370, 0, 0, muted, 1);
         const Programme *item = next, *end = tv->guide ? tv->guide->items + tv->guide->count : NULL;
         for (int i = 0; i < 5 && item && item < end && item->channel == next->channel; ++i, ++item) {

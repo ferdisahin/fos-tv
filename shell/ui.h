@@ -19,12 +19,16 @@
 #define TILE_H 76
 #define TILE_STEP 148
 #define FILE_TOP 214
+#define HERO_BUTTONS 324
+#define HERO_TURN_MS 520.0f
+#define HERO_SCENE_MS 700.0f
 #define FILE_STEP 59
 
 static const SDL_Color white = {244, 244, 247, 255};
 static const SDL_Color ink = {18, 18, 22, 255};
 static const SDL_Color soft = {186, 186, 194, 255};
 static const SDL_Color muted = {142, 142, 152, 255};
+static const SDL_Color summary_color = {222, 222, 228, 255};
 static const SDL_Color amber = {240, 170, 104, 255};
 static const SDL_Color glass_top = {40, 40, 48, 236}, glass_bottom = {29, 29, 35, 236};
 static const SDL_Color bright_top = {246, 246, 248, 255}, bright_bottom = {222, 222, 227, 255};
@@ -74,6 +78,10 @@ static void draw_subtitles(Shell *shell, bool raised);
 static void draw_panel(Shell *shell);
 static void draw_next(Shell *shell);
 static float item_scroll_target(const Shell *shell);
+static void hero_collect(Shell *shell);
+static void hero_update(Shell *shell);
+static void hero_backdrop(Shell *shell, int top, float alpha);
+static void draw_slides(Shell *shell, int row, float alpha);
 static void draw_tv(Shell *shell);
 static void draw_live(Shell *shell);
 static void time_text(const Shell *shell, time_t moment, char *value, size_t size);
@@ -218,9 +226,10 @@ static void layout(Shell *shell) {
     int films = shell->film.recent_count;
     switch (shell->page) {
         case PAGE_HOME: {
-            add_row(shell, ROW_HERO, 2, 246, 44, 0);
-            add_row(shell, ROW_APPS, SHORTCUT_COUNT, 352, TILE_H, 0);
-            int y = 490;
+            int more = shell->film.slide_count ? HERO_BUTTONS - 246 : 0;
+            add_row(shell, ROW_HERO, 2, 246 + more, 44, 0);
+            add_row(shell, ROW_APPS, SHORTCUT_COUNT, 352 + more, TILE_H, 0);
+            int y = 490 + more;
             if (shell->film.continue_count) {
                 add_row(shell, ROW_CONTINUE, shell->film.continue_count, y, WIDE_H, 0);
                 y += WIDE_H + 62;
@@ -311,7 +320,10 @@ static void motion_step(Shell *shell, bool jump) {
     }
     shell->focus_ease = jump ? 1.0f : art_ease(shell->focus_changed, 170.0f);
     shell->page_ease = jump ? 1.0f : art_ease(shell->page_changed, 220.0f);
-    shell->animating = moving || shell->focus_ease < 1 || shell->page_ease < 1;
+    FilmUi *film = &shell->film;
+    film->slide_ease = jump ? 1.0f : fminf(1, (float)(now - film->slide_changed) / HERO_TURN_MS);
+    film->back_ease = jump ? 1.0f : fminf(1, (float)(now - film->back_changed) / HERO_SCENE_MS);
+    shell->animating = moving || shell->focus_ease < 1 || shell->page_ease < 1 || film->slide_ease < 1 || film->back_ease < 1;
 }
 
 static float focus_of(const Shell *shell, int row, int column) {
@@ -491,9 +503,10 @@ static void draw_scenic(Shell *shell) {
             const Row *row = &shell->rows[r];
             float y = row->y - shell->scroll.value;
             if (row->kind == ROW_HERO) {
-                draw_hero(shell, r, hero);
+                if (!films_page && shell->film.slide_count) draw_slides(shell, r, hero);
+                else draw_hero(shell, r, hero);
             } else if (row->kind == ROW_APPS) {
-                float alpha = 1 - (shell->scroll.value - 230) / 40;
+                float alpha = 1 - (shell->scroll.value - (row->y - 122)) / 40;
                 alpha = alpha > 1 ? 1 : alpha;
                 text(shell, FONT_HEAD, "Uygulamaların", PAGE_X, y - 22, 0, 0, white, alpha);
                 for (int i = 0; i < SHORTCUT_COUNT; ++i) {
@@ -661,6 +674,7 @@ static void draw_player(Shell *shell) {
 
 static void draw_page(Shell *shell) {
     if (shell->page == PAGE_FILMS && shell->film.open) film_scene(shell);
+    else if (shell->page == PAGE_HOME) hero_backdrop(shell, 0, 1);
     else art_backdrop(&shell->art, 0, shell->dim.value, 1);
     bool scrolled = shell->scroll.value > 0.5f;
     if (scrolled) SDL_RenderSetClipRect(shell->renderer, &(SDL_Rect){0, NAV_BOTTOM, UI_WIDTH, UI_HEIGHT - NAV_BOTTOM});
@@ -670,7 +684,10 @@ static void draw_page(Shell *shell) {
     else draw_library(shell);
     if (scrolled) SDL_RenderSetClipRect(shell->renderer, NULL);
     /* Fade new pages in by laying the backdrop over them. */
-    if (shell->page_ease < 1) art_backdrop(&shell->art, NAV_BOTTOM, shell->dim.value, 1 - shell->page_ease);
+    if (shell->page_ease < 1) {
+        if (shell->page == PAGE_HOME) hero_backdrop(shell, NAV_BOTTOM, 1 - shell->page_ease);
+        else art_backdrop(&shell->art, NAV_BOTTOM, shell->dim.value, 1 - shell->page_ease);
+    }
     draw_nav(shell);
 }
 

@@ -210,6 +210,28 @@ static bool film_test(Shell *shell, const char *directory) {
     const Work *first = &film->data->works[film->grid[1]];
     FILM_CHECK(strcmp(first->name, "Bir Film") == 0 && strcmp(first->overview, "Kısa özet.") == 0 && strcmp(first->genres, "Dram") == 0 && first->looked);
 
+    /* The slides of the home page: works with a summary first. The arrows turn them past the last button. */
+    page_open(shell, PAGE_HOME, 1);
+    draw(shell, NULL);
+    FILM_CHECK(film->slide_count == 3 && film->slide == 0 && film->slides[0] == film->grid[1]);
+    handle_key(shell, SDLK_RIGHT);
+    FILM_CHECK(film->slide == 0 && shell->columns[1] == 1);
+    handle_key(shell, SDLK_RIGHT);
+    draw(shell, NULL);
+    FILM_CHECK(film->slide == 1 && shell->columns[1] == 1);
+    hero_collect(shell);
+    FILM_CHECK(film->slide == 1);
+    for (int i = 0; i < 3; ++i) handle_key(shell, SDLK_LEFT);
+    FILM_CHECK(film->slide == 2 && shell->columns[1] == 0);
+    handle_key(shell, SDLK_RIGHT);
+    handle_key(shell, SDLK_RETURN);
+    FILM_CHECK(film->open == film->data->works[film->slides[2]].key);
+    handle_key(shell, SDLK_ESCAPE);
+    FILM_CHECK(shell->page == PAGE_HOME && shell->row == 1 && shell->columns[1] == 1 && film->slide == 2);
+    /* A slide that has only just come by itself does not take the key press. */
+    hero_turn(shell, 1, true);
+    FILM_CHECK(film->slide == 0 && hero_work(shell) == film->slides[2]);
+
     /* Down the wall: buttons, series, films, other videos. */
     page_open(shell, PAGE_FILMS, 1);
     draw(shell, NULL);
@@ -235,6 +257,7 @@ static bool film_test(Shell *shell, const char *directory) {
     FILM_CHECK(film_target(shell, work) == start + 2);
     refresh_continued(shell);
     FILM_CHECK(film->continue_count == 1 && shell->rows[1].count == 4);
+    FILM_CHECK(film->slides[0] == work);
     shell->playing_key = film->data->files[start].key;
     FILM_CHECK(film_next(shell) == start + 1);
     shell->playing_key = film->data->files[start + 2].key;

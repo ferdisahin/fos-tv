@@ -4,7 +4,7 @@ I started FOS because I wanted a TV system that could run on inexpensive hardwar
 
 FOS TV is an experimental Linux TV operating system, starting with the Raspberry Pi 4. The shell is written in C with SDL2, and GStreamer handles media playback.
 
-![FOS TV home screen running on a Raspberry Pi 4](docs/screenshots/fos-0.5-home.png)
+![FOS TV home screen running on a Raspberry Pi 4](docs/screenshots/fos-0.9.1-home.png)
 
 ## Where things stand
 
@@ -12,7 +12,8 @@ The project is at version **0.9.1**, an early development milestone. The indepen
 
 Here is what I have running on the Pi so far.
 
-- A full-screen launcher with a tab bar, a featured film, app shortcuts and rows of cards, driven by a keyboard or remote.
+- A full-screen launcher with a tab bar, app shortcuts and rows of cards, driven by a keyboard or remote.
+- A sliding film area on the home screen: a large frame of the film, its poster, year, length, genre and summary, with buttons to watch it or read more.
 - A film archive built from local, USB and network videos, with posters, summaries, search, and series sorted into seasons and episodes.
 - 4K, 10-bit and HDR10 films in HEVC, decoded by the Pi's video hardware and shown without copying the pictures. HDR reaches a TV that supports it, and is converted for others.
 - Dolby Digital, Dolby Digital Plus, DTS and TrueHD sound, played as stereo.
@@ -63,7 +64,7 @@ The headless display uses a shared framebuffer. The renderer and the remote disp
 
 ![A local H.264 test video playing in FOS TV](docs/screenshots/fos-0.5-playback.png)
 
-The home screen was captured from the native FOS application on the Raspberry Pi. The other screenshots come from the same application running in its ARM64 build container.
+The home screen was captured from the native FOS application on the Raspberry Pi, with made-up films. The other screenshots come from the same application running in its ARM64 build container.
 
 ## Fast on modest hardware
 

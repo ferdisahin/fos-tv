@@ -423,15 +423,15 @@ static void art_mix_row(Uint32 *restrict target, const Uint32 *restrict source, 
     }
 }
 
-/* Lay the wallpaper, darkened by dim, over the area from top down with the given opacity. */
-static void art_backdrop(Art *art, int top, float dim, float alpha) {
+/* Lay a picture of the size of the screen, darkened by dim, over the area from top down with the given opacity. */
+static void art_layer(Art *art, SDL_Texture *texture, const SDL_Surface *picture, int top, float dim, float alpha) {
     if (alpha <= 0.004f) return;
     if (art->canvas) {
         SDL_RenderFlush(art->renderer);
         Uint32 weight = (Uint32)(alpha * 256.0f), add = (Uint32)(alpha * (1 - dim) * 256.0f);
         for (int y = top; y < ART_HEIGHT; ++y) {
             Uint32 *target = (Uint32 *)((Uint8 *)art->canvas->pixels + y * art->canvas->pitch);
-            const Uint32 *source = (const Uint32 *)((Uint8 *)art->wallpaper->pixels + y * art->wallpaper->pitch);
+            const Uint32 *source = (const Uint32 *)((const Uint8 *)picture->pixels + y * picture->pitch);
             if (add >= 256) memcpy(target, source, ART_WIDTH * 4);
             else art_mix_row(target, source, ART_WIDTH, 256 - weight, add);
         }
@@ -439,10 +439,14 @@ static void art_backdrop(Art *art, int top, float dim, float alpha) {
     }
     SDL_Rect area = {0, top, ART_WIDTH, ART_HEIGHT - top};
     Uint8 light = (Uint8)((1 - dim) * 255);
-    SDL_SetTextureBlendMode(art->backdrop, alpha >= 1 ? SDL_BLENDMODE_NONE : SDL_BLENDMODE_BLEND);
-    SDL_SetTextureAlphaMod(art->backdrop, (Uint8)(alpha * 255));
-    SDL_SetTextureColorMod(art->backdrop, light, light, light);
-    SDL_RenderCopy(art->renderer, art->backdrop, &area, &area);
+    SDL_SetTextureBlendMode(texture, alpha >= 1 ? SDL_BLENDMODE_NONE : SDL_BLENDMODE_BLEND);
+    SDL_SetTextureAlphaMod(texture, (Uint8)(alpha * 255));
+    SDL_SetTextureColorMod(texture, light, light, light);
+    SDL_RenderCopy(art->renderer, texture, &area, &area);
+}
+
+static void art_backdrop(Art *art, int top, float dim, float alpha) {
+    art_layer(art, art->backdrop, art->wallpaper, top, dim, alpha);
 }
 
 static bool art_open(Art *art, SDL_Renderer *renderer, SDL_Surface *canvas, float scale) {

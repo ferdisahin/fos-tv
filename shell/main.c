@@ -37,6 +37,7 @@
 #define DIALOG_OPTIONS 16
 #define ROW_LIMIT 1400
 #define FILM_SLOTS 72
+#define HERO_SLIDES 6
 #define FILM_SEASONS 80
 #define SUBTITLE_LINES 5
 #define SIDE_X 372
@@ -64,7 +65,7 @@ typedef struct {
 
 typedef struct {
     uint64_t key;
-    bool poster;
+    int kind;
     bool done;
     SDL_Surface *surface;
     PictureHeader header;
@@ -88,6 +89,20 @@ typedef struct {
     int recent_count;
     int continued[RESUME_LIMIT];
     int continue_count;
+    /* The slides of the home page, and the picture behind them */
+    int slides[HERO_SLIDES];
+    int slide_count;
+    int slide;
+    int slide_old;
+    int slide_step;
+    uint64_t slide_key;
+    Uint64 slide_changed;
+    bool slide_by_itself;
+    float slide_ease;
+    uint64_t back_key; /* 0 for the wallpaper. */
+    uint64_t back_old;
+    Uint64 back_changed;
+    float back_ease;
     char search[72];
     WatchedList watched;
     PictureSlot slots[FILM_SLOTS];
@@ -424,6 +439,7 @@ static bool handle_key(Shell *shell, SDL_Keycode key);
 
 #include "live_ui.h"
 #include "film_ui.h"
+#include "hero.h"
 
 static bool controls_visible(Shell *shell);
 
@@ -507,6 +523,7 @@ static void draw(Shell *shell, const char *snapshot) {
     Uint64 begin = SDL_GetPerformanceCounter();
     SDL_Renderer *renderer = shell->renderer;
     if (shell->page == PAGE_SETTINGS && !shell->player.active) settings_build(shell);
+    hero_update(shell);
     motion_step(shell, !shell->animating || shell->lite || shell->self_test);
 #ifdef FOS_HAVE_GSTREAMER
     if (shell->player.layered && !snapshot) {
@@ -532,6 +549,20 @@ static void draw(Shell *shell, const char *snapshot) {
     if (shell->remote.mirror) shell->remote.pending = true;
     else remote_publish(&shell->remote);
     shell->last_frame_ms = (double)(SDL_GetPerformanceCounter() - begin) * 1000.0 / SDL_GetPerformanceFrequency();
+    /* Note once in the log how smoothly the first few slides of the home page turned. */
+    static int turns, turn_frames, turn_late;
+    static double turn_worst;
+    if (turns < 3 && shell->page == PAGE_HOME && !shell->player.active) {
+        if (shell->film.slide_ease < 1) {
+            ++turn_frames;
+            turn_late += shell->last_frame_ms > 20;
+            turn_worst = fmax(turn_worst, shell->last_frame_ms);
+        } else if (turn_frames) {
+            fprintf(stderr, "FOS_SLIDE frames=%d late=%d worst_ms=%.1f\n", turn_frames, turn_late, turn_worst);
+            turn_worst = turn_frames = turn_late = 0;
+            ++turns;
+        }
+    }
     if (shell->animating && !shell->player.active && shell->preference == PERFORMANCE_AUTO) {
         if (shell->last_frame_ms > 30.0) ++shell->slow_frames;
         else shell->slow_frames = 0;
@@ -667,13 +698,19 @@ static bool activate(Shell *shell) {
                 }
                 return true;
             }
+            if (shell->page == PAGE_HOME && shell->film.slide_count) {
+                int work = hero_work(shell);
+                if (column == 0) return film_play(shell, film_target(shell, work), false);
+                film_open(shell, work);
+                return true;
+            }
             if (shell->film.recent_count && column == 0) return film_play(shell, featured_film(shell), false);
             if (shell->page == PAGE_FILMS) {
                 if (column == 1) film_open(shell, shell->film.data->files[featured_film(shell)].work);
                 else film_search(shell);
                 return true;
             }
-            page_open(shell, shell->film.recent_count ? PAGE_FILMS : column == 0 ? PAGE_FILES : PAGE_SETTINGS, 1);
+            page_open(shell, column == 0 ? PAGE_FILES : PAGE_SETTINGS, 1);
             return true;
         case ROW_APPS:
             shell->settings_tab = shortcuts[column].settings_tab;
@@ -823,6 +860,11 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
     if (kind == ROW_TV) return handle_tv(shell, key);
     if (is_enter(key)) return activate(shell);
     int column = shell->columns[shell->row];
+    if (kind == ROW_HERO && shell->page == PAGE_HOME && shell->film.slide_count > 1 &&
+        ((key == SDLK_LEFT && column == 0) || (key == SDLK_RIGHT && column + 1 == shell->rows[shell->row].count))) {
+        hero_turn(shell, key == SDLK_LEFT ? -1 : 1, false);
+        return true;
+    }
     if (key == SDLK_LEFT && column > 0) focus_move(shell, shell->row, column - 1);
     else if (key == SDLK_RIGHT && column + 1 < shell->rows[shell->row].count) focus_move(shell, shell->row, column + 1);
     else if (key == SDLK_UP && shell->row > 0) {
@@ -1211,7 +1253,8 @@ int main(int argc, char **argv) {
     mallopt(M_ARENA_MAX, 2);
 #endif
     if (argc > 1 && strcmp(argv[1], "--cec-probe") == 0) return cec_probe();
-    if (argc == 4 && strcmp(argv[1], "--picture") == 0) return picture_main(argv[2], argv[3]);
+    if (argc == 4 && strcmp(argv[1], "--picture") == 0) return picture_main(argv[2], argv[3], PICTURE_FRAME);
+    if (argc == 4 && strcmp(argv[1], "--scene") == 0) return picture_main(argv[2], argv[3], PICTURE_SCENE);
     if (argc == 4 && strcmp(argv[1], "--poster") == 0) return poster_main(argv[2], argv[3]);
     if (argc == 2 && strcmp(argv[1], "--shares") == 0) return shares_main();
     if (argc == 4 && strcmp(argv[1], "--logo") == 0) return logo_main(argv[2], argv[3]);
@@ -1319,6 +1362,11 @@ int main(int argc, char **argv) {
                 break;
             }
             if (saver_due(&shell) || shell.sleep_at) break;
+            if (hero_due(&shell)) {
+                hero_turn(&shell, 1, true);
+                redraw = true;
+                break;
+            }
             if (browsing || shell.volume_dirty) break;
             if (SDL_GetTicks64() >= clock_at) {
                 if (shell.page == PAGE_SETTINGS) {

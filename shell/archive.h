@@ -18,6 +18,7 @@
 #define PICTURE_QUEUE 24
 #define FRAME_CACHE 160
 #define POSTER_CACHE 240
+#define SCENE_CACHE 24
 
 typedef enum { WORK_FILM, WORK_SERIES, WORK_VIDEO } WorkKind;
 
@@ -103,13 +104,13 @@ typedef struct {
 
 typedef struct {
     uint64_t key;
-    bool poster;
+    int kind;
     char source[PATH_MAX];
 } PictureRequest;
 
 typedef struct {
     uint64_t key;
-    bool poster;
+    int kind;
     SDL_Surface *surface;
     PictureHeader header;
 } PictureResult;
@@ -1045,10 +1046,12 @@ static void picture_trim(const char *cache, int limit) {
 
 static int picture_thread(void *context) {
     Films *films = context;
-    char frames[PATH_MAX - 64], posters[PATH_MAX - 64];
+    static const int limits[PICTURE_KINDS] = {FRAME_CACHE, POSTER_CACHE, SCENE_CACHE};
+    char directories[PICTURE_KINDS][PATH_MAX - 64];
     int written = 0;
     SDL_SetThreadPriority(SDL_THREAD_PRIORITY_LOW);
-    if (!live_cache(frames, sizeof(frames), "pictures") || !live_cache(posters, sizeof(posters), "posters")) return 0;
+    for (int i = 0; i < PICTURE_KINDS; ++i)
+        if (!live_cache(directories[i], sizeof(directories[i]), picture_kinds[i].directory)) return 0;
     while (!SDL_AtomicGet(&films->stopping)) {
         SDL_LockMutex(films->mutex);
         if (!films->wanted_count || films->result_count == PICTURE_QUEUE || SDL_AtomicGet(&films->paused)) {
@@ -1062,43 +1065,41 @@ static int picture_thread(void *context) {
         char target[PATH_MAX], download_path[PATH_MAX];
         const char *source = request.source;
         PictureHeader header = {0};
-        snprintf(target, sizeof(target), "%s/%016llx", request.poster ? posters : frames, (unsigned long long)request.key);
-        SDL_Surface *surface = picture_load(target, request.poster, &header);
+        snprintf(target, sizeof(target), "%s/%016llx", directories[request.kind], (unsigned long long)request.key);
+        SDL_Surface *surface = picture_load(target, request.kind, &header);
         if (surface) utimensat(AT_FDCWD, target, NULL, 0);
         else {
-            bool web = request.poster && live_web(source);
-            if (written % 32 == 0) {
-                picture_trim(frames, FRAME_CACHE);
-                picture_trim(posters, POSTER_CACHE);
-            }
+            bool web = request.kind == PICTURE_POSTER && live_web(source);
+            for (int i = 0; written % 8 == 0 && i < PICTURE_KINDS; ++i) picture_trim(directories[i], limits[i]);
             ++written;
             if (web) {
-                snprintf(download_path, sizeof(download_path), "%s/.download", posters);
+                snprintf(download_path, sizeof(download_path), "%s/.download", directories[PICTURE_POSTER]);
                 Download download = live_fetch(&films->stopping, source, NULL, 12 << 20, 20, download_path, NULL, 0);
                 source = download.status == 200 ? download_path : NULL;
                 free(download.data);
             }
-            if (source && picture_request(&films->stopping, &films->paused, request.poster, source, target))
-                surface = picture_load(target, request.poster, &header);
+            if (source && picture_request(&films->stopping, &films->paused, request.kind, source, target))
+                surface = picture_load(target, request.kind, &header);
             if (web) unlink(download_path);
         }
+        if (surface && request.kind == PICTURE_SCENE) picture_shade(surface);
         SDL_LockMutex(films->mutex);
         if (!surface && SDL_AtomicGet(&films->paused) && films->wanted_count < PICTURE_QUEUE)
             films->wanted[films->wanted_count++] = request; /* Playback interrupted the work. */
-        else films->results[films->result_count++] = (PictureResult){request.key, request.poster, surface, header};
+        else films->results[films->result_count++] = (PictureResult){request.key, request.kind, surface, header};
         SDL_UnlockMutex(films->mutex);
         SDL_AtomicAdd(&films->version, 1);
     }
     return 0;
 }
 
-static void films_picture(Films *films, uint64_t key, bool poster, const char *source) {
+static void films_picture(Films *films, uint64_t key, int kind, const char *source) {
     if (!films->mutex) return;
     SDL_LockMutex(films->mutex);
     if (films->wanted_count == PICTURE_QUEUE) memmove(films->wanted, films->wanted + 1, --films->wanted_count * sizeof(films->wanted[0]));
     PictureRequest *request = &films->wanted[films->wanted_count++];
     request->key = key;
-    request->poster = poster;
+    request->kind = kind;
     snprintf(request->source, sizeof(request->source), "%s", source);
     SDL_CondBroadcast(films->condition);
     SDL_UnlockMutex(films->mutex);

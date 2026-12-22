@@ -22,8 +22,18 @@
 #define PICTURE_H 270
 #define POSTER_PICTURE_W 276
 #define POSTER_PICTURE_H 414
+#define SCENE_W 1280
+#define SCENE_H 720
 #define WATCHED_LIMIT 4000
 #define PICTURE_TIMEOUT_MS 20000
+
+/* A small frame for cards, a poster, and a large frame for the top of the home page. */
+enum { PICTURE_FRAME, PICTURE_POSTER, PICTURE_SCENE, PICTURE_KINDS };
+static const struct { int width, height; const char *mark, *option, *directory; } picture_kinds[PICTURE_KINDS] = {
+    {PICTURE_W, PICTURE_H, "FOSPIC2", "--picture", "pictures"},
+    {POSTER_PICTURE_W, POSTER_PICTURE_H, "FOSPOS1", "--poster", "posters"},
+    {SCENE_W, SCENE_H, "FOSBIG1", "--scene", "scenes"},
+};
 
 typedef struct {
     char magic[8];
@@ -93,16 +103,16 @@ static bool catalog_cache(char *path, size_t size) {
     return true;
 }
 
-/* Frames are wide and posters are tall. The mark at the start tells them apart. */
-static SDL_Surface *picture_load(const char *path, bool poster, PictureHeader *header) {
+/* The mark at the start tells the kinds apart. */
+static SDL_Surface *picture_load(const char *path, int kind, PictureHeader *header) {
     FILE *file = fopen(path, "rb");
     if (!file) return NULL;
-    int width = poster ? POSTER_PICTURE_W : PICTURE_W, height = poster ? POSTER_PICTURE_H : PICTURE_H;
+    int width = picture_kinds[kind].width, height = picture_kinds[kind].height;
     SDL_Surface *surface = NULL;
-    if (fread(header, sizeof(*header), 1, file) == 1 && memcmp(header->magic, poster ? "FOSPOS1" : "FOSPIC1", 8) == 0 &&
+    if (fread(header, sizeof(*header), 1, file) == 1 && memcmp(header->magic, picture_kinds[kind].mark, 8) == 0 &&
         header->width > 0 && header->height > 0 && isfinite(header->duration))
         surface = SDL_CreateRGBSurfaceWithFormat(0, width, height, 32, SDL_PIXELFORMAT_ARGB8888);
-    unsigned char row[PICTURE_W * 3];
+    unsigned char row[SCENE_W * 3];
     for (int y = 0; surface && y < height; ++y) {
         if (fread(row, (size_t)width * 3, 1, file) != 1) {
             SDL_FreeSurface(surface);
@@ -117,10 +127,41 @@ static SDL_Surface *picture_load(const char *path, bool poster, PictureHeader *h
     return surface;
 }
 
-/* Run "fos-shell --picture" or "--poster" for one file. */
-static bool picture_request(SDL_atomic_t *stopping, SDL_atomic_t *paused, bool poster, const char *source, const char *target) {
+/* Darken a large frame where the text and the rows of the page lie over it. */
+static void picture_shade(SDL_Surface *surface) {
+    static const Uint8 grain[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
+    float across[SCENE_W];
+    for (int x = 0; x < SCENE_W; ++x) {
+        float t = ((float)x / SCENE_W - 0.34f) / 0.42f;
+        t = t < 0 ? 0 : t > 1 ? 1 : t;
+        across[x] = 0.17f + 0.75f * t * t * (3 - 2 * t);
+    }
+    for (int y = 0; y < SCENE_H; ++y) {
+        Uint32 *row = (Uint32 *)((Uint8 *)surface->pixels + y * surface->pitch);
+        float t = ((float)y - 210) / 270, down;
+        t = t < 0 ? 0 : t > 1 ? 1 : t;
+        down = 1 - 0.93f * t * t * (3 - 2 * t);
+        /* The tab bar is on top. */
+        t = ((float)y - 40) / 100;
+        t = t < 0 ? 0 : t > 1 ? 1 : t;
+        down *= 0.26f + 0.74f * t * t * (3 - 2 * t);
+        for (int x = 0; x < SCENE_W; ++x) {
+            int light = (int)(across[x] * down * 4096);
+            Uint32 pixel = 0xff000000u;
+            for (int shift = 0; shift < 24; shift += 8) {
+                int base = shift ? 10 : 13; /* A trace of blue, like the wallpaper. */
+                int value = (base * 4096 + ((int)(row[x] >> shift & 255) - base) * light + grain[y & 3][x & 3] * 256) >> 12;
+                pixel |= (Uint32)(value > 255 ? 255 : value) << shift;
+            }
+            row[x] = pixel;
+        }
+    }
+}
+
+/* Run "fos-shell --picture", "--poster" or "--scene" for one file. */
+static bool picture_request(SDL_atomic_t *stopping, SDL_atomic_t *paused, int kind, const char *source, const char *target) {
     extern char **environ;
-    char *arguments[] = {"fos-shell", poster ? "--poster" : "--picture", (char *)source, (char *)target, NULL};
+    char *arguments[] = {"fos-shell", (char *)picture_kinds[kind].option, (char *)source, (char *)target, NULL};
     pid_t child;
     if (posix_spawn(&child, "/proc/self/exe", NULL, NULL, arguments, environ) != 0) return false;
     Uint64 deadline = SDL_GetTicks64() + PICTURE_TIMEOUT_MS;
@@ -258,9 +299,31 @@ static bool watched_set(WatchedList *list, uint64_t key, bool on) {
 }
 
 #ifdef FOS_HAVE_GSTREAMER
+/* The size of the black bars above and below a wide film, or beside a narrow one. */
+static void picture_bars(const GstVideoFrame *frame, const GstVideoInfo *info, int bars[2]) {
+    int width = GST_VIDEO_INFO_WIDTH(info), height = GST_VIDEO_INFO_HEIGHT(info), stride = GST_VIDEO_FRAME_PLANE_STRIDE(frame, 0);
+    const unsigned char *pixels = GST_VIDEO_FRAME_PLANE_DATA(frame, 0);
+    for (int upright = 0; upright < 2; ++upright) {
+        int lines = upright ? width : height, length = upright ? height : width, limit = lines / 4, bar = 0;
+        for (bool dark = true; dark && bar < limit; bar += dark) {
+            /* The line has to be black on both sides of the picture. */
+            for (int side = 0; side < 2 && dark; ++side) {
+                int line = side ? lines - 1 - bar : bar, bright = 0;
+                for (int i = 0; i < length; i += 2) {
+                    const unsigned char *p = pixels + (size_t)(upright ? i : line) * (size_t)stride + (size_t)(upright ? line : i) * 4;
+                    bright += p[0] > 24 || p[1] > 24 || p[2] > 24;
+                }
+                dark = bright * 200 < length;
+            }
+        }
+        /* A little more, because the edge of a bar is soft. A picture that is dark all over has no bars. */
+        bars[upright] = bar == limit || !bar ? 0 : bar + 2;
+    }
+}
+
 /* Crop a frame to the shape of a card, averaging blocks of pixels, and store it. */
-static bool picture_store(GstVideoFrame *frame, const GstVideoInfo *info, const PictureHeader *header, int out_w, int out_h, const char *target) {
-    int width = GST_VIDEO_INFO_WIDTH(info), height = GST_VIDEO_INFO_HEIGHT(info);
+static bool picture_store(GstVideoFrame *frame, const GstVideoInfo *info, const PictureHeader *header, const int bars[2], int out_w, int out_h, const char *target) {
+    int width = GST_VIDEO_INFO_WIDTH(info) - 2 * bars[1], height = GST_VIDEO_INFO_HEIGHT(info) - 2 * bars[0];
     double pixel = GST_VIDEO_INFO_PAR_D(info) > 0 ? (double)GST_VIDEO_INFO_PAR_N(info) / GST_VIDEO_INFO_PAR_D(info) : 1;
     char temporary[PATH_MAX];
     if (snprintf(temporary, sizeof(temporary), "%s.new", target) >= (int)sizeof(temporary)) return false;
@@ -269,10 +332,10 @@ static bool picture_store(GstVideoFrame *frame, const GstVideoInfo *info, const 
     bool ok = fwrite(header, sizeof(*header), 1, file) == 1;
     double step_y = fmin((double)height / out_h, width * pixel / out_w), step_x = step_y / pixel;
     double left = (width - step_x * out_w) / 2, top = (height - step_y * out_h) / 2;
-    const unsigned char *pixels = GST_VIDEO_FRAME_PLANE_DATA(frame, 0);
     int stride = GST_VIDEO_FRAME_PLANE_STRIDE(frame, 0);
+    const unsigned char *pixels = (const unsigned char *)GST_VIDEO_FRAME_PLANE_DATA(frame, 0) + (size_t)bars[0] * (size_t)stride + (size_t)bars[1] * 4;
     for (int y = 0; ok && y < out_h; ++y) {
-        unsigned char row[PICTURE_W * 3];
+        unsigned char row[SCENE_W * 3];
         for (int x = 0; x < out_w; ++x) {
             int x0 = (int)(left + x * step_x), x1 = (int)(left + (x + 1) * step_x);
             int y0 = (int)(top + y * step_y), y1 = (int)(top + (y + 1) * step_y);
@@ -317,7 +380,7 @@ static int poster_main(const char *source, const char *target) {
     if (!sample || !gst_video_info_from_caps(&info, gst_sample_get_caps(sample)) ||
         !gst_video_frame_map(&frame, &info, gst_sample_get_buffer(sample), GST_MAP_READ)) return 1;
     PictureHeader header = {"FOSPOS1", GST_VIDEO_INFO_WIDTH(&info), GST_VIDEO_INFO_HEIGHT(&info), 0};
-    bool ok = picture_store(&frame, &info, &header, POSTER_PICTURE_W, POSTER_PICTURE_H, target);
+    bool ok = picture_store(&frame, &info, &header, (const int[2]){0, 0}, POSTER_PICTURE_W, POSTER_PICTURE_H, target);
     fflush(NULL);
     _exit(ok ? 0 : 1);
 #else
@@ -327,8 +390,28 @@ static int poster_main(const char *source, const char *target) {
 #endif
 }
 
+/* How well a frame suits a large picture: light enough, and with something to see. */
+static double picture_worth(GstSample *sample) {
+    GstVideoInfo info;
+    GstVideoFrame frame;
+    if (!sample || !gst_video_info_from_caps(&info, gst_sample_get_caps(sample)) ||
+        !gst_video_frame_map(&frame, &info, gst_sample_get_buffer(sample), GST_MAP_READ)) return -1;
+    double sum = 0, squares = 0, count = 0;
+    for (int y = 0; y < GST_VIDEO_INFO_HEIGHT(&info); y += 9) {
+        const unsigned char *row = (const unsigned char *)GST_VIDEO_FRAME_PLANE_DATA(&frame, 0) + (size_t)y * (size_t)GST_VIDEO_FRAME_PLANE_STRIDE(&frame, 0);
+        for (int x = 0; x < GST_VIDEO_INFO_WIDTH(&info); x += 9, ++count) {
+            double light = 0.11 * row[x * 4] + 0.59 * row[x * 4 + 1] + 0.3 * row[x * 4 + 2];
+            sum += light;
+            squares += light * light;
+        }
+    }
+    gst_video_frame_unmap(&frame);
+    double mean = sum / count, spread = sqrt(fmax(0, squares / count - mean * mean));
+    return fmin(spread, 60) + fmin(mean, 90) * 0.5;
+}
+
 /* Child process: decode one representative frame of a video into a picture file. */
-static int picture_main(const char *source, const char *target) {
+static int picture_main(const char *source, const char *target, int kind) {
 #ifdef FOS_HAVE_GSTREAMER
     if (nice(10) < 0) errno = 0;
     if (!player_library()) return 1;
@@ -354,12 +437,26 @@ static int picture_main(const char *source, const char *target) {
         gst_element_seek_simple(pipeline, GST_FORMAT_TIME, GST_SEEK_FLAG_FLUSH | GST_SEEK_FLAG_KEY_UNIT, moment))
         gst_element_get_state(pipeline, NULL, NULL, patience);
     GstSample *sample = gst_app_sink_try_pull_preroll(GST_APP_SINK(sink), patience);
+    /* A film is dark or empty at many moments, so the large picture is the best of a few. */
+    Uint64 begin = SDL_GetTicks64();
+    for (int i = 1; kind == PICTURE_SCENE && i < 5 && duration > 60 * GST_SECOND && SDL_GetTicks64() - begin < 7000; ++i) {
+        if (!gst_element_seek_simple(pipeline, GST_FORMAT_TIME, GST_SEEK_FLAG_FLUSH | GST_SEEK_FLAG_KEY_UNIT, moment + duration / 11 * i) ||
+            gst_element_get_state(pipeline, NULL, NULL, 4 * GST_SECOND) != GST_STATE_CHANGE_SUCCESS) break;
+        GstSample *other = gst_app_sink_try_pull_preroll(GST_APP_SINK(sink), GST_SECOND);
+        if (picture_worth(other) > picture_worth(sample)) {
+            GstSample *worse = sample;
+            sample = other;
+            other = worse;
+        }
+        if (other) gst_sample_unref(other);
+    }
     GstVideoInfo info;
     GstVideoFrame frame;
     if (!sample || !gst_video_info_from_caps(&info, gst_sample_get_caps(sample)) ||
         !gst_video_frame_map(&frame, &info, gst_sample_get_buffer(sample), GST_MAP_READ)) return 1;
     int width = GST_VIDEO_INFO_WIDTH(&info), height = GST_VIDEO_INFO_HEIGHT(&info);
-    PictureHeader header = {"FOSPIC1", width, height, (double)duration / GST_SECOND};
+    PictureHeader header = {"", width, height, (double)duration / GST_SECOND};
+    snprintf(header.magic, sizeof(header.magic), "%s", picture_kinds[kind].mark);
     /* The scaler may have reduced a larger picture. Report the size of the original stream. */
     GstPad *pad = NULL;
     g_signal_emit_by_name(pipeline, "get-video-pad", 0, &pad);
@@ -369,13 +466,16 @@ static int picture_main(const char *source, const char *target) {
         gst_structure_get_int(structure, "width", &header.width);
         gst_structure_get_int(structure, "height", &header.height);
     }
-    if (!picture_store(&frame, &info, &header, PICTURE_W, PICTURE_H, target)) return 1;
+    int bars[2];
+    picture_bars(&frame, &info, bars);
+    if (!picture_store(&frame, &info, &header, bars, picture_kinds[kind].width, picture_kinds[kind].height, target)) return 1;
     /* The process is about to end, which releases the pipeline faster than a teardown. */
     fflush(NULL);
     _exit(0);
 #else
     (void)source;
     (void)target;
+    (void)kind;
     return 1;
 #endif
 }
