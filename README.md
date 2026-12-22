@@ -8,13 +8,15 @@ FOS TV is an experimental Linux TV operating system, starting with the Raspberry
 
 ## Where things stand
 
-The project is at version **0.8**, an early development milestone. The independent BusyBox-based system now boots on a Raspberry Pi 4 from microSD, with a native launcher and local media playback. The interface is currently in Turkish.
+The project is at version **0.9**, an early development milestone. The independent BusyBox-based system now boots on a Raspberry Pi 4 from microSD, with a native launcher and local media playback. The interface is currently in Turkish.
 
 Here is what I have running on the Pi so far.
 
 - A full-screen launcher with a tab bar, a featured film, app shortcuts and rows of cards, driven by a keyboard or remote.
 - A film archive built from local, USB and network videos, with posters, summaries, search, and series sorted into seasons and episodes.
-- Subtitles from the file or beside it, a choice of sound language, subtitle size and timing, and automatic start of the next episode.
+- 4K, 10-bit and HDR10 films in HEVC, decoded by the Pi's video hardware and shown without copying the pictures. HDR reaches a TV that supports it, and is converted for others.
+- Dolby Digital, Dolby Digital Plus, DTS and TrueHD sound, played as stereo.
+- Subtitles from the file or beside it, also the picture subtitles of Blu-ray discs, a choice of sound language, subtitle size and timing, and automatic start of the next episode.
 - Shared folders of a computer or NAS (SMB), with a user name and password when needed.
 - Playback that resumes where it stopped, with a "continue watching" row on the home screen.
 - Live TV from M3U lists, with groups, search, favourites, logos, a programme guide and automatic reconnection.
@@ -27,8 +29,10 @@ Here is what I have running on the Pi so far.
 - A local file browser and video playback with pause and seek controls.
 - A native remote display that sends frames directly from FOS over VNC through an SSH tunnel. With a TV connected it shows a copy of the TV.
 - Physical HDMI output, USB keyboard navigation and safe power controls.
-- Support for the TV's own remote over HDMI-CEC. It has been tested against a simulated TV only; the first real TV refused all messages. *Ayarlar > Görüntü* shows whether the TV answers.
-- Output at 1080 lines and 60 Hz on a TV, with pictures shown at the moment they are due.
+- Support for USB remotes, including their media, channel, information and power keys.
+- Support for the TV's own remote over HDMI-CEC. The one real TV tried so far answers FOS but does not pass on its keys. *Ayarlar > Görüntü* shows whether the TV answers.
+- Output at 1080 lines and 60 Hz on a TV, with pictures shown at the moment they are due. Optionally the TV switches to the frame rate of the film.
+- A film pauses while the TV drops the connection, for example when it changes its input, and continues after it.
 - Sounds for keys in the menus, which can be switched off.
 - Persistent volume, automatic network time synchronization, read-only USB media mounting and authenticated remote runtime updates.
 
@@ -140,6 +144,10 @@ The script opens macOS Screen Sharing through an SSH tunnel. The native VNC serv
 | Home | Home screen |
 | Left/right during playback | Seek by 10 seconds |
 | Up/down during playback | Subtitles, sound language and volume |
+| Menu or Info during playback | Subtitles, sound language and volume |
+| Fast forward/rewind | Seek by 30 seconds |
+| Next | Next episode |
+| Power | Turn off, after a question |
 | M | Mute/unmute |
 | Up/down or Page Up/Page Down on a live channel | Next/previous channel |
 | Left/right on a live channel | Volume |
@@ -155,9 +163,22 @@ FOS reads the title, year, season and episode from file names such as `Sintel (2
 
 The result is kept in a hidden `.nfo` file and picture beside the video, so it is looked up only once. If the folder cannot be written, as with USB drives and network folders, which are mounted read-only, the result stays in the cache of the device. Your own `.nfo` files and `-poster.jpg` pictures are never changed and always win.
 
-Subtitles inside the video (SRT, ASS) and files beside it (`Film.tr.srt`) are supported, including older Turkish encodings. Picture subtitles (PGS, VobSub) are not shown.
+Subtitles inside the video (SRT, ASS) and files beside it (`Film.tr.srt`) are supported, including older Turkish encodings. So are the picture subtitles of Blu-ray discs (PGS). Those of DVDs (VobSub) are not shown.
 
 Shared folders are added under *Ayarlar > Depolama > Ağ Klasörü Ekle*, with the address of the computer, the folder and, if needed, a user name and password. The password is stored on the data partition, readable by the system only. SMB 2 or later is required.
+
+### Video formats
+
+Measured on a Raspberry Pi 4 with its picture on a TV:
+
+| Video | Decoded by | Result |
+| --- | --- | --- |
+| H.264 up to 1080p, 8 bit | Hardware | Smooth |
+| HEVC up to 4K, 8 and 10 bit, HDR10 | Hardware | Smooth |
+| H.264 1080p, 10 bit | Processor | Smooth, high load |
+| H.264 4K | Processor | Plays at 24 pictures a second with almost no reserve |
+
+The picture leaves the Pi at 1080 lines, so a 4K film is scaled down. Turn on *Ayarlar > Görüntü > TV'yi Filmin Hızına Geçir* to run the TV at the frame rate of the film. The screen goes dark for a moment when a film starts and ends.
 
 ### Live TV
 
@@ -185,11 +206,13 @@ The resulting image is `/path/to/output/images/sdcard.img`. A separate media-ena
 
 ## Next on the list
 
-- Verify live TV on a physical HDMI display. The interface and films run on a 4K TV.
+- Check HDR colours and live TV by eye on a physical TV.
 - Measure complete cold-boot time from power-on and validate physical HDMI audio and CEC key reception.
 - Verify Wi-Fi association and Bluetooth pairing with real networks and devices. Scanning works on the Pi; joining and pairing have only been tested against simulated services.
+- Update from the settings, and publish a clean SD card image.
+- Offer a choice of resolution and picture size, and a first-run setup.
 - Verify actual USB hotplug.
-- Add a music library and control from a phone.
-- Refine storage, recovery, update, and application isolation.
+- Then add a music library and control from a phone.
+- Refine storage, recovery and application isolation.
 
 FOS is still in development. The focus right now is getting the fundamentals right on the Pi before expanding to more hardware.
