@@ -1,0 +1,23 @@
+#!/bin/sh
+# Find a partition on the disk containing the running rootfs, not by global label.
+set -eu
+[ "$#" -eq 1 ] || exit 2
+wanted=$1
+sysfs=${FOS_SYSFS_ROOT:-/sys}
+mountinfo=${FOS_MOUNTINFO:-/proc/self/mountinfo}
+devroot=${FOS_DEV_ROOT:-/dev}
+root_device=$(awk '$5 == "/" {print $3; exit}' "$mountinfo")
+[ -n "$root_device" ] || exit 1
+root_node=$(readlink -f "$sysfs/dev/block/$root_device")
+[ -r "$root_node/partition" ] || exit 1
+disk=$(dirname "$root_node")
+for entry in "$disk"/*; do
+    [ -r "$entry/partition" ] || continue
+    [ "$(cat "$entry/partition")" = "$wanted" ] || continue
+    name=$(sed -n 's/^DEVNAME=//p' "$entry/uevent")
+    [ -n "$name" ] || exit 1
+    case "$name" in *[!a-zA-Z0-9_/-]*|*..*) exit 1 ;; esac
+    printf '%s/%s\n' "$devroot" "$name"
+    exit 0
+done
+exit 1

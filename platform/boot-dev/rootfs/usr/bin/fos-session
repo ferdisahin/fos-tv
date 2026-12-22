@@ -5,43 +5,156 @@ export HOME=/root
 export FOS_RUNTIME_DIR=/run/fos-tv
 export FOS_SETTINGS_DIR=/var/lib/fos/settings
 export FOS_MEDIA_DIR=/var/lib/fos/media
-export FOS_CACHE_DIR=/var/cache/fos
+export FOS_CACHE_DIR=/var/lib/fos/cache
+export XDG_CACHE_HOME="$FOS_CACHE_DIR"
+export MESA_SHADER_CACHE_DIR="$FOS_CACHE_DIR"
 export LD_LIBRARY_PATH=/usr/lib/aarch64-linux-gnu:/usr/lib
 export GST_PLUGIN_SYSTEM_PATH_1_0=/usr/lib/aarch64-linux-gnu/gstreamer-1.0
 export GST_PLUGIN_SCANNER=/usr/lib/aarch64-linux-gnu/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner
-if grep -qw 'fos.display=hdmi' /proc/cmdline; then
-    /sbin/modprobe vc4 || true
-    /sbin/modprobe v3d || true
-    export SDL_VIDEODRIVER=kmsdrm
-    while :; do
-        for status in /sys/class/drm/card*-HDMI-A-*/status; do
-            [ -r "$status" ] || continue
-            [ "$(cat "$status")" = connected ] || continue
-            connector=$(basename "$(dirname "$status")")
-            card=${connector%%-*}
-            export SDL_KMSDRM_DEVICE_INDEX=${card#card}
-            exec /usr/bin/fos-shell >> /run/fos-shell.log 2>&1
-        done
+session_log=/run/fos/session.log
+shell_log=/run/fos-shell.log
+child=
+server=
+backoff=1
+failures=0
+log() {
+    printf '%s ' "$*" >> "$session_log"
+    cat /proc/uptime >> "$session_log"
+}
+stop_child() {
+    [ -z "$child" ] && return 0
+    kill "$child" 2>/dev/null || true
+    for n in 1 2 3; do
+        kill -0 "$child" 2>/dev/null || break
         sleep 1
     done
-fi
-
-# Remote development display is independent of network readiness.
-fos-remote-server 5902 /var/lib/fos/vnc.pass >> /run/fos-remote.log 2>&1 &
-server_pid=$!
-shell_pid=
+    kill -KILL "$child" 2>/dev/null || true
+    wait "$child" 2>/dev/null || true
+    child=
+}
 cleanup() {
-    [ -z "$shell_pid" ] || kill "$shell_pid" 2>/dev/null || true
-    kill "$server_pid" 2>/dev/null || true
+    stop_child
+    [ -z "$server" ] || kill "$server" 2>/dev/null || true
 }
 trap cleanup EXIT
 trap 'exit 0' INT TERM
-while kill -0 "$server_pid" 2>/dev/null; do
-    if [ -z "$shell_pid" ] || ! kill -0 "$shell_pid" 2>/dev/null; then
-        [ -z "$shell_pid" ] || wait "$shell_pid" 2>/dev/null || true
-        /usr/bin/fos-shell --remote >> /run/fos-shell.log 2>&1 &
-        shell_pid=$!
+
+if grep -qw 'fos.recovery=1' /proc/cmdline; then
+    log FOS_RECOVERY_REQUESTED
+    /usr/bin/fos-recovery </dev/tty1 >/dev/tty1 2>&1 || true
+fi
+
+mode=auto
+if grep -qw 'fos.display=remote' /proc/cmdline; then mode=remote; fi
+if grep -qw 'fos.display=hdmi' /proc/cmdline; then mode=hdmi; fi
+
+if [ "$mode" != remote ]; then
+    /sbin/modprobe vc4 2>/dev/null || true
+    /sbin/modprobe v3d 2>/dev/null || true
+fi
+(/sbin/modprobe bcm2835-codec 2>/dev/null || true
+ /sbin/modprobe rpivid 2>/dev/null || true) &
+if grep -qw 'fos.kms_video=1' /proc/cmdline; then export FOS_KMS_VIDEO=1; fi
+
+remote_allowed() {
+    [ -f /var/lib/fos/dev/enabled ] && [ -s /var/lib/fos/dev/vnc.pass ]
+}
+
+while :; do
+    connected=
+    for status in /sys/class/drm/card*-HDMI-A-*/status; do
+        [ -r "$status" ] || continue
+        [ "$(cat "$status")" = connected ] || continue
+        connected=$status
+        break
+    done
+    active_mode=
+    if remote_allowed && { [ "$mode" = remote ] || { [ "$mode" = auto ] && [ -z "$connected" ]; }; }; then
+        if [ -z "$server" ] || ! kill -0 "$server" 2>/dev/null; then
+            /usr/bin/fos-remote-server 5902 /var/lib/fos/dev/vnc.pass >> /run/fos-remote.log 2>&1 &
+            server=$!
+        fi
+        active_mode=remote
+        log FOS_DISPLAY_REMOTE
+        /usr/bin/fos-shell --remote >> "$shell_log" 2>&1 &
+        child=$!
+    elif [ -n "$connected" ] && [ "$mode" != remote ]; then
+        if [ -n "$server" ]; then kill "$server" 2>/dev/null || true; server=; fi
+        active_mode=hdmi
+        connector=$(basename "$(dirname "$connected")")
+        card=${connector%%-*}
+        FOS_DRM_CONNECTOR_ID=$(cat "$(dirname "$connected")/connector_id" 2>/dev/null || true)
+        export FOS_DRM_CONNECTOR_ID
+        export SDL_VIDEODRIVER=kmsdrm
+        export SDL_KMSDRM_DEVICE_INDEX=${card#card}
+        case "$connector" in
+            *-HDMI-A-1) export FOS_CEC_DEVICE=/dev/cec0 FOS_ALSA_DEVICE=plughw:CARD=vc4hdmi0,DEV=0 ;;
+            *-HDMI-A-2) export FOS_CEC_DEVICE=/dev/cec1 FOS_ALSA_DEVICE=plughw:CARD=vc4hdmi1,DEV=0 ;;
+        esac
+        log "FOS_DISPLAY_HDMI $connector"
+        /usr/bin/fos-shell >> "$shell_log" 2>&1 &
+        child=$!
+    else
+        sleep 1
+        continue
     fi
-    sleep 1
+
+    started=$(cut -d. -f1 /proc/uptime)
+    boot_recorded=0
+    disconnected=0
+    while kill -0 "$child" 2>/dev/null; do
+        if [ "$boot_recorded" -eq 0 ] && grep -q '^FOS_READY ' "$shell_log"; then
+            grep '^FOS_READY ' "$shell_log" | tail -1 > /var/lib/fos/diagnostics/last-boot.log
+            boot_recorded=1
+        fi
+        if [ "$active_mode" = hdmi ] && [ "$(cat "$connected" 2>/dev/null || true)" != connected ]; then
+            log FOS_HDMI_DISCONNECTED
+            stop_child
+            disconnected=1
+            break
+        fi
+        if [ "$active_mode" = remote ] && [ "$mode" = auto ] &&
+            grep -l '^connected$' /sys/class/drm/card*-HDMI-A-*/status >/dev/null 2>&1; then
+            log FOS_HDMI_CONNECTED
+            stop_child
+            disconnected=1
+            break
+        fi
+        if [ -n "$server" ] && ! kill -0 "$server" 2>/dev/null; then
+            log FOS_REMOTE_SERVER_EXIT
+            server=
+            stop_child
+            break
+        fi
+        sleep 1
+    done
+    if [ "$disconnected" = 1 ]; then
+        failures=0
+        backoff=1
+        continue
+    fi
+    result=1
+    if [ -n "$child" ]; then
+        result=0
+        wait "$child" || result=$?
+        child=
+    fi
+    case "$result" in
+        70|71)
+            log "FOS_POWER_REQUEST status=$result"
+            sync
+            if [ "$result" = 70 ]; then poweroff; else reboot; fi
+            sleep 5
+            ;;
+    esac
+    ended=$(cut -d. -f1 /proc/uptime)
+    if [ "$((ended-started))" -ge 30 ]; then failures=0; backoff=1; fi
+    failures=$((failures+1))
+    log "FOS_SHELL_EXIT status=$result retry=$failures delay=$backoff"
+    if [ "$failures" -eq 5 ]; then
+        log 'FOS_RECOVERY available via fos.recovery=1 in boot cmdline'
+        tail -n 30 "$session_log" > /var/lib/fos/diagnostics/last-failure.log 2>/dev/null || true
+    fi
+    sleep "$backoff"
+    if [ "$backoff" -lt 16 ]; then backoff=$((backoff*2)); fi
 done
-wait "$server_pid"

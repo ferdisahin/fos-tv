@@ -8,34 +8,38 @@ FOS TV is an experimental Linux TV operating system, starting with the Raspberry
 
 ## Where things stand
 
-The project is at version **0.3**, an early development milestone. There is a small BusyBox-based boot image, a native launcher, and a working local media player. The interface is currently in Turkish.
+The project is at version **0.5**, an early development milestone. The independent BusyBox-based system now boots on a Raspberry Pi 4 from microSD, with a native launcher and local media playback. The interface is currently in Turkish.
 
 Here is what I have running on the Pi so far.
 
-- A full-screen launcher with keyboard and remote-style navigation.
+- A full-screen launcher with a tab bar, a featured film, app shortcuts and rows of cards, driven by a keyboard or remote.
+- A film page built from local and USB videos, with pictures decoded by a separate low-priority process.
+- Playback that resumes where it stopped, with a "continue watching" row on the home screen.
 - Automatic, light, and standard performance modes with persistent settings.
 - Real system, memory, temperature, network, and storage information.
 - A local file browser and video playback with pause and seek controls.
 - A native remote display that sends frames directly from FOS over VNC through an SSH tunnel.
+- Physical HDMI output, USB keyboard navigation and safe power controls.
+- Persistent volume, automatic network time synchronization, read-only USB media mounting and authenticated remote runtime updates.
 
 The headless display uses a shared framebuffer. The renderer and the remote display server are separate processes, which means I can restart the shell after changing the code without closing the Mac's live connection.
 
 <table>
   <tr>
+    <td><img src="docs/screenshots/films.png" alt="Film page with cards for local videos"><br><sub>Films, shown with generated test clips</sub></td>
     <td><img src="docs/screenshots/performance.png" alt="Performance settings on FOS TV"><br><sub>Performance settings</sub></td>
-    <td><img src="docs/screenshots/system.png" alt="Hardware and Linux kernel information on a Raspberry Pi 4"><br><sub>System information</sub></td>
   </tr>
 </table>
 
 ![A local H.264 test video playing in FOS TV](docs/screenshots/playback.png)
 
-All four screenshots were captured from the native FOS application running on the Raspberry Pi.
+The home screen was captured from the native FOS application on the Raspberry Pi. The other screenshots come from the same application running in its ARM64 build container.
 
 ## Fast on modest hardware
 
-The shell draws when something changes. It uses cached text textures and disables transitions automatically on lower-memory devices or software renderers. The automatic profile also reacts when frame times get too high.
+The shell draws when something changes. It uses cached text and shape textures and disables transitions automatically on lower-memory devices. The headless display also animates, at around 60 frames per second on a Raspberry Pi 4. The automatic profile reacts when frame times get too high.
 
-In a headless Raspberry Pi 4 development session, the shell logged an 18 ms first frame and settled at around 18 MiB of RSS. The separate remote display server used around 13 MiB. These are measurements of the application processes. Cold-boot time, total system memory, and physical HDMI performance still need to be measured on hardware.
+In a headless Raspberry Pi 4 development session, the shell logged an 18 ms first frame and settled at around 18 MiB of RSS (version 0.4; version 0.5 uses around 27 MiB with an empty library). The separate remote display server used around 13 MiB. These are measurements of the application processes. After the boot fixes, a headless FOS session reached its first usable frame around 2.6 seconds after Linux started on the Pi. The complete power-on time and full-resolution HDMI playback still need measurement.
 
 ## How it fits together
 
@@ -57,7 +61,7 @@ Linux
 
 The repository contains two image-building approaches.
 
-- **Development boot image:** Uses the Raspberry Pi's Linux kernel and firmware with a custom BusyBox root filesystem, FOS, media libraries, and key-only SSH. The current 641 MiB image has passed ARM64 root filesystem, SSH, VNC, and H.264 playback tests. It still needs its first physical boot test.
+- **Development boot image:** Uses the Raspberry Pi's Linux kernel and firmware with a custom BusyBox root filesystem, FOS, media libraries, and key-only SSH. The 0.4 device has passed physical boot, HDMI, keyboard, SSH, VNC, H.264 and HEVC decoder tests. The device received several runtime fixes remotely; rebuild the generic image before distribution.
 - **Buildroot:** The source-built system going forward. A 385 MiB baseline image has been generated and its boot and root filesystems checked. The media-enabled configuration is also included.
 
 ## Build and run the shell
@@ -98,16 +102,23 @@ On a Mac with key-based SSH access to the Pi:
 ./tools/connect-mac.sh your-user@your-pi-address
 ```
 
-The script opens macOS Screen Sharing through an SSH tunnel. The native VNC server listens on the Pi's loopback interface, and accepts keyboard input over the tunnel.
+The script opens macOS Screen Sharing through an SSH tunnel. The native VNC server listens on the Pi's loopback interface, and accepts keyboard input over the tunnel. An explicitly provisioned administrator key allows the device to receive runtime updates using `tools/update-pi.sh`. Wi-Fi profiles can be configured over the same authenticated connection using `tools/configure-wifi.py`.
 
 | Input | Action |
 | --- | --- |
 | Arrow keys | Navigate |
 | Enter | Select or play/pause |
 | Escape | Back |
+| Home | Home screen |
 | Left/right during playback | Seek by 10 seconds |
+| Up/down during playback | Volume |
+| M | Mute/unmute |
 
 Put local videos or music in `~/fos-media`, or set `FOS_MEDIA_DIR` to use a different directory.
+
+### Artwork
+
+The wallpaper and the fonts are embedded in the shell, so an update or rollback always includes them. The wallpaper is rendered by `tools/make-wallpaper.py` from procedural noise, and `tools/make-assets.py` packs it with a subset of [Inter](https://rsms.me/inter/) (SIL Open Font License, see `shell/assets/Inter-LICENSE.txt`).
 
 ## Build an image
 
@@ -123,9 +134,10 @@ The resulting image is `/path/to/output/images/sdcard.img`. A separate media-ena
 
 ## Next on the list
 
-- Boot the independent image on the Raspberry Pi 4 and measure time to the first usable frame.
-- Validate HDMI, CEC input, hardware decoding, and audio output on a physical TV.
-- Add Wi-Fi configuration, a proper media library, and playback resumption.
+- Verify the 0.5 interface on a physical HDMI display. It has been tested on the Pi through the remote display so far.
+- Measure complete cold-boot time from power-on and validate physical HDMI audio and CEC key reception.
+- Verify actual USB hotplug and Wi-Fi association, then add their setup screens.
+- Add live TV sources and online media metadata.
 - Refine storage, recovery, update, and application isolation.
 
 FOS is still in development. The focus right now is getting the fundamentals right on the Pi before expanding to more hardware.

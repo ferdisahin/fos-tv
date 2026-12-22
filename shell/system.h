@@ -80,7 +80,8 @@ static void system_read(SystemInfo *info) {
     }
 
     struct statvfs storage;
-    if (statvfs("/", &storage) == 0) {
+    const char *media = getenv("FOS_MEDIA_DIR");
+    if (statvfs(media && *media ? media : "/", &storage) == 0) {
         info->storage_total_gb = (double)storage.f_blocks * storage.f_frsize / 1e9;
         info->storage_available_gb = (double)storage.f_bavail * storage.f_frsize / 1e9;
     }
@@ -135,11 +136,11 @@ static PerformancePreference settings_load(void) {
     return valid ? (PerformancePreference)value : PERFORMANCE_AUTO;
 }
 
-static bool settings_save(PerformancePreference preference) {
+static bool settings_save_number(const char *name, int value) {
     char directory[PATH_MAX], path[PATH_MAX], temporary[PATH_MAX];
     if (!settings_directory(directory, sizeof(directory), true) ||
-        snprintf(path, sizeof(path), "%s/performance", directory) >= (int)sizeof(path) ||
-        snprintf(temporary, sizeof(temporary), "%s/.performance-XXXXXX", directory) >= (int)sizeof(temporary))
+        snprintf(path, sizeof(path), "%s/%s", directory, name) >= (int)sizeof(path) ||
+        snprintf(temporary, sizeof(temporary), "%s/.setting-XXXXXX", directory) >= (int)sizeof(temporary))
         return false;
 
     int fd = mkstemp(temporary);
@@ -150,7 +151,7 @@ static bool settings_save(PerformancePreference preference) {
         unlink(temporary);
         return false;
     }
-    bool ok = fprintf(file, "%d\n", (int)preference) >= 0;
+    bool ok = fprintf(file, "%d\n", value) >= 0;
     if (fflush(file) != 0 || fsync(fd) != 0) ok = false;
     if (fclose(file) != 0) ok = false;
     if (ok) ok = rename(temporary, path) == 0;
@@ -163,6 +164,22 @@ static bool settings_save(PerformancePreference preference) {
     ok = fsync(directory_fd) == 0;
     close(directory_fd);
     return ok;
+}
+
+static bool settings_save(PerformancePreference preference) {
+    return settings_save_number("performance", (int)preference);
+}
+
+static int settings_volume(void) {
+    char directory[PATH_MAX], path[PATH_MAX];
+    if (!settings_directory(directory, sizeof(directory), false) ||
+        snprintf(path, sizeof(path), "%s/volume", directory) >= (int)sizeof(path)) return 100;
+    FILE *file = fopen(path, "r");
+    if (!file) return 100;
+    int volume;
+    bool valid = fscanf(file, "%d", &volume) == 1 && volume >= 0 && volume <= 100;
+    fclose(file);
+    return valid ? volume : 100;
 }
 
 #endif

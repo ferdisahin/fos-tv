@@ -7,11 +7,20 @@ grep -q ' /sys sysfs ' /proc/mounts || mount -t sysfs sysfs /sys
 grep -q ' /dev devtmpfs ' /proc/mounts || mount -t devtmpfs devtmpfs /dev
 mkdir -p /dev/pts
 grep -q ' /dev/pts devpts ' /proc/mounts || mount -t devpts -o gid=5,mode=0620 devpts /dev/pts
-grep -q ' /run tmpfs ' /proc/mounts || mount -t tmpfs -o mode=0755 tmpfs /run
-grep -q ' /tmp tmpfs ' /proc/mounts || mount -t tmpfs -o mode=1777 tmpfs /tmp
+grep -q ' /run tmpfs ' /proc/mounts || mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /run
+grep -q ' /tmp tmpfs ' /proc/mounts || mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /tmp
 chmod 1777 /tmp
-mkdir -p /run/fos-tv /var/lib/fos/settings /var/lib/fos/media /var/cache/fos /etc/dropbear
+mkdir -p /run/fos /run/fos-tv
 chmod 0700 /run/fos-tv
+: > /run/fos/resolv.conf
 hostname fos-tv
-printf 'FOS_INIT_READY uptime=' > /dev/console
-cat /proc/uptime > /dev/console
+ip link set lo up
+ip addr add 127.0.0.1/8 dev lo 2>/dev/null || true
+fos-storage
+fos-provision
+fos-update recover > /run/fos/update-recovery.log 2>&1 || true
+fos-input-init > /run/fos/input.log 2>&1 || true
+fos-coldplug > /run/fos/coldplug.log 2>&1 &
+printf 'FOS_INIT_READY uptime=' > /run/fos/init.log
+cat /proc/uptime >> /run/fos/init.log
+cat /run/fos/init.log > /dev/console

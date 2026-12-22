@@ -4,6 +4,8 @@ export PATH=/bin:/sbin:/usr/bin:/usr/sbin
 case "${1:-}" in
     deconfig)
         ifconfig "$interface" 0.0.0.0
+        ip route del default dev "$interface" 2>/dev/null || true
+        : > /run/fos/resolv.conf
         ;;
     bound|renew)
         ifconfig "$interface" "$ip" netmask "${subnet:-255.255.255.0}" up
@@ -12,10 +14,10 @@ case "${1:-}" in
             ip route replace default via "$1" dev "$interface"
         fi
         if [ -n "${dns:-}" ]; then
-            : > /etc/resolv.conf
-            for server in $dns; do printf 'nameserver %s\n' "$server" >> /etc/resolv.conf; done
+            : > /run/fos/resolv.conf
+            for server in $dns; do printf 'nameserver %s\n' "$server" >> /run/fos/resolv.conf; done
         fi
-        printf 'FOS_NETWORK_READY %s %s at ' "$interface" "$ip" >> /run/fos-network.log
-        cat /proc/uptime >> /run/fos-network.log
+        printf 'FOS_NETWORK_READY %s %s at ' "$interface" "$ip" >> /run/fos/network.log
+        cat /proc/uptime >> /run/fos/network.log
         ;;
 esac

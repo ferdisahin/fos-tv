@@ -1,0 +1,107 @@
+#!/bin/sh
+# Removable USB media is mounted read-only and never formatted.
+set -eu
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export LD_LIBRARY_PATH=/usr/lib/aarch64-linux-gnu:/usr/lib
+sysfs=${FOS_SYSFS_ROOT:-/sys}
+mountinfo=${FOS_MOUNTINFO:-/proc/self/mountinfo}
+root_device=$(awk '$5 == "/" {print $3; exit}' "$mountinfo")
+root_node=$(readlink -f "$sysfs/dev/block/$root_device" 2>/dev/null || true)
+[ -n "$root_node" ] || exit 1
+root_disk=$root_node
+[ ! -r "$root_node/partition" ] || root_disk=$(dirname "$root_node")
+
+scan() {
+    for entry in "$sysfs/class/block/"*; do
+        [ -e "$entry" ] || continue
+        name=${entry##*/}
+        case "$name" in *[!a-zA-Z0-9_-]*) continue ;; esac
+        node=$(readlink -f "$entry")
+        case "$node" in */usb[0-9]*/*) ;; *) continue ;; esac
+        disk=$node
+        if [ -r "$node/partition" ]; then
+            disk=$(dirname "$node")
+        else
+            # A partitioned disk should be examined through its partitions.
+            partitioned=0
+            for partition in "$node"/*/partition; do
+                [ ! -r "$partition" ] || partitioned=1
+            done
+            [ "$partitioned" -eq 0 ] || continue
+        fi
+        [ "$disk" != "$root_disk" ] || continue
+        printf '%s\n' "$name"
+    done
+}
+
+if [ "${1:-}" = --scan ]; then scan; exit; fi
+media=/var/lib/fos/media/USB
+state=/run/fos/usb
+generation=/run/fos/media-generation
+log=/run/fos/usb.log
+[ ! -L "$media" ] || exit 1
+mkdir -p "$media" "$state"
+chmod 755 "$media"
+chown 0:0 "$media"
+counter=0
+if [ -r "$generation" ]; then
+    read -r counter < "$generation" || counter=0
+    case "$counter" in ''|*[!0-9]*) counter=0 ;; esac
+fi
+notify() {
+    counter=$((counter + 1))
+    printf '%s\n' "$counter" > "$generation.new"
+    mv -f "$generation.new" "$generation"
+}
+
+mounted() {
+    awk -v target="$1" '$5 == target {found=1} END {exit !found}' "$mountinfo"
+}
+
+notify
+while :; do
+    candidates=$(scan)
+    for target in "$media/"*; do
+        [ -d "$target" ] && [ ! -L "$target" ] || continue
+        name=${target##*/}
+        if ! printf '%s\n' "$candidates" | grep -Fxq "$name"; then
+            if mounted "$target"; then
+                umount -l "$target" || continue
+                printf 'FOS_USB_REMOVED %s\n' "$name" >> "$log"
+                notify
+            fi
+            rmdir "$target" 2>/dev/null || true
+            rm -f "$state/$name"
+        fi
+    done
+    for marker in "$state/"*; do
+        [ -f "$marker" ] || continue
+        name=${marker##*/}
+        printf '%s\n' "$candidates" | grep -Fxq "$name" || rm -f "$marker"
+    done
+    for name in $candidates; do
+        target=$media/$name
+        device=/dev/$name
+        [ -b "$device" ] && [ ! -L "$target" ] || continue
+        mounted "$target" && continue
+        [ ! -e "$state/$name" ] || continue
+        type=$(/usr/bin/fos-blkid -p -o value -s TYPE "$device" 2>/dev/null || true)
+        options=ro,nosuid,nodev,noexec
+        case "$type" in
+            vfat|exfat) ;;
+            ntfs) type=ntfs3 ;;
+            ext2|ext3|ext4) type=ext4; options=$options,noload ;;
+            *) touch "$state/$name"; continue ;;
+        esac
+        mkdir -p "$target"
+        if mount -t "$type" -o "$options" "$device" "$target"; then
+            printf 'FOS_USB_MOUNTED %s %s\n' "$name" "$type" >> "$log"
+            notify
+        else
+            printf 'FOS_USB_MOUNT_FAILED %s %s\n' "$name" "$type" >> "$log"
+            rmdir "$target" 2>/dev/null || true
+            touch "$state/$name"
+        fi
+    done
+    sleep 2
+done
