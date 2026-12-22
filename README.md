@@ -8,13 +8,14 @@ FOS TV is an experimental Linux TV operating system, starting with the Raspberry
 
 ## Where things stand
 
-The project is at version **0.6**, an early development milestone. The independent BusyBox-based system now boots on a Raspberry Pi 4 from microSD, with a native launcher and local media playback. The interface is currently in Turkish.
+The project is at version **0.7**, an early development milestone. The independent BusyBox-based system now boots on a Raspberry Pi 4 from microSD, with a native launcher and local media playback. The interface is currently in Turkish.
 
 Here is what I have running on the Pi so far.
 
 - A full-screen launcher with a tab bar, a featured film, app shortcuts and rows of cards, driven by a keyboard or remote.
 - A film page built from local and USB videos, with pictures decoded by a separate low-priority process.
 - Playback that resumes where it stopped, with a "continue watching" row on the home screen.
+- Live TV from M3U lists, with groups, search, favourites, logos, a programme guide and automatic reconnection.
 - A complete settings section: network, Bluetooth, sound, display, general, storage, system and power.
 - Wi-Fi setup on the screen: nearby networks, passwords typed on an on-screen keyboard, saved networks and region.
 - Bluetooth setup for speakers, headphones, keyboards and remotes, with a choice of audio output.
@@ -32,6 +33,10 @@ The headless display uses a shared framebuffer. The renderer and the remote disp
   <tr>
     <td><img src="docs/screenshots/fos-0.5-films.png" alt="Film page with cards for local videos"><br><sub>Films, shown with generated test clips</sub></td>
     <td><img src="docs/screenshots/fos-0.6-wifi.png" alt="Wi-Fi settings on FOS TV"><br><sub>Wi-Fi settings, shown with made-up networks</sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/fos-0.7-live.png" alt="Channel list of FOS TV"><br><sub>Live TV, shown with made-up channels</sub></td>
+    <td><img src="docs/screenshots/fos-0.7-guide.png" alt="Programme information over a live channel"><br><sub>Programme information, shown with a test pattern</sub></td>
   </tr>
   <tr>
     <td><img src="docs/screenshots/fos-0.6-keyboard.png" alt="On-screen keyboard for a Wi-Fi password"><br><sub>On-screen keyboard</sub></td>
@@ -83,7 +88,8 @@ sudo apt-get install build-essential pkg-config \
   libsdl2-dev libsdl2-ttf-dev fonts-dejavu-core \
   libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
   gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
-  gstreamer1.0-libav gstreamer1.0-alsa libvncserver-dev libdbus-1-dev
+  gstreamer1.0-plugins-bad gstreamer1.0-libav gstreamer1.0-alsa \
+  glib-networking ca-certificates zlib1g-dev libvncserver-dev libdbus-1-dev
 
 make
 make test
@@ -122,8 +128,21 @@ The script opens macOS Screen Sharing through an SSH tunnel. The native VNC serv
 | Left/right during playback | Seek by 10 seconds |
 | Up/down during playback | Volume |
 | M | Mute/unmute |
+| Up/down or Page Up/Page Down on a live channel | Next/previous channel |
+| Left/right on a live channel | Volume |
+| Digits on a live channel | Channel number |
+| Enter on a live channel | Programme information |
+| Right on a channel in the list | Favourite and programme guide |
 
 Put local videos or music in `~/fos-media`, or set `FOS_MEDIA_DIR` to use a different directory.
+
+### Live TV
+
+FOS starts with a small list of public test channels, so there is something to watch right away. Add your own M3U lists under *Canlı TV > Kanal Listeleri*, by address or from a USB drive, and remove the test list there if you do not need it. FOS provides no channels of its own beyond those free broadcasts; use lists that you have the right to watch.
+
+A programme guide in XMLTV format (plain or gzip) is loaded when the list names one, or from an address that you enter. Lists are refreshed every 12 hours, the guide every 6. Addresses are stored on the data partition, readable by the system only, because they often contain a password. Error messages never show them.
+
+The picture is limited to 1080 lines on HDMI and 720 on the remote display, and gets smaller when a stream keeps stopping. Subtitles of live channels are not shown yet. HLS streams with separate sound in fragmented MP4 files can take long to start or not open at all, which is a limit of the GStreamer HLS reader in use. The newer reader opens them, but it can crash and leaks memory when channels are changed quickly.
 
 ### Artwork
 
@@ -143,11 +162,11 @@ The resulting image is `/path/to/output/images/sdcard.img`. A separate media-ena
 
 ## Next on the list
 
-- Verify the 0.6 interface on a physical HDMI display. It has been tested on the Pi through the remote display so far.
+- Verify the 0.7 interface and live TV on a physical HDMI display. It has been tested on the Pi through the remote display so far.
 - Measure complete cold-boot time from power-on and validate physical HDMI audio and CEC key reception.
 - Verify Wi-Fi association and Bluetooth pairing with real networks and devices. Scanning works on the Pi; joining and pairing have only been tested against simulated services.
 - Verify actual USB hotplug.
-- Add live TV sources and online media metadata.
+- Add a film archive with online metadata, subtitles and network shares.
 - Refine storage, recovery, update, and application isolation.
 
 FOS is still in development. The focus right now is getting the fundamentals right on the Pi before expanding to more hardware.

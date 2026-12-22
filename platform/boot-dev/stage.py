@@ -186,6 +186,8 @@ if Path("/usr/libexec/bluetooth/bluetoothd").exists():
     for binary in sorted(bluetooth.iterdir()):
         if binary.suffix != ".conf":
             binary.chmod(0o755)
+if Path("/usr/lib/aarch64-linux-gnu/gio/modules/libgiognutls.so").exists():
+    subprocess.run([str(REPO / "tools/collect-streaming.sh"), str(root)], check=True)
 for name in ("DejaVuSans.ttf", "DejaVuSans-Bold.ttf"):
     copy_file(Path("/usr/share/fonts/truetype/dejavu") / name)
 

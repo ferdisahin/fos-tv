@@ -411,8 +411,7 @@ static bool resume_note(ResumeList *list, uint64_t key, double position, double 
 static int picture_main(const char *source, const char *target) {
 #ifdef FOS_HAVE_GSTREAMER
     if (nice(10) < 0) errno = 0;
-    player_registry();
-    if (!gst_init_check(NULL, NULL, NULL)) return 1;
+    if (!player_library()) return 1;
     /* Leave the hardware decoder to the player. */
     player_decoder_policy(true);
     char *uri = gst_filename_to_uri(source, NULL);

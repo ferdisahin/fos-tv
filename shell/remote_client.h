@@ -90,6 +90,7 @@ static void remote_publish(RemoteDisplay *remote) {
 }
 
 static SDL_Keycode remote_keysym(uint32_t key) {
+    if (key >= 0x30 && key <= 0x39) return SDLK_0 + (SDL_Keycode)(key - 0x30);
     switch (key) {
         case 0xff51: return SDLK_LEFT;
         case 0xff52: return SDLK_UP;
@@ -100,6 +101,8 @@ static SDL_Keycode remote_keysym(uint32_t key) {
         case 0xff1b: return SDLK_ESCAPE;
         case 0xff08: return SDLK_BACKSPACE;
         case 0x20: return SDLK_SPACE;
+        case 0xff55: return SDLK_PAGEUP;
+        case 0xff56: return SDLK_PAGEDOWN;
         case 0x2b: case 0x3d: case 0x1008ff13: return SDLK_VOLUMEUP;
         case 0x2d: case 0x1008ff11: return SDLK_VOLUMEDOWN;
         case 0x6d: case 0x4d: case 0x1008ff12: return SDLK_AUDIOMUTE;

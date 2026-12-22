@@ -2,6 +2,7 @@
 #define FOS_PLAYER_H
 
 #include <SDL.h>
+#include <pthread.h>
 #include <stdbool.h>
 #include <limits.h>
 #include <stdlib.h>
@@ -27,8 +28,12 @@ typedef struct {
     bool hardware_candidates;
     bool hardware_decoder;
     bool direct;
+    bool network;
+    bool live;      /* The source sets the pace, so it must not be paused to fill a buffer. */
+    bool buffering;
     int drm_fd;
     int connector_id;
+    bool has_video; /* The network stream announced a picture. */
     char decoder[96];
     char path[PATH_MAX];
     char title[256];
@@ -55,6 +60,10 @@ typedef struct {
 
 /* ALSA device chosen in the settings. Empty means the television. */
 static char player_audio_device[96];
+
+/* Options for the next network stream: the highest bitrate to choose, and a browser name. */
+static unsigned player_stream_bitrate;
+static char player_stream_agent[256];
 
 static void player_stop(Player *player) {
 #ifdef FOS_HAVE_GSTREAMER
@@ -84,6 +93,143 @@ static void player_registry(void) {
     mkdir(directory, 0700);
     if (snprintf(path, sizeof(path), "%s/gst-registry.bin", directory) >= (int)sizeof(path)) return;
     SDL_setenv("GST_REGISTRY", path, 0);
+}
+
+static bool player_ready;
+static char player_ready_error[256];
+
+static void (*player_http_constructed)(GObject *object);
+
+static void player_http_setup(GObject *object) {
+    if (player_http_constructed) player_http_constructed(object);
+    g_object_set(object, "timeout", 12, NULL);
+}
+
+/*
+ * HTTP sources with default options share one session between threads, and it can be
+ * freed twice when a stream stops. Every source with a timeout of its own gets its own
+ * session. The HLS reader creates its sources itself, so this changes the class.
+ */
+static void player_http_sessions(void) {
+    GstElementFactory *factory = gst_element_factory_find("souphttpsrc");
+    GstPluginFeature *loaded = factory ? gst_plugin_feature_load(GST_PLUGIN_FEATURE(factory)) : NULL;
+    if (loaded) {
+        GObjectClass *class = g_type_class_ref(gst_element_factory_get_element_type(GST_ELEMENT_FACTORY(loaded)));
+        player_http_constructed = class->constructed;
+        class->constructed = player_http_setup;
+        gst_object_unref(loaded);
+    }
+    if (factory) gst_object_unref(factory);
+}
+
+static void player_library_open(void) {
+    GError *error = NULL;
+    player_registry();
+    player_ready = gst_init_check(NULL, NULL, &error);
+    if (error) snprintf(player_ready_error, sizeof(player_ready_error), "%.255s", error->message);
+    g_clear_error(&error);
+    if (player_ready) player_http_sessions();
+}
+
+/* Prepare GStreamer once, from whichever thread needs it first. */
+static bool player_library(void) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, player_library_open);
+    return player_ready;
+}
+
+static void player_source_setup(GstElement *pipeline, GstElement *source, gpointer context) {
+    (void)pipeline;
+    (void)context;
+    if (g_object_class_find_property(G_OBJECT_GET_CLASS(source), "user-agent"))
+        g_object_set(source, "user-agent", player_stream_agent[0] ? player_stream_agent : "FOS-TV", NULL);
+}
+
+/* An HLS master playlist on its way to the reader. */
+typedef struct {
+    GString *text;
+    unsigned bitrate; /* The highest to keep. 0 keeps all. */
+    bool passing;
+} PlayerPlaylist;
+
+static unsigned long player_variant_bitrate(const char *line) {
+    const char *found = strstr(line, "BANDWIDTH=");
+    while (found && found[-1] != ':' && found[-1] != ',') found = strstr(found + 1, "BANDWIDTH=");
+    return found ? strtoul(found + 10, NULL, 10) : 0;
+}
+
+/*
+ * Edit an HLS master playlist before it is read. Variants above the bitrate are left out,
+ * so that the reader only adapts between sizes that the decoder and the screen handle.
+ * Subtitles are left out as well: the reader waits for them, and with some broadcasters
+ * the picture then never starts. Lines keep their length and become unknown tags.
+ * With sound in a stream of its own, changing the variant can stall the picture, so
+ * only the best one remains.
+ */
+static void player_edit_playlist(char *text, unsigned bitrate) {
+    static const char stream[] = "#EXT-X-STREAM-INF:", subtitles[] = "#EXT-X-MEDIA:TYPE=SUBTITLES", attribute[] = "SUBTITLES=\"",
+                      sound[] = "#EXT-X-MEDIA:TYPE=AUDIO";
+    unsigned long best = 0;
+    bool separate = false;
+    for (int pass = 0; pass < 2; ++pass) {
+        for (char *line = text; *line;) {
+            char *end = line + strcspn(line, "\r\n"), last = *end;
+            *end = '\0';
+            if (strncmp(line, stream, sizeof(stream) - 1) == 0) {
+                unsigned long value = player_variant_bitrate(line);
+                bool fits = !bitrate || value <= bitrate;
+                char *found = strstr(line, attribute);
+                if (found) *found = 'X';
+                if (!pass && fits && value > best) best = value;
+                if (pass && value && (!fits || (separate && best && value != best))) line[1] = '-';
+            } else if (strncmp(line, subtitles, sizeof(subtitles) - 1) == 0) line[1] = '-';
+            else if (strncmp(line, sound, sizeof(sound) - 1) == 0 && strstr(line, "URI=")) separate = true;
+            *end = last;
+            line = end + (last != '\0');
+        }
+    }
+}
+
+static void player_playlist_free(gpointer data) {
+    PlayerPlaylist *playlist = data;
+    g_string_free(playlist->text, TRUE);
+    g_free(playlist);
+}
+
+/* Hold the playlist back until it is complete, then pass on the edited one. */
+static GstPadProbeReturn player_playlist_probe(GstPad *pad, GstPadProbeInfo *info, gpointer data) {
+    PlayerPlaylist *playlist = data;
+    if (playlist->passing) return GST_PAD_PROBE_OK;
+    if (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER) {
+        GstMapInfo map;
+        if (playlist->text->len < (4 << 20) && gst_buffer_map(GST_PAD_PROBE_INFO_BUFFER(info), &map, GST_MAP_READ)) {
+            g_string_append_len(playlist->text, (const char *)map.data, (gssize)map.size);
+            gst_buffer_unmap(GST_PAD_PROBE_INFO_BUFFER(info), &map);
+        }
+        return GST_PAD_PROBE_DROP;
+    }
+    if (GST_EVENT_TYPE(GST_PAD_PROBE_INFO_EVENT(info)) == GST_EVENT_EOS && playlist->text->len) {
+        player_edit_playlist(playlist->text->str, playlist->bitrate);
+        playlist->passing = true;
+        gst_pad_chain(pad, gst_buffer_new_memdup(playlist->text->str, playlist->text->len));
+        playlist->passing = false;
+        g_string_truncate(playlist->text, 0);
+    }
+    return GST_PAD_PROBE_OK;
+}
+
+static void player_element_setup(GstElement *pipeline, GstElement *element, gpointer context) {
+    (void)pipeline;
+    GstElementFactory *factory = gst_element_get_factory(element);
+    if (!factory || strcmp(gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory)), "hlsdemux") != 0) return;
+    GstPad *pad = gst_element_get_static_pad(element, "sink");
+    if (!pad) return;
+    PlayerPlaylist *playlist = g_new0(PlayerPlaylist, 1);
+    playlist->text = g_string_new(NULL);
+    playlist->bitrate = GPOINTER_TO_UINT(context);
+    gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM, player_playlist_probe,
+                      playlist, player_playlist_free);
+    gst_object_unref(pad);
 }
 
 static bool player_decoder_policy(bool software_only) {
@@ -153,26 +299,21 @@ static bool player_start_mode(Player *player, const char *path, const char *titl
         return false;
     }
 #ifdef FOS_HAVE_GSTREAMER
-    static bool initialized = false;
-    if (!initialized) {
-        player_registry();
-        GError *error = NULL;
-        if (!gst_init_check(NULL, NULL, &error)) {
-            player_error(player, error ? error->message : "GStreamer başlatılamadı.");
-            g_clear_error(&error);
-            return false;
-        }
-        initialized = true;
+    if (!player_library()) {
+        player_error(player, player_ready_error[0] ? player_ready_error : "GStreamer başlatılamadı.");
+        return false;
     }
+    player->network = strstr(path, "://") != NULL;
     player->hardware_candidates = player_decoder_policy(software_only);
 
     GError *uri_error = NULL;
-    char *uri = gst_filename_to_uri(path, &uri_error);
+    char *uri = player->network ? g_strdup(path) : gst_filename_to_uri(path, &uri_error);
     if (!uri) {
         player_error(player, uri_error ? uri_error->message : "Dosya yolu açılamadı.");
         g_clear_error(&uri_error);
         return false;
     }
+    /* Not playbin3: its HLS reader can crash and leaks when a channel is left while it opens. */
     player->pipeline = gst_element_factory_make("playbin", NULL);
     player->sink = drm_fd >= 0 ? gst_element_factory_make("kmssink", NULL) : NULL;
     player->direct = player->sink != NULL;
@@ -205,6 +346,13 @@ static bool player_start_mode(Player *player, const char *path, const char *titl
     }
     g_object_set(player->pipeline, "uri", uri, "video-sink", player->sink, NULL);
     g_free(uri);
+    if (player->network) {
+        /* Live channels are shown without subtitles. */
+        gst_util_set_object_arg(G_OBJECT(player->pipeline), "flags", "soft-colorbalance+soft-volume+audio+video");
+        g_signal_connect(player->pipeline, "source-setup", G_CALLBACK(player_source_setup), NULL);
+        g_signal_connect(player->pipeline, "element-setup", G_CALLBACK(player_element_setup),
+                         GUINT_TO_POINTER(player_stream_bitrate));
+    }
 
     // A virtual display transports video only. A physical TV uses the system audio sink.
     const char *audio_device = player_audio_device[0] ? player_audio_device : getenv("FOS_ALSA_DEVICE");
@@ -224,7 +372,9 @@ static bool player_start_mode(Player *player, const char *path, const char *titl
         gst_object_unref(audio);
     }
     player->bus = gst_element_get_bus(player->pipeline);
-    if (gst_element_set_state(player->pipeline, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE) {
+    GstStateChangeReturn started = gst_element_set_state(player->pipeline, GST_STATE_PLAYING);
+    player->live = started == GST_STATE_CHANGE_NO_PREROLL;
+    if (started == GST_STATE_CHANGE_FAILURE) {
         if (player->direct) {
             fprintf(stderr, "FOS_VIDEO_FALLBACK kmssink state change failed\n");
             return player_start_mode(player, path, title, silent, max_width > 1920 ? 1920 : max_width,
@@ -351,7 +501,10 @@ static bool player_poll(Player *player, SDL_Renderer *renderer) {
                 gst_message_parse_error(message, &error, &details);
                 player_refresh_decoder(player);
                 retry_display = player->direct && player->frames == 0;
-                retry_software = !retry_display && !player->software_only && player->hardware_candidates && player->frames == 0;
+                /* A server that does not answer is no reason to change the decoder. */
+                bool unreachable = player->network && error && error->domain == GST_RESOURCE_ERROR && !player->decoder[0];
+                retry_display = retry_display && !unreachable;
+                retry_software = !retry_display && !unreachable && !player->software_only && player->hardware_candidates && player->frames == 0;
                 if (retry_display || retry_software)
                     fprintf(stderr, "FOS_VIDEO_FALLBACK %s\n", error ? error->message : "decoder error");
                 else
@@ -361,6 +514,24 @@ static bool player_poll(Player *player, SDL_Renderer *renderer) {
                 changed = true;
                 break;
             }
+            case GST_MESSAGE_BUFFERING: {
+                gint percent = 100;
+                gst_message_parse_buffering(message, &percent);
+                if (!player->network || player->live || player->paused) break;
+                if (percent < 100 && !player->buffering) gst_element_set_state(player->pipeline, GST_STATE_PAUSED);
+                if (percent == 100 && player->buffering) gst_element_set_state(player->pipeline, GST_STATE_PLAYING);
+                changed = changed || player->buffering != (percent < 100);
+                player->buffering = percent < 100;
+                break;
+            }
+            case GST_MESSAGE_CLOCK_LOST:
+                if (player->paused || player->buffering) break;
+                gst_element_set_state(player->pipeline, GST_STATE_PAUSED);
+                gst_element_set_state(player->pipeline, GST_STATE_PLAYING);
+                break;
+            case GST_MESSAGE_LATENCY:
+                gst_bin_recalculate_latency(GST_BIN(player->pipeline));
+                break;
             case GST_MESSAGE_EOS:
                 player->finished = true;
                 player->paused = true;
@@ -411,6 +582,11 @@ static bool player_poll(Player *player, SDL_Renderer *renderer) {
                 if (gst_structure_get_uint64(stats, "rendered", &rendered)) player->frames = (int)rendered;
                 gst_structure_free(stats);
             }
+        }
+        if (player->network && !player->has_video) {
+            gint pictures = 0;
+            g_object_get(player->pipeline, "n-video", &pictures, NULL);
+            player->has_video = pictures > 0;
         }
         double previous_position = player->position, previous_duration = player->duration;
         if (gst_element_query_position(player->pipeline, GST_FORMAT_TIME, &value) && value >= 0)

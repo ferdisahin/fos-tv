@@ -11,6 +11,12 @@ export MESA_SHADER_CACHE_DIR="$FOS_CACHE_DIR"
 export LD_LIBRARY_PATH=/usr/lib/aarch64-linux-gnu:/usr/lib
 export GST_PLUGIN_SYSTEM_PATH_1_0=/usr/lib/aarch64-linux-gnu/gstreamer-1.0
 export GST_PLUGIN_SCANNER=/usr/lib/aarch64-linux-gnu/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner
+streaming=/usr/lib/fos/streaming
+if [ -d "$streaming" ]; then
+    export LD_LIBRARY_PATH="$LD_LIBRARY_PATH:$streaming"
+    export GST_PLUGIN_SYSTEM_PATH_1_0="$GST_PLUGIN_SYSTEM_PATH_1_0:$streaming/gstreamer"
+    export GIO_EXTRA_MODULES="$streaming/gio"
+fi
 bluetooth_audio=/usr/lib/fos/bluetooth/asound.conf
 if [ -r "$bluetooth_audio" ]; then export ALSA_CONFIG_PATH=/usr/share/alsa/alsa.conf:$bluetooth_audio; fi
 session_log=/run/fos/session.log

@@ -6,8 +6,6 @@
  * drawing, scrolling and key handling are shared. Included by main.c after ui.h.
  */
 
-#define SIDE_X 372
-#define SIDE_W 852
 #define ITEM_H 54
 #define DIALOG_ROWS 7
 #define KEYBOARD_COLUMNS 10
@@ -16,7 +14,8 @@
 enum {
     SET_NOTHING, SET_WIFI, SET_NETWORK, SET_COUNTRY, SET_BLUETOOTH, SET_DEVICE, SET_VOLUME, SET_MUTE, SET_OUTPUT,
     SET_SAVER, SET_BACKDROP, SET_PERFORMANCE, SET_NAME, SET_ZONE, SET_CLOCK, SET_RESUME, SET_CLEAR_HISTORY,
-    SET_CLEAR_PICTURES, SET_RESET, SET_SLEEP, SET_POWEROFF, SET_RESTART, SET_SECRET, SET_PAIRING
+    SET_CLEAR_PICTURES, SET_RESET, SET_SLEEP, SET_POWEROFF, SET_RESTART, SET_SECRET, SET_PAIRING,
+    SET_LIVE_SEARCH, SET_LIVE_CHANNEL, SET_LIVE_VIEW, SET_LIVE_LISTS, SET_LIVE_SOURCE, SET_LIVE_FILE, SET_LIVE_ADDRESS, SET_LIVE_GUIDE
 };
 
 static const SDL_Color quiet_ink = {88, 88, 96, 255};
@@ -763,6 +762,9 @@ static void settings_reset(Shell *shell) {
     notice(shell, "Ayarlar sıfırlandı.");
 }
 
+static void tv_accept(Shell *shell, const Dialog *done);
+static void tv_typed(Shell *shell, int id, const char *value);
+
 /* Carry out the choice made in a list. */
 static void dialog_accept(Shell *shell) {
     Dialog done = shell->dialog;
@@ -836,7 +838,7 @@ static void dialog_accept(Shell *shell) {
             shell->power_request = done.id == SET_POWEROFF ? FOS_EXIT_POWEROFF : FOS_EXIT_REBOOT;
             shell->running = false;
             break;
-        default: break;
+        default: tv_accept(shell, &done); break;
     }
 }
 
@@ -845,6 +847,14 @@ static void keyboard_accept(Shell *shell) {
     Options *options = &shell->options;
     if ((int)strlen(dialog->input) < dialog->minimum || (dialog->id == SET_SECRET && !wifi_secret_valid(dialog->input))) {
         snprintf(dialog->text, sizeof(dialog->text), dialog->id == SET_SECRET ? "Parola 8–63 karakter olmalı" : "Bu alan boş bırakılamaz");
+        return;
+    }
+    if (dialog->id >= SET_LIVE_SEARCH) {
+        char typed[sizeof(dialog->input)];
+        int id = dialog->id;
+        snprintf(typed, sizeof(typed), "%s", dialog->input);
+        dialog_close(shell);
+        tv_typed(shell, id, typed);
         return;
     }
     if (dialog->id == SET_SECRET) {

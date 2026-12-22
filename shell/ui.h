@@ -62,6 +62,9 @@ static const Shortcut shortcuts[] = {
 
 static void draw_settings(Shell *shell);
 static float item_scroll_target(const Shell *shell);
+static void draw_tv(Shell *shell);
+static void draw_live(Shell *shell);
+static void time_text(const Shell *shell, time_t moment, char *value, size_t size);
 
 static void fill(SDL_Renderer *renderer, int x, int y, int w, int h, SDL_Color color) {
     SDL_Rect area = {x, y, w, h};
@@ -235,6 +238,9 @@ static void layout(Shell *shell) {
         case PAGE_SETTINGS:
             add_row(shell, ROW_SETTINGS, 1, 236, 0, 0);
             break;
+        case PAGE_TV:
+            add_row(shell, ROW_TV, 1, FILE_TOP, 0, 0);
+            break;
         default:
             break;
     }
@@ -278,8 +284,13 @@ static float dim_target(const Shell *shell) {
 }
 
 static float list_target(const Shell *shell) {
+    if (shell->page == PAGE_TV) return FILE_TOP + (float)FILE_STEP * (shell->tv.selected - shell->tv.scroll);
     return shell->page == PAGE_SETTINGS ? 236.0f + 58 * shell->settings_tab :
            FILE_TOP + (float)FILE_STEP * (shell->library.selected - shell->library.scroll);
+}
+
+static float tv_section_target(const Shell *shell) {
+    return FILE_TOP + (float)FILE_STEP * (shell->tv.section - shell->tv.section_scroll);
 }
 
 /* Advance all motion by one frame, or jump to the end when animations are off. */
@@ -290,6 +301,7 @@ static void motion_step(Shell *shell, bool jump) {
         {&shell->nav_x, nav_x, 0.2f}, {&shell->nav_w, nav_w, 0.2f},
         {&shell->scroll, scroll_target(shell), 0.2f}, {&shell->dim, dim_target(shell), 0.004f},
         {&shell->list_y, list_target(shell), 0.2f}, {&shell->item_scroll, item_scroll_target(shell), 0.2f},
+        {&shell->tv.section_y, tv_section_target(shell), 0.2f},
         {&shell->continue_x, slide_target(shell, ROW_CONTINUE), 0.2f},
         {&shell->recent_x, slide_target(shell, ROW_RECENT), 0.2f},
     };
@@ -390,12 +402,7 @@ static void film_card(Shell *shell, int index, float x, float y, int w, int h, f
 }
 
 static void clock_text(const Shell *shell, char *value, size_t size) {
-    time_t now = time(NULL);
-    struct tm *local = localtime(&now);
-    if (!local) snprintf(value, size, "--:--");
-    else if (shell->options.clock12)
-        snprintf(value, size, "%s %d:%02d", local->tm_hour < 12 ? "ÖÖ" : "ÖS", local->tm_hour % 12 ? local->tm_hour % 12 : 12, local->tm_min);
-    else snprintf(value, size, "%02d:%02d", local->tm_hour, local->tm_min);
+    time_text(shell, time(NULL), value, size);
 }
 
 /* Navigation bar */
@@ -604,15 +611,6 @@ static void draw_library(Shell *shell) {
     }
 }
 
-static void draw_tv(Shell *shell) {
-    text(shell, FONT_HERO, "Canlı TV", PAGE_X - 2, 132, 0, 0, white, 1);
-    text(shell, FONT_BODY, "Kanalların burada listelenecek", PAGE_X + 3, 180, 0, 0, soft, 1);
-    panel(shell, PAGE_X, FILE_TOP, PAGE_W, 120, 18, 0, 0, 1);
-    art_icon(&shell->art, ICON_TV, PAGE_X + 32, FILE_TOP + 40, 40, soft, 1);
-    text(shell, FONT_HEAD, "Henüz yayın kaynağı eklenmedi", PAGE_X + 100, FILE_TOP + 47, 0, 0, white, 1);
-    text(shell, FONT_SMALL, "Canlı yayın desteği sonraki sürümlerde gelecek.", PAGE_X + 100, FILE_TOP + 75, 0, 0, muted, 1);
-}
-
 /* Player */
 
 static void format_time(double seconds, char *output, size_t size) {
@@ -635,6 +633,10 @@ static void draw_player(Shell *shell) {
         }
         SDL_Rect destination = {(UI_WIDTH - width) / 2, (UI_HEIGHT - height) / 2, width, height};
         SDL_RenderCopy(renderer, player->texture, NULL, &destination);
+    }
+    if (shell->tv.playing) {
+        draw_live(shell);
+        return;
     }
     bool controls = player->direct || player->failed || player->paused || player->finished || !player->texture ||
                     SDL_GetTicks64() < shell->player_controls_until;

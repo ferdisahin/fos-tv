@@ -65,6 +65,10 @@ With an explicitly provisioned administrator key, use the tools in the repositor
 
 Physical USB insertion/removal, HDMI audio, CEC key reception and Wi-Fi association still need end-to-end verification. Rebuild the generic image from the updated runtime before distributing it.
 
+## Live TV
+
+Network streams need the GStreamer soup and HLS plugins, glib-networking for TLS and the certificate authorities. Install `gstreamer1.0-plugins-good`, `gstreamer1.0-plugins-bad`, `glib-networking` and `ca-certificates` on the build system and `stage.py` includes them. `tools/collect-streaming.sh` collects the same files for an update of an existing device. They are placed in `/usr/lib/fos/streaming`, and `fos-session` adds that directory when it exists. An updater from before version 0.7 refuses these paths, so replace `usr/bin/fos-update` first.
+
 ## Bluetooth
 
 `fos-bluetooth` runs a private D-Bus, BlueZ and BlueALSA while Bluetooth is switched on in the settings. Install `bluez`, `bluez-alsa-utils`, `libasound2-plugin-bluez`, `dbus-daemon` and `bluez-firmware` on the build system and `stage.py` includes them. `tools/collect-bluetooth.sh` collects the same files for an update of an existing device. The binaries and the adapter firmware come from Debian and are not part of this repository.

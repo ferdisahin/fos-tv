@@ -31,7 +31,7 @@ typedef enum {
     ICON_HOME, ICON_FILM, ICON_NOTE, ICON_TV, ICON_FOLDER, ICON_GEAR, ICON_PLAY, ICON_INFO, ICON_POWER,
     ICON_RESTART, ICON_GLOBE, ICON_DISPLAY, ICON_GAUGE, ICON_CHIP, ICON_CLOCK, ICON_CHEVRON, ICON_DISK,
     ICON_HEAT, ICON_BOLT, ICON_FILE, ICON_LEAF, ICON_WIFI, ICON_WIFI_FAIR, ICON_WIFI_WEAK, ICON_BLUETOOTH,
-    ICON_SPEAKER, ICON_LOCK, ICON_CHECK, ICON_KEYBOARD, ICON_MOON
+    ICON_SPEAKER, ICON_LOCK, ICON_CHECK, ICON_KEYBOARD, ICON_MOON, ICON_STAR, ICON_SEARCH, ICON_LIST
 } Icon;
 
 typedef enum { SPRITE_PANEL, SPRITE_RING, SPRITE_GLOW, SPRITE_ICON } SpriteKind;
@@ -203,6 +203,21 @@ static float sd_icon(int icon, float x, float y) {
         case ICON_KEYBOARD:
             d = fminf(fabsf(sd_box(x, y, 21, 14, 3)), sd_line(x, y, -8, 7, 8, 7));
             for (int i = -1; i <= 1; ++i) d = fminf(d, sd_circle(x - 10.0f * i, y + 4, 0.4f));
+            return d - s;
+        case ICON_STAR: {
+            /* Fold the plane into one tenth of the star. */
+            float angle = fabsf(remainderf(atan2f(x, -y), 1.2566371f));
+            float px = r * cosf(angle), py = r * sinf(angle);
+            float ax = 20, bx = 9 * cosf(0.6283185f), by = 9 * sinf(0.6283185f);
+            d = sd_line(px, py, ax, 0, bx, by);
+            bool inside = (bx - ax) * py - by * (px - ax) > 0;
+            return inside ? -d - 0.5f : d - s;
+        }
+        case ICON_SEARCH:
+            return fminf(fabsf(hypotf(x + 4, y + 4) - 13), sd_line(x, y, 6, 6, 18, 18)) - s;
+        case ICON_LIST:
+            d = fminf(sd_line(x, y, -8, -12, 19, -12), fminf(sd_line(x, y, -8, 0, 19, 0), sd_line(x, y, -8, 12, 19, 12)));
+            for (int i = -1; i <= 1; ++i) d = fminf(d, sd_circle(x + 17, y - 12.0f * i, 0.6f));
             return d - s;
         case ICON_MOON:
             return fabsf(fmaxf(r - 18, 15 - hypotf(x - 9, y + 7))) - s;

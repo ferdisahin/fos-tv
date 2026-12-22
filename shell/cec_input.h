@@ -27,6 +27,8 @@ static SDL_Keycode cec_key(unsigned int command) {
         case CEC_OP_UI_CMD_LEFT: return SDLK_LEFT;
         case CEC_OP_UI_CMD_RIGHT: return SDLK_RIGHT;
         case CEC_OP_UI_CMD_BACK: return SDLK_ESCAPE;
+        case CEC_OP_UI_CMD_CHANNEL_UP: return SDLK_PAGEUP;
+        case CEC_OP_UI_CMD_CHANNEL_DOWN: return SDLK_PAGEDOWN;
         case CEC_OP_UI_CMD_VOLUME_UP: return SDLK_VOLUMEUP;
         case CEC_OP_UI_CMD_VOLUME_DOWN: return SDLK_VOLUMEDOWN;
         case CEC_OP_UI_CMD_MUTE: return SDLK_AUDIOMUTE;

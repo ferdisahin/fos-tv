@@ -4,9 +4,14 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#define FOS_VERSION "0.7-dev"
+
 #include "system.h"
 #include "library.h"
 #include "player.h"
@@ -16,6 +21,7 @@
 #include "catalog.h"
 #include "wifi.h"
 #include "bluetooth.h"
+#include "live.h"
 
 #define UI_WIDTH 1280
 #define UI_HEIGHT 720
@@ -25,14 +31,18 @@
 #define ITEM_LIMIT 96
 #define DIALOG_OPTIONS 16
 #define ROW_LIMIT 24
-#define FOS_VERSION "0.6-dev"
+#define SIDE_X 372
+#define SIDE_W 852
+#define TV_ROWS 8
+#define TV_LOGOS 48
+#define TV_FAVORITES 500
 #define FOS_EXIT_POWEROFF 70
 #define FOS_EXIT_REBOOT 71
 
 typedef enum { FONT_HERO, FONT_TITLE, FONT_CLOCK, FONT_HEAD, FONT_BODY, FONT_SMALL, FONT_COUNT } FontRole;
 typedef enum { PAGE_HOME, PAGE_FILMS, PAGE_MUSIC, PAGE_TV, PAGE_FILES, PAGE_SETTINGS, PAGE_COUNT } Page;
 typedef enum {
-    ROW_NAV, ROW_HERO, ROW_APPS, ROW_CONTINUE, ROW_RECENT, ROW_GRID, ROW_EMPTY, ROW_LIST, ROW_SETTINGS
+    ROW_NAV, ROW_HERO, ROW_APPS, ROW_CONTINUE, ROW_RECENT, ROW_GRID, ROW_EMPTY, ROW_LIST, ROW_SETTINGS, ROW_TV
 } RowKind;
 
 typedef struct {
@@ -93,7 +103,7 @@ typedef struct {
     int scroll;
     int active;
     /* Keyboard */
-    char input[72];
+    char input[512];
     int minimum;
     int limit;
     bool secret;
@@ -104,6 +114,8 @@ typedef struct {
     /* Subject */
     WifiNetwork network;
     BluetoothDevice device;
+    int number;
+    uint64_t subject;
 } Dialog;
 
 typedef struct {
@@ -117,6 +129,52 @@ typedef struct {
     char name[48];
     char speaker[24];
 } Options;
+
+typedef struct {
+    uint64_t key;
+    SDL_Surface *surface;
+    SDL_Texture *texture;
+    Uint64 used;
+    bool bright;
+} LogoSlot;
+
+typedef struct {
+    LiveList *list;
+    Guide *guide;
+    int version;
+    bool loading;
+    /* Browsing */
+    int section;
+    int section_scroll;
+    Spring section_y;
+    bool side; /* The channels have the focus, not the sections. */
+    int *shown;
+    int shown_count;
+    int selected;
+    int scroll;
+    char search[72];
+    uint64_t favorites[TV_FAVORITES];
+    int favorite_count;
+    LogoSlot logos[TV_LOGOS];
+    Uint64 logo_order;
+    /* Watching */
+    bool playing;
+    int channel;
+    bool started;
+    bool steady; /* The stream has shown a picture or played sound. */
+    bool details;
+    bool bar;
+    char message[128];
+    int attempts;
+    int number;
+    Uint64 number_until;
+    Uint64 zap_at;
+    Uint64 retry_at;
+    Uint64 changed_at;
+    Uint64 playing_since;
+    int frames;
+    double position;
+} LiveUi;
 
 typedef struct {
     SDL_Window *window;
@@ -198,6 +256,8 @@ typedef struct {
     int bluetooth_version;
     Uint64 bluetooth_since;
     char pairing[24];
+    Live live;
+    LiveUi tv;
     int power_request;
     int slow_frames;
     bool running;
@@ -327,6 +387,13 @@ static bool is_enter(SDL_Keycode key) {
 
 #include "settings.h"
 
+static bool playback_silent(Shell *shell);
+static void playback_stop(Shell *shell);
+static int direct_video_fd(Shell *shell);
+static int drm_connector_id(void);
+
+#include "live_ui.h"
+
 static void draw(Shell *shell, const char *snapshot) {
     Uint64 begin = SDL_GetPerformanceCounter();
     SDL_Renderer *renderer = shell->renderer;
@@ -398,6 +465,7 @@ static void note_position(Shell *shell) {
 
 static void playback_stop(Shell *shell) {
     note_position(shell);
+    tv_leave(shell);
     player_stop(&shell->player);
     shell->playing_key = 0;
     shell->resume_at = 0;
@@ -406,16 +474,20 @@ static void playback_stop(Shell *shell) {
     motion_start(shell);
 }
 
-static void playback_start(Shell *shell, const char *path, const char *title, bool video, uint64_t key) {
+/* Choose the audio output. Returns true if there is none. */
+static bool playback_silent(Shell *shell) {
     const char *virtual_display = SDL_getenv("FOS_FORCE_SOFTWARE");
-    bool silent = shell->remote.enabled || (virtual_display && strcmp(virtual_display, "1") == 0);
     const BluetoothDevice *speaker = active_speaker(shell);
     if (speaker) {
-        silent = false;
         snprintf(player_audio_device, sizeof(player_audio_device), "fos_bluetooth:DEV=%s", speaker->address);
-    } else {
-        player_audio_device[0] = '\0';
+        return false;
     }
+    player_audio_device[0] = '\0';
+    return shell->remote.enabled || (virtual_display && strcmp(virtual_display, "1") == 0);
+}
+
+static void playback_start(Shell *shell, const char *path, const char *title, bool video, uint64_t key) {
+    bool silent = playback_silent(shell);
     SDL_AtomicSet(&shell->catalog.paused, 1);
     shell->player.active = true;
     snprintf(shell->player.title, sizeof(shell->player.title), "%.255s", title);
@@ -516,10 +588,11 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
     }
     if (key == SDLK_VOLUMEUP || key == SDLK_VOLUMEDOWN || key == SDLK_AUDIOMUTE ||
         key == SDLK_PLUS || key == SDLK_EQUALS || key == SDLK_MINUS || key == SDLK_m ||
-        (shell->player.active && (key == SDLK_UP || key == SDLK_DOWN))) {
+        (shell->player.active && !shell->tv.playing && (key == SDLK_UP || key == SDLK_DOWN)) ||
+        (shell->tv.playing && (key == SDLK_LEFT || key == SDLK_RIGHT))) {
         if (key == SDLK_AUDIOMUTE || key == SDLK_m) shell->muted = !shell->muted;
         else {
-            int change = key == SDLK_VOLUMEDOWN || key == SDLK_MINUS || key == SDLK_DOWN ? -5 : 5;
+            int change = key == SDLK_VOLUMEDOWN || key == SDLK_MINUS || key == SDLK_DOWN || key == SDLK_LEFT ? -5 : 5;
             shell->volume += change;
             if (shell->volume < 0) shell->volume = 0;
             if (shell->volume > 100) shell->volume = 100;
@@ -539,6 +612,8 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
         return true;
     }
 
+    if (key >= SDLK_KP_1 && key <= SDLK_KP_0) key = key == SDLK_KP_0 ? SDLK_0 : SDLK_1 + (key - SDLK_KP_1);
+    if (shell->tv.playing) return tv_playing_key(shell, key);
     if (shell->player.active) {
         shell->player_controls_until = SDL_GetTicks64() + 4000;
         if (key == SDLK_ESCAPE || key == SDLK_BACKSPACE || key == SDLK_AUDIOSTOP) playback_stop(shell);
@@ -555,6 +630,7 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
 
     if (key == SDLK_ESCAPE || key == SDLK_BACKSPACE) {
         if (shell->page == PAGE_SETTINGS && shell->row > 0 && settings_leave_items(shell)) return true;
+        if (shell->page == PAGE_TV && shell->row > 0 && shell->tv.side) return handle_tv(shell, SDLK_ESCAPE);
         if (shell->row > 0 && is_library_page(shell->page) && library_back(&shell->library)) {
             shell->list_y = (Spring){list_target(shell), 0};
             return true;
@@ -575,6 +651,7 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
     }
     if (kind == ROW_SETTINGS) return handle_settings(shell, key);
     if (kind == ROW_LIST) return handle_library(shell, key);
+    if (kind == ROW_TV) return handle_tv(shell, key);
     if (is_enter(key)) return activate(shell);
     int column = shell->columns[shell->row];
     if (key == SDLK_LEFT && column > 0) focus_move(shell, shell->row, column - 1);
@@ -654,6 +731,8 @@ static int init(Shell *shell, bool self_test, bool remote_mode) {
 
 static void cleanup(Shell *shell) {
     cec_stop(&shell->cec);
+    live_stop(&shell->live);
+    tv_free(shell);
     wifi_stop(&shell->wifi);
     bluetooth_stop(&shell->bluetooth);
     player_stop(&shell->player);
@@ -681,6 +760,8 @@ static int test_failed(int line) {
     fprintf(stderr, "FOS_CORE_TEST check failed at main.c:%d\n", line);
     return 2;
 }
+
+#include "live_test.h"
 
 static int core_test(Shell *shell) {
     char directory[] = "/tmp/fos-core-test-XXXXXX";
@@ -863,6 +944,7 @@ static int core_test(Shell *shell) {
     rmdir(pictures_path);
     rmdir(cache_path);
 
+    if (live_test(shell)) result = 1;
     unlink(media_path);
     unlink(text_path);
     unlink(settings_path);
@@ -924,8 +1006,13 @@ static bool saver_due(Shell *shell) {
 }
 
 int main(int argc, char **argv) {
+#ifdef __GLIBC__
+    /* Streams start many short-lived threads. Few heaps keep their memory reusable. */
+    mallopt(M_ARENA_MAX, 2);
+#endif
     if (argc > 1 && strcmp(argv[1], "--cec-probe") == 0) return cec_probe();
     if (argc == 4 && strcmp(argv[1], "--picture") == 0) return picture_main(argv[2], argv[3]);
+    if (argc == 4 && strcmp(argv[1], "--logo") == 0) return logo_main(argv[2], argv[3]);
 
     bool self_test = argc > 1 && strcmp(argv[1], "--self-test") == 0;
     bool test_media = argc > 2 && strcmp(argv[1], "--media-test") == 0;
@@ -964,6 +1051,10 @@ int main(int argc, char **argv) {
     }
 
     if (!catalog_start(&shell.catalog)) fprintf(stderr, "FOS_CATALOG_UNAVAILABLE\n");
+    tv_favorites_load(&shell);
+    shell.tv.section = shell.tv.favorite_count ? TV_SECTION_FAVORITES : TV_SECTION_ALL;
+    shell.tv.loading = true;
+    if (!live_start(&shell.live)) fprintf(stderr, "FOS_LIVE_UNAVAILABLE\n");
     if (!wifi_start(&shell.wifi)) fprintf(stderr, "FOS_WIFI_UNAVAILABLE\n");
     if (!bluetooth_start(&shell.bluetooth, shell.options.speaker)) fprintf(stderr, "FOS_BLUETOOTH_UNAVAILABLE\n");
     shell.last_input = SDL_GetTicks64();
@@ -985,8 +1076,10 @@ int main(int argc, char **argv) {
             /* The catalogue thread reports through a counter, which costs nothing to check. */
             int step = SDL_AtomicGet(&shell.catalog.working) ? 100 : 1000;
             if (shell.animating) step = shell.last_frame_ms < 15.0 ? 16 - (int)shell.last_frame_ms : 1;
+            if (step > 100 && shell.page == PAGE_TV) step = 100;
             if (step > 150 && (shell.page == PAGE_SETTINGS || shell.notice[0])) step = 150;
-            if (playing) step = shell.player.failed ? 1000 : shell.player.paused ? 250 : 12;
+            if (playing) step = shell.player.failed ? 1000 : shell.player.paused ? 250 : shell.tv.playing && !shell.tv.steady ? 40 :
+                                      shell.last_frame_ms < 11.0 ? 12 - (int)shell.last_frame_ms : 1;
             if (wait > step) wait = step;
             if (shell.remote.enabled) {
                 received = SDL_PollEvent(&event) != 0;
@@ -995,6 +1088,7 @@ int main(int argc, char **argv) {
             } else {
                 received = SDL_WaitEventTimeout(&event, wait);
             }
+            if (tv_sync(&shell) && shell.page == PAGE_TV) redraw = true;
             if (services_sync(&shell)) redraw = shell.page == PAGE_SETTINGS || shell.notice[0] || shell.dialog.kind;
             if (shell.notice[0] && SDL_GetTicks64() >= shell.notice_until) {
                 shell.notice[0] = '\0';
@@ -1036,6 +1130,7 @@ int main(int argc, char **argv) {
         if (shell.player.active) {
             redraw = player_poll(&shell.player, shell.renderer) || redraw;
             playback_tick(&shell);
+            redraw = tv_tick(&shell) || redraw;
         }
         Uint64 now = SDL_GetTicks64();
         if (saver_due(&shell)) {
