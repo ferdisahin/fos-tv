@@ -25,6 +25,10 @@ typedef struct {
     SDL_atomic_t answered; /* 1 if the TV accepts messages, -1 if it refuses them. */
     Uint64 asked_at;
     int heard;
+    bool remembered;
+    int asked_power;     /* The TV keeps asking a device that it shows. */
+    Uint64 power_at;
+    Uint64 claim_at;     /* Take over unless another device says that it is shown. */
 } CecInput;
 
 static SDL_Keycode cec_key(unsigned int command) {
@@ -91,11 +95,15 @@ static bool cec_answer(CecInput *input, const struct cec_msg *message, struct ce
         case CEC_MSG_USER_CONTROL_PRESSED:
             input->active = true; /* Keys are sent to the shown device only. */
             return false;
-        case CEC_MSG_GIVE_DEVICE_POWER_STATUS:
+        case CEC_MSG_GIVE_DEVICE_POWER_STATUS: {
+            Uint64 now = SDL_GetTicks64();
+            input->asked_power = now - input->power_at < 15000 ? input->asked_power + 1 : 1;
+            input->power_at = now;
             answer->msg[1] = CEC_MSG_REPORT_POWER_STATUS;
             answer->msg[2] = CEC_OP_POWER_STATUS_ON;
             answer->len = 3;
             return true;
+        }
         case CEC_MSG_MENU_REQUEST:
             answer->msg[1] = CEC_MSG_MENU_STATUS;
             answer->msg[2] = CEC_OP_MENU_STATE_ACTIVATED;
@@ -103,6 +111,8 @@ static bool cec_answer(CecInput *input, const struct cec_msg *message, struct ce
             return true;
         case CEC_MSG_ACTIVE_SOURCE:
             input->active = address == input->physical;
+            input->claim_at = 0;
+            input->asked_power = 0;
             return false;
         case CEC_MSG_ROUTING_CHANGE:
             if (message->len < 6) return false;
@@ -127,25 +137,76 @@ static bool cec_answer(CecInput *input, const struct cec_msg *message, struct ce
     return true;
 }
 
-/* Wake the TV and show this input. Once per start of the system, so that a restart of the shell
-   does not take the picture from another device. */
-static void cec_announce(CecInput *input) {
+static void cec_path(char *path, size_t size, const char *name) {
     const char *directory = getenv("FOS_RUNTIME_DIR");
-    char path[512];
-    snprintf(path, sizeof(path), "%s/cec-announced", directory && *directory ? directory : "/run/fos-tv");
-    int marker = open(path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
-    input->announce = false;
-    if (marker < 0) return;
-    close(marker);
-    struct cec_msg view = {.len = 2}, source = {.len = 4};
-    view.msg[0] = (__u8)(input->logical << 4 | CEC_LOG_ADDR_TV);
-    view.msg[1] = CEC_MSG_IMAGE_VIEW_ON;
+    snprintf(path, size, "%s/%s", directory && *directory ? directory : "/run/fos-tv", name);
+}
+
+/* Say that this device is shown and that its menu takes the keys of the remote. */
+static bool cec_show(CecInput *input) {
+    struct cec_msg source = {.len = 4}, menu = {.len = 3};
     source.msg[0] = (__u8)(input->logical << 4 | CEC_LOG_ADDR_BROADCAST);
     source.msg[1] = CEC_MSG_ACTIVE_SOURCE;
     source.msg[2] = (__u8)(input->physical >> 8);
     source.msg[3] = (__u8)input->physical;
-    if (ioctl(input->fd, CEC_TRANSMIT, &view) != 0 || ioctl(input->fd, CEC_TRANSMIT, &source) != 0) return;
+    menu.msg[0] = (__u8)(input->logical << 4 | CEC_LOG_ADDR_TV);
+    menu.msg[1] = CEC_MSG_MENU_STATUS;
+    menu.msg[2] = CEC_OP_MENU_STATE_ACTIVATED;
+    input->claim_at = 0;
+    if (ioctl(input->fd, CEC_TRANSMIT, &source) != 0) return false;
+    ioctl(input->fd, CEC_TRANSMIT, &menu);
     input->active = true;
+    return true;
+}
+
+/* A restart of the shell must not forget that the TV shows it. */
+static void cec_remember(CecInput *input) {
+    char path[512];
+    if (input->active == input->remembered) return;
+    input->remembered = input->active;
+    cec_path(path, sizeof(path), "cec-active");
+    if (input->active) {
+        int file = open(path, O_CREAT | O_WRONLY | O_CLOEXEC, 0600);
+        if (file >= 0) close(file);
+    } else unlink(path);
+}
+
+/*
+ * The TV keeps asking for the power state of the device that it shows. If it does so while nobody
+ * claims to be shown, the keys of the remote go nowhere. Ask first, so that nothing is taken from another device.
+ */
+static void cec_claim(CecInput *input) {
+    Uint64 now = SDL_GetTicks64();
+    if (input->active || !input->logical) return;
+    if (input->claim_at) {
+        if (now < input->claim_at) return;
+        input->asked_power = 0;
+        if (cec_show(input)) fprintf(stderr, "FOS_CEC_CLAIMED\n");
+    } else if (input->asked_power >= 3) {
+        struct cec_msg question = {.len = 2};
+        question.msg[0] = (__u8)(input->logical << 4 | CEC_LOG_ADDR_BROADCAST);
+        question.msg[1] = CEC_MSG_REQUEST_ACTIVE_SOURCE;
+        if (ioctl(input->fd, CEC_TRANSMIT, &question) == 0) input->claim_at = now + 2500;
+    }
+}
+
+/* Wake the TV and show this input. Once per start of the system, so that a restart of the shell
+   does not take the picture from another device. */
+static void cec_announce(CecInput *input) {
+    char path[512];
+    cec_path(path, sizeof(path), "cec-announced");
+    int marker = open(path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+    input->announce = false;
+    if (marker < 0) {
+        cec_path(path, sizeof(path), "cec-active");
+        if (access(path, F_OK) == 0) cec_show(input);
+        return;
+    }
+    close(marker);
+    struct cec_msg view = {.len = 2};
+    view.msg[0] = (__u8)(input->logical << 4 | CEC_LOG_ADDR_TV);
+    view.msg[1] = CEC_MSG_IMAGE_VIEW_ON;
+    if (ioctl(input->fd, CEC_TRANSMIT, &view) != 0 || !cec_show(input)) return;
     fprintf(stderr, "FOS_CEC_ANNOUNCED\n");
 }
 
@@ -183,6 +244,8 @@ static int cec_thread(void *context) {
         if (result < 0 && errno == EINTR) continue;
         if (result < 0 || (descriptor.revents & (POLLERR | POLLHUP | POLLNVAL))) break;
         cec_ask(input);
+        cec_claim(input);
+        cec_remember(input);
         if (result == 0) continue;
         if (descriptor.revents & POLLPRI) {
             struct cec_event event;
@@ -204,7 +267,9 @@ static int cec_thread(void *context) {
                 ++input->heard;
                 fprintf(stderr, "FOS_CEC_HEARD %02x %02x %02x\n", message.msg[0], message.msg[1], message.len > 2 ? message.msg[2] : 0);
             }
-            if (cec_answer(input, &message, &answer) && ioctl(input->fd, CEC_TRANSMIT, &answer) != 0)
+            bool reply = cec_answer(input, &message, &answer);
+            if (reply && answer.msg[1] == CEC_MSG_ACTIVE_SOURCE) reply = !cec_show(input);
+            if (reply && ioctl(input->fd, CEC_TRANSMIT, &answer) != 0)
                 fprintf(stderr, "FOS_CEC_ANSWER_FAILED %s\n", strerror(errno));
             if (message.len < 3 ||
                 message.msg[1] != CEC_MSG_USER_CONTROL_PRESSED) continue;
@@ -257,12 +322,16 @@ static bool cec_start(CecInput *input, const char *path) {
     if (ioctl(input->fd, CEC_ADAP_G_LOG_ADDRS, &addresses) != 0) goto fail;
     if (addresses.num_log_addrs > 0) {
         // Do not replace another application or generate duplicate kernel RC input.
-        if (strncmp(addresses.osd_name, "FOS TV", sizeof(addresses.osd_name)) != 0 ||
-            (addresses.flags & CEC_LOG_ADDRS_FL_ALLOW_RC_PASSTHRU)) goto fail;
-    } else {
+        if (strncmp(addresses.osd_name, "FOS TV", sizeof(addresses.osd_name)) != 0) goto fail;
+        /* Left by an earlier shell. Start over, so that the TV meets this device again. */
+        struct cec_log_addrs clear = {0};
+        if (ioctl(input->fd, CEC_ADAP_S_LOG_ADDRS, &clear) != 0) goto fail;
+        memset(&addresses, 0, sizeof(addresses));
+    }
+    {
         addresses.cec_version = CEC_OP_CEC_VERSION_1_4;
         addresses.num_log_addrs = 1;
-        addresses.vendor_id = CEC_VENDOR_ID_NONE;
+        addresses.vendor_id = 0xd83add; /* Raspberry Pi. Some TVs ignore a device without one. */
         addresses.primary_device_type[0] = CEC_OP_PRIM_DEVTYPE_PLAYBACK;
         addresses.log_addr_type[0] = CEC_LOG_ADDR_TYPE_PLAYBACK;
         addresses.all_device_types[0] = CEC_OP_ALL_DEVTYPE_PLAYBACK;

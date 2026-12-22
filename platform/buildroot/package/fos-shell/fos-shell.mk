@@ -6,7 +6,7 @@ FOS_SHELL_PKG_MODULES = sdl2 SDL2_ttf dbus-1 zlib alsa
 
 ifeq ($(BR2_PACKAGE_FOS_SHELL_MEDIA),y)
 FOS_SHELL_DEPENDENCIES += gstreamer1 gst1-plugins-base gst1-plugins-good gst1-plugins-bad gst1-libav
-FOS_SHELL_PKG_MODULES += gstreamer-1.0 gstreamer-app-1.0 gstreamer-video-1.0
+FOS_SHELL_PKG_MODULES += gstreamer-1.0 gstreamer-app-1.0 gstreamer-video-1.0 gstreamer-allocators-1.0 libdrm
 FOS_SHELL_CPPFLAGS = -DFOS_HAVE_GSTREAMER
 endif
 

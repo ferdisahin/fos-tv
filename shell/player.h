@@ -16,6 +16,7 @@
 #include <gst/video/video.h>
 #include <gst/video/videooverlay.h>
 #endif
+#include "screen_video.h"
 
 #define PLAYER_TRACKS 16
 #define PLAYER_CUES 768
@@ -46,6 +47,7 @@ typedef struct {
     bool hardware_candidates;
     bool hardware_decoder;
     bool direct;
+    bool layered;    /* The film has a layer of the display for itself, below the interface. */
     bool network;
     bool live;      /* The source sets the pace, so it must not be paused to fill a buffer. */
     bool buffering;
@@ -89,6 +91,12 @@ typedef struct {
     GstElement *sink;
     GstElement *text_sink;
     GstSample *arrived; /* A picture that is due now. */
+    GstSample *shown;   /* The graphics chip may still read it. */
+    bool uncopied;
+    bool retry_copy;
+    bool offered;       /* The decoder may hand over pictures without a copy. */
+    int transfer;       /* 1 HDR10, 2 HLG. */
+    GstVideoColorimetry colours; /* What the file says. The decoder does not pass it on. */
     GstBus *bus;
 #endif
 } Player;
@@ -100,12 +108,18 @@ static char player_audio_device[96];
 static unsigned player_stream_bitrate;
 static char player_stream_agent[256];
 
+/* The next start must not use pictures without a copy, because that failed for this file. */
+static bool player_plain;
+
 static void player_stop(Player *player) {
 #ifdef FOS_HAVE_GSTREAMER
     if (player->frames > 0)
-        fprintf(stderr, "FOS_PLAYBACK pictures=%d skipped=%d fps=%.3f size=%dx%d upload_ms=%.1f\n", player->frames, player->skipped,
-                player->pace > 0 ? 1 / player->pace : 0, player->width, player->height, player->upload_ms / player->frames);
+        fprintf(stderr, "FOS_PLAYBACK pictures=%d skipped=%d fps=%.3f size=%dx%d upload_ms=%.1f copied=%s layer=%s hdr=%d\n", player->frames, player->skipped,
+                player->pace > 0 ? 1 / player->pace : 0, player->width, player->height, player->upload_ms / player->frames,
+                player->uncopied ? "no" : "yes", player->layered ? "yes" : "no", player->transfer);
     if (player->arrived) gst_sample_unref(player->arrived);
+    if (player->layered) screen_video_hide();
+    if (player->shown) gst_sample_unref(player->shown);
     if (player->pipeline) gst_element_set_state(player->pipeline, GST_STATE_NULL);
     if (player->bus) gst_object_unref(player->bus);
     if (player->sink) gst_object_unref(player->sink);
@@ -272,6 +286,37 @@ static void player_element_setup(GstElement *pipeline, GstElement *element, gpoi
     gst_object_unref(pad);
 }
 
+/* Tell the decoder that pictures may have a layout of their own in memory. */
+static GstPadProbeReturn player_layout(GstPad *pad, GstPadProbeInfo *info, gpointer context) {
+    (void)pad;
+    (void)context;
+    GstQuery *query = GST_PAD_PROBE_INFO_QUERY(info);
+    if (GST_QUERY_TYPE(query) != GST_QUERY_ALLOCATION) return GST_PAD_PROBE_OK;
+    gst_query_add_allocation_meta(query, GST_VIDEO_META_API_TYPE, NULL);
+    return GST_PAD_PROBE_HANDLED;
+}
+
+/* Some files only say a part about the colours, which hides what the film itself says. */
+static GstPadProbeReturn player_colours(GstPad *pad, GstPadProbeInfo *info, gpointer context) {
+    (void)pad;
+    (void)context;
+    GstEvent *event = GST_PAD_PROBE_INFO_EVENT(info);
+    if (GST_EVENT_TYPE(event) != GST_EVENT_CAPS) return GST_PAD_PROBE_OK;
+    GstCaps *caps;
+    GstVideoColorimetry colours;
+    gst_event_parse_caps(event, &caps);
+    const char *value = gst_structure_get_string(gst_caps_get_structure(caps, 0), "colorimetry");
+    if (!value || (gst_video_colorimetry_from_string(&colours, value) && colours.transfer != GST_VIDEO_TRANSFER_UNKNOWN)) return GST_PAD_PROBE_OK;
+    caps = gst_caps_copy(caps);
+    gst_structure_remove_field(gst_caps_get_structure(caps, 0), "colorimetry");
+    GstEvent *changed = gst_event_new_caps(caps);
+    gst_event_set_seqnum(changed, gst_event_get_seqnum(event));
+    gst_caps_unref(caps);
+    gst_event_unref(event);
+    GST_PAD_PROBE_INFO_DATA(info) = changed;
+    return GST_PAD_PROBE_OK;
+}
+
 static bool player_decoder_policy(bool software_only) {
     const char *names[] = {"v4l2h264dec", "v4l2slh264dec", "v4l2slh265dec", "v4l2h265dec"};
     bool found = false;
@@ -303,6 +348,12 @@ static void player_refresh_decoder(Player *player) {
             const char *name = gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory));
             if (name && strcmp(player->decoder, name) != 0) {
                 snprintf(player->decoder, sizeof(player->decoder), "%.95s", name);
+                GstPad *pad = gst_element_get_static_pad(element, "sink");
+                GstCaps *caps = pad ? gst_pad_get_current_caps(pad) : NULL;
+                const char *colours = caps ? gst_structure_get_string(gst_caps_get_structure(caps, 0), "colorimetry") : NULL;
+                if (colours) gst_video_colorimetry_from_string(&player->colours, colours);
+                if (caps) gst_caps_unref(caps);
+                if (pad) gst_object_unref(pad);
                 player->hardware_decoder = strncmp(name, "v4l2", 4) == 0;
                 fprintf(stderr, "FOS_VIDEO_DECODER factory=%s hardware=%s\n",
                         player->decoder, player->hardware_decoder ? "yes" : "no");
@@ -368,6 +419,11 @@ static void player_element_added(GstBin *bin, GstBin *parent, GstElement *elemen
     GstElementFactory *factory = gst_element_get_factory(element);
     if (factory && strcmp(GST_OBJECT_NAME(factory), "input-selector") == 0)
         g_signal_connect(element, "pad-added", G_CALLBACK(player_stream_added), data);
+    if (factory && (strcmp(GST_OBJECT_NAME(factory), "h265parse") == 0 || strcmp(GST_OBJECT_NAME(factory), "h264parse") == 0)) {
+        GstPad *pad = gst_element_get_static_pad(element, "sink");
+        gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM, player_colours, NULL, NULL);
+        gst_object_unref(pad);
+    }
 }
 #endif
 
@@ -425,12 +481,17 @@ static bool player_start_mode(Player *player, const char *path, const char *titl
                                                player->max_width, player->max_height * 5 / 6);
         fprintf(stderr, "FOS_VIDEO_OUTPUT kmssink fd=%d connector=%d\n", drm_fd, connector_id);
     } else {
-        char cap_string[192];
-        snprintf(cap_string, sizeof(cap_string), "video/x-raw,format=(string){NV12,I420},width=(int)[1,%d],height=(int)[1,%d]",
+        char cap_string[320];
+        player->offered = gpu_video.ready && !software_only && !player_plain;
+        snprintf(cap_string, sizeof(cap_string), "%svideo/x-raw,format=(string){NV12,I420},width=(int)[1,%d],height=(int)[1,%d]",
+                 player->offered ? "video/x-raw(memory:DMABuf),format=(string)DMA_DRM,width=(int)[1,4096],height=(int)[1,2304];" : "",
                  player->max_width, player->max_height);
         GstCaps *caps = gst_caps_from_string(cap_string);
         gst_app_sink_set_caps(GST_APP_SINK(player->sink), caps);
         gst_caps_unref(caps);
+        GstPad *pad = gst_element_get_static_pad(player->sink, "sink");
+        gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_QUERY_DOWNSTREAM | GST_PAD_PROBE_TYPE_PUSH, player_layout, NULL, NULL);
+        gst_object_unref(pad);
         gst_app_sink_set_max_buffers(GST_APP_SINK(player->sink), 2);
         gst_app_sink_set_drop(GST_APP_SINK(player->sink), TRUE);
         g_object_set(player->sink, "sync", TRUE, "enable-last-sample", FALSE, NULL);
@@ -439,7 +500,7 @@ static bool player_start_mode(Player *player, const char *path, const char *titl
     g_free(uri);
     if (player->network) {
         /* Live channels are shown without subtitles. */
-        gst_util_set_object_arg(G_OBJECT(player->pipeline), "flags", "soft-colorbalance+soft-volume+audio+video");
+        gst_util_set_object_arg(G_OBJECT(player->pipeline), "flags", "soft-volume+audio+video");
         g_signal_connect(player->pipeline, "source-setup", G_CALLBACK(player_source_setup), NULL);
         g_signal_connect(player->pipeline, "element-setup", G_CALLBACK(player_element_setup),
                          GUINT_TO_POINTER(player_stream_bitrate));
@@ -456,7 +517,7 @@ static bool player_start_mode(Player *player, const char *path, const char *titl
             g_signal_connect(player->pipeline, "deep-element-added", G_CALLBACK(player_element_added), player);
         }
         gst_util_set_object_arg(G_OBJECT(player->pipeline), "flags",
-                                player->text_sink ? "soft-colorbalance+soft-volume+audio+video+text" : "soft-colorbalance+soft-volume+audio+video");
+                                player->text_sink ? "soft-volume+audio+video+text" : "soft-volume+audio+video");
     }
 
     // A virtual display transports video only. A physical TV uses the system audio sink.
@@ -656,11 +717,54 @@ static bool player_choose_text(Player *player, int index) {
 }
 
 #ifdef FOS_HAVE_GSTREAMER
-static bool player_sample(Player *player, SDL_Renderer *renderer, GstSample *sample) {
+/* The picture stays in the memory of the decoder. */
+static bool player_uncopied(Player *player, SDL_Renderer *renderer, const GstVideoInfoDmaDrm *drm, GstSample *sample) {
+    const GstVideoInfo *info = &drm->vinfo;
+    int width, height, par_n = GST_VIDEO_INFO_PAR_N(info), par_d = GST_VIDEO_INFO_PAR_D(info);
+    gpu_video_size(GST_VIDEO_INFO_WIDTH(info), GST_VIDEO_INFO_HEIGHT(info), &width, &height);
+    player->aspect = (double)GST_VIDEO_INFO_WIDTH(info) / GST_VIDEO_INFO_HEIGHT(info) * (par_n > 0 && par_d > 0 ? (double)par_n / par_d : 1.0);
+    GstVideoTransferFunction transfer = info->colorimetry.transfer;
+    player->transfer = transfer == GST_VIDEO_TRANSFER_SMPTE2084 ? 1 : transfer == GST_VIDEO_TRANSFER_ARIB_STD_B67 ? 2 : 0;
+    /* HLG also looks right on a normal TV. */
+    if (!player->network && (player->layered || !player->frames) && width < GST_VIDEO_INFO_WIDTH(info)) {
+        player->layered = screen_video_show(drm, gst_sample_get_buffer(sample), player->aspect, player->transfer == 1);
+        if (!player->layered) screen_video_hide();
+        width = player->layered ? width * 2 / 3 : width;
+        height = player->layered ? height * 2 / 3 : height;
+    }
+    if (!player->texture || player->width != width || player->height != height || player->pixel_format != SDL_PIXELFORMAT_ABGR8888) {
+        if (player->texture) SDL_DestroyTexture(player->texture);
+        player->texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET, width, height);
+        if (player->texture) SDL_SetTextureBlendMode(player->texture, SDL_BLENDMODE_NONE);
+        player->width = width;
+        player->height = height;
+        player->pixel_format = SDL_PIXELFORMAT_ABGR8888;
+    }
+    if (!player->texture || (!player->layered && !gpu_video_draw(renderer, player->texture, drm, gst_sample_get_buffer(sample), player->transfer))) {
+        char *format = gst_video_dma_drm_fourcc_to_string(drm->drm_fourcc, drm->drm_modifier);
+        fprintf(stderr, "FOS_GPU_VIDEO_FAILED format=%s\n", format ? format : "?");
+        g_free(format);
+        gpu_video.ready = false;
+        player->retry_copy = true;
+        return false;
+    }
+    if (player->shown) gst_sample_unref(player->shown);
+    player->shown = gst_sample_ref(sample);
+    player->uncopied = true;
+    return true;
+}
+
+/* A film in a layer of its own is only drawn for the remote display. */
+static void player_picture(Player *player, SDL_Renderer *renderer) {
+    GstVideoInfoDmaDrm drm;
+    if (!player->layered || !player->shown || !player->texture || !gst_video_info_dma_drm_from_caps(&drm, gst_sample_get_caps(player->shown))) return;
+    if (player->colours.transfer != GST_VIDEO_TRANSFER_UNKNOWN) drm.vinfo.colorimetry = player->colours;
+    gpu_video_draw(renderer, player->texture, &drm, gst_sample_get_buffer(player->shown), player->transfer);
+}
+
+static bool player_copied(Player *player, SDL_Renderer *renderer, const GstCaps *caps, GstBuffer *buffer) {
     GstVideoInfo info;
-    GstCaps *caps = gst_sample_get_caps(sample);
-    GstBuffer *buffer = gst_sample_get_buffer(sample);
-    if (!caps || !buffer || !gst_video_info_from_caps(&info, caps)) return false;
+    if (!gst_video_info_from_caps(&info, caps)) return false;
     GstVideoFormat format = GST_VIDEO_INFO_FORMAT(&info);
     if (format != GST_VIDEO_FORMAT_I420 && format != GST_VIDEO_FORMAT_NV12) return false;
     Uint32 pixel_format = format == GST_VIDEO_FORMAT_NV12 ? SDL_PIXELFORMAT_NV12 : SDL_PIXELFORMAT_IYUV;
@@ -678,7 +782,6 @@ static bool player_sample(Player *player, SDL_Renderer *renderer, GstSample *sam
     int par_n = GST_VIDEO_INFO_PAR_N(&info), par_d = GST_VIDEO_INFO_PAR_D(&info);
     player->aspect = (double)width / height * (par_n > 0 && par_d > 0 ? (double)par_n / par_d : 1.0);
     bool ok = false;
-    Uint64 begin = SDL_GetPerformanceCounter();
     if (player->texture && format == GST_VIDEO_FORMAT_NV12) {
         ok = SDL_UpdateNVTexture(player->texture, NULL,
             GST_VIDEO_FRAME_PLANE_DATA(&frame, 0), GST_VIDEO_FRAME_PLANE_STRIDE(&frame, 0),
@@ -690,6 +793,26 @@ static bool player_sample(Player *player, SDL_Renderer *renderer, GstSample *sam
             GST_VIDEO_FRAME_PLANE_DATA(&frame, 2), GST_VIDEO_FRAME_PLANE_STRIDE(&frame, 2)) == 0;
     }
     gst_video_frame_unmap(&frame);
+    return ok;
+}
+
+static bool player_sample(Player *player, SDL_Renderer *renderer, GstSample *sample) {
+    GstVideoInfoDmaDrm drm;
+    GstCaps *caps = gst_sample_get_caps(sample);
+    GstBuffer *buffer = gst_sample_get_buffer(sample);
+    if (!caps || !buffer) return false;
+    Uint64 begin = SDL_GetPerformanceCounter();
+    bool uncopied = gst_video_is_dma_drm_caps(caps);
+    if (uncopied && !gst_video_info_dma_drm_from_caps(&drm, caps)) return false;
+    if (uncopied && !player->frames && player->colours.transfer == GST_VIDEO_TRANSFER_UNKNOWN) {
+        /* The decoder may have been found before it knew the film. */
+        player->decoder[0] = '\0';
+        player_refresh_decoder(player);
+    }
+    if (uncopied && player->colours.transfer != GST_VIDEO_TRANSFER_UNKNOWN) drm.vinfo.colorimetry = player->colours;
+    bool ok = uncopied ?
+        player_uncopied(player, renderer, &drm, sample) :
+        player_copied(player, renderer, caps, buffer);
     player->upload_ms += (double)(SDL_GetPerformanceCounter() - begin) * 1000.0 / SDL_GetPerformanceFrequency();
     const GstSegment *segment = gst_sample_get_segment(sample);
     if (segment && segment->format == GST_FORMAT_TIME && GST_BUFFER_PTS_IS_VALID(buffer)) {
@@ -726,7 +849,7 @@ static bool player_wait(Player *player, int milliseconds) {
 static bool player_poll(Player *player, SDL_Renderer *renderer) {
     if (!player->active || player->failed) return false;
 #ifdef FOS_HAVE_GSTREAMER
-    bool changed = false, retry_software = false, retry_display = false;
+    bool changed = false, retry_copy = player->retry_copy, retry_software = false, retry_display = false;
     GstMessage *message;
     for (int i = 0; i < 32 && player->bus && (message = gst_bus_pop(player->bus)); ++i) {
         switch (GST_MESSAGE_TYPE(message)) {
@@ -740,7 +863,12 @@ static bool player_poll(Player *player, SDL_Renderer *renderer) {
                 bool unreachable = player->network && error && error->domain == GST_RESOURCE_ERROR && !player->decoder[0];
                 retry_display = retry_display && !unreachable;
                 retry_software = !retry_display && !unreachable && !player->software_only && player->hardware_candidates && player->frames == 0;
-                if (retry_display || retry_software)
+                /* The decoder may work when its pictures are copied. */
+                if (retry_software && player->offered) {
+                    retry_software = false;
+                    retry_copy = true;
+                }
+                if (retry_display || retry_software || retry_copy)
                     fprintf(stderr, "FOS_VIDEO_FALLBACK %s\n", error ? error->message : "decoder error");
                 else
                     player_error(player, error ? error->message : "Medya oynatma hatası.");
@@ -777,9 +905,9 @@ static bool player_poll(Player *player, SDL_Renderer *renderer) {
                 break;
         }
         gst_message_unref(message);
-        if (retry_software || retry_display) break;
+        if (retry_software || retry_display || retry_copy) break;
     }
-    if (retry_software || retry_display) {
+    if (retry_software || retry_display || retry_copy) {
         char path[PATH_MAX], title[256];
         snprintf(path, sizeof(path), "%s", player->path);
         snprintf(title, sizeof(title), "%s", player->title);
@@ -789,7 +917,9 @@ static bool player_poll(Player *player, SDL_Renderer *renderer) {
         bool software = player->software_only || retry_software;
         int volume = player->volume;
         bool muted = player->muted;
+        player_plain = retry_copy;
         player_start_mode(player, path, title, silent, max_width, max_height, software, -1, -1);
+        player_plain = false;
         player_set_volume(player, volume, muted);
         return true;
     }
@@ -801,7 +931,9 @@ static bool player_poll(Player *player, SDL_Renderer *renderer) {
         player->arrived = NULL;
         if (sample) {
             if (!player->decoder[0]) player_refresh_decoder(player);
-            changed = player_sample(player, renderer, sample) || changed;
+            bool first = !player->frames || player->seeking, drawn = player_sample(player, renderer, sample);
+            /* The interface stays as it is while a film runs in its own layer. */
+            changed = changed || (drawn && (first || !player->layered));
             player->seeking = false;
             gst_sample_unref(sample);
         }

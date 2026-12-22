@@ -318,6 +318,10 @@ typedef struct {
     char notice[160];
     Uint64 notice_until;
     Uint64 last_input;
+    SDL_Texture *layer;    /* The interface above a film that has a display layer of its own. */
+    bool layer_ready;
+    bool layer_controls;
+    bool layering;
     bool saver;
     Uint64 sleep_at;
     bool sleep_warned;
@@ -414,6 +418,8 @@ static bool handle_key(Shell *shell, SDL_Keycode key);
 #include "live_ui.h"
 #include "film_ui.h"
 
+static bool controls_visible(Shell *shell);
+
 static void draw_screen(Shell *shell) {
     if (shell->saver) draw_saver(shell);
     else if (shell->player.active) draw_player(shell);
@@ -423,6 +429,45 @@ static void draw_screen(Shell *shell) {
         draw_notice(shell);
     }
 }
+
+#ifdef FOS_HAVE_GSTREAMER
+/* A film with a layer of its own: only draw what is above it. */
+static void layer_draw(Shell *shell) {
+    SDL_Renderer *renderer = shell->renderer;
+    if (!shell->layer) {
+        shell->layer = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET, screen_video.width, screen_video.height);
+        if (!shell->layer) return;
+    }
+    if (!shell->layer_ready) {
+        /* The menu below shows beside a film that does not fill the screen. */
+        SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+        SDL_RenderClear(renderer);
+        SDL_RenderPresent(renderer);
+        shell->layer_ready = true;
+    }
+    shell->layer_controls = controls_visible(shell);
+    if (SDL_SetRenderTarget(renderer, shell->layer) != 0) return;
+    SDL_RenderSetScale(renderer, (float)screen_video.width / UI_WIDTH, (float)screen_video.height / UI_HEIGHT);
+    SDL_SetRenderDrawColor(renderer, 0, 0, 0, 0);
+    SDL_RenderClear(renderer);
+    shell->layering = true;
+    draw_screen(shell);
+    shell->layering = false;
+    SDL_SetRenderTarget(renderer, NULL);
+    bool subtitle = shell->film.choice >= 0 && shell->film.shown[0];
+    if (!shell->layer_controls && !subtitle && !shell->film.panel && !shell->dialog.kind && !shell->notice[0]) screen_layer_hide();
+    else screen_layer_show(renderer, shell->layer);
+}
+
+/* Whether something above the film changed with the time. */
+static bool layer_due(Shell *shell) {
+    char value[sizeof(shell->film.shown)];
+    if (shell->layer_controls != controls_visible(shell)) return true;
+    if (shell->film.choice < 0) return false;
+    subtitle_now(shell, value, sizeof(value));
+    return strcmp(value, shell->film.shown) != 0;
+}
+#endif
 
 static bool mirror_due(Shell *shell) {
     RemoteDisplay *remote = &shell->remote;
@@ -438,6 +483,9 @@ static void mirror_draw(Shell *shell) {
     if (!remote->copy) remote->copy = SDL_CreateTexture(shell->renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, UI_WIDTH, UI_HEIGHT);
     remote->pending = false;
     remote->copied_at = begin;
+#ifdef FOS_HAVE_GSTREAMER
+    player_picture(&shell->player, shell->renderer);
+#endif
     if (!remote->copy || SDL_SetRenderTarget(shell->renderer, remote->copy) != 0) return;
     draw_screen(shell);
     bool read = SDL_RenderReadPixels(shell->renderer, NULL, surface->format->format, surface->pixels, surface->pitch) == 0;
@@ -453,6 +501,15 @@ static void draw(Shell *shell, const char *snapshot) {
     SDL_Renderer *renderer = shell->renderer;
     if (shell->page == PAGE_SETTINGS && !shell->player.active) settings_build(shell);
     motion_step(shell, !shell->animating || shell->lite || shell->self_test);
+#ifdef FOS_HAVE_GSTREAMER
+    if (shell->player.layered && !snapshot) {
+        layer_draw(shell);
+        if (shell->remote.mirror) shell->remote.pending = true;
+        shell->last_frame_ms = (double)(SDL_GetPerformanceCounter() - begin) * 1000.0 / SDL_GetPerformanceFrequency();
+        return;
+    }
+    shell->layer_ready = false;
+#endif
     draw_screen(shell);
 
     if (snapshot) {
@@ -814,7 +871,12 @@ static int init(Shell *shell, bool self_test, bool remote_mode) {
         if (self_test || (force_software && strcmp(force_software, "1") == 0)) {
             shell->renderer = SDL_CreateRenderer(shell->window, -1, SDL_RENDERER_SOFTWARE);
         } else {
+            /* Films need OpenGL ES, see gpu_video.h. */
+            if (smooth) SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengles2");
             shell->renderer = SDL_CreateRenderer(shell->window, -1, SDL_RENDERER_ACCELERATED);
+#ifdef FOS_HAVE_GSTREAMER
+            if (shell->renderer && smooth && gpu_video_open(shell->renderer)) screen_video_open(shell->window);
+#endif
             if (!shell->renderer) shell->renderer = SDL_CreateRenderer(shell->window, -1, SDL_RENDERER_SOFTWARE);
         }
     }
@@ -867,6 +929,11 @@ static void cleanup(Shell *shell) {
     }
     art_close(&shell->art);
     if (shell->remote.copy) SDL_DestroyTexture(shell->remote.copy);
+    if (shell->layer) SDL_DestroyTexture(shell->layer);
+#ifdef FOS_HAVE_GSTREAMER
+    screen_video_close();
+    gpu_video_close();
+#endif
     if (shell->renderer) SDL_DestroyRenderer(shell->renderer);
     if (shell->window) SDL_DestroyWindow(shell->window);
     remote_close(&shell->remote);
@@ -1271,6 +1338,12 @@ int main(int argc, char **argv) {
             /* The position is only worth a picture while it is on the screen. */
             redraw = redraw || (shell.player.ticked && controls_visible(&shell));
             redraw = playback_tick(&shell) || redraw;
+#ifdef FOS_HAVE_GSTREAMER
+            if (shell.player.layered) {
+                redraw = redraw || layer_due(&shell);
+                if (shell.remote.mirror) shell.remote.pending = true;
+            }
+#endif
             redraw = tv_tick(&shell) || redraw;
         }
         if (playing && !shell.player.active) sounds_hold(&shell.sounds, false);

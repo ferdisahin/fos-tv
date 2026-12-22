@@ -702,15 +702,21 @@ static void film_decide(Shell *shell) {
     if (choice >= 0) subtitle_choose(shell, choice);
 }
 
+/* The text for this moment. */
+static void subtitle_now(Shell *shell, char *value, size_t size) {
+    FilmUi *film = &shell->film;
+    if (film->choice < film->file_count) subtitles_at(&film->subtitles, shell->player.clock - film->delay, value, size);
+    else {
+        player_cue(&shell->player, shell->player.clock - film->delay, value, size);
+        subtitle_clean(value);
+    }
+}
+
 static void draw_subtitles(Shell *shell, bool raised) {
     FilmUi *film = &shell->film;
     if (film->choice < 0) return;
     char value[sizeof(film->shown)];
-    if (film->choice < film->file_count) subtitles_at(&film->subtitles, shell->player.clock - film->delay, value, sizeof(value));
-    else {
-        player_cue(&shell->player, shell->player.clock - film->delay, value, sizeof(value));
-        subtitle_clean(value);
-    }
+    subtitle_now(shell, value, sizeof(value));
     int size = (int)lroundf((float)subtitle_sizes[film->size] * shell->art.scale), outline = size / 14 + 1;
     if (!film->subtitle_font || film->font_size != size) {
         if (film->subtitle_font) TTF_CloseFont(film->subtitle_font);

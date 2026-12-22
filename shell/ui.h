@@ -606,8 +606,8 @@ static void draw_player(Shell *shell) {
     Player *player = &shell->player;
     SDL_Renderer *renderer = shell->renderer;
     const SDL_Color black = {0, 0, 0, 255}, bar = {12, 12, 15, 255};
-    fill(renderer, 0, 0, UI_WIDTH, UI_HEIGHT, black);
-    if (player->texture && player->width > 0 && player->height > 0) {
+    if (!shell->layering) fill(renderer, 0, 0, UI_WIDTH, UI_HEIGHT, black);
+    if (!shell->layering && player->texture && player->width > 0 && player->height > 0) {
         double ratio = player->aspect > 0 ? player->aspect : (double)player->width / player->height;
         int width = UI_WIDTH, height = (int)(width / ratio);
         if (height > UI_HEIGHT) {
