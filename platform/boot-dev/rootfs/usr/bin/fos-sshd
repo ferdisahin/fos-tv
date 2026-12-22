@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export LD_LIBRARY_PATH=/usr/lib/aarch64-linux-gnu:/usr/lib
+exec /usr/sbin/dropbear -R -F -E -s -w -k -p 22 -P /run/dropbear.pid

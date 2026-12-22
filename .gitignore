@@ -1,0 +1,40 @@
+# Native and cross-compiled outputs
+/fos-shell
+/fos-shell.new
+/fos-remote-server
+/fos-remote-server.new
+/build/
+/out/
+/output/
+/outputs/
+*.o
+*.a
+*.so
+*.img
+*.img.*
+*.tar.gz
+*.tar.xz
+*.qcow2
+*.log
+
+# Per-device provisioning and credentials
+.env
+.env.*
+*.key
+*.pem
+*.pass
+authorized_keys
+*known_hosts*
+*host_key
+dev-key.pub
+/private/
+/provisioning/
+
+# Local tooling
+__pycache__/
+*.py[cod]
+.DS_Store
+/fos-stage/
+/fos-stage.tar.gz
+/fos-stage.tar
+*.img.sha256

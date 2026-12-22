@@ -1,0 +1,26 @@
+CC ?= cc
+CFLAGS ?= -O2 -Wall -Wextra -Werror
+CPPFLAGS += $(shell pkg-config --cflags sdl2 SDL2_ttf)
+LDLIBS += $(shell pkg-config --libs sdl2 SDL2_ttf)
+GST_PACKAGES = gstreamer-1.0 gstreamer-app-1.0 gstreamer-video-1.0
+WITH_MEDIA ?= $(shell pkg-config --exists $(GST_PACKAGES) && echo 1 || echo 0)
+ifeq ($(WITH_MEDIA),1)
+CPPFLAGS += -DFOS_HAVE_GSTREAMER $(shell pkg-config --cflags $(GST_PACKAGES))
+LDLIBS += $(shell pkg-config --libs $(GST_PACKAGES))
+endif
+
+fos-shell: shell/main.c shell/system.h shell/library.h shell/player.h shell/remote_client.h shell/remote_protocol.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) $< -o $@.new $(LDLIBS)
+	mv $@.new $@
+
+VNC_CPPFLAGS ?= $(shell pkg-config --cflags libvncserver 2>/dev/null)
+VNC_LIBS ?= $(shell pkg-config --libs libvncserver 2>/dev/null)
+
+fos-remote-server: shell/remote_server.c shell/remote_protocol.h
+	$(CC) $(VNC_CPPFLAGS) $(CFLAGS) $< -o $@.new $(VNC_LIBS)
+	mv $@.new $@
+
+test: fos-shell
+	./fos-shell --self-test
+
+.PHONY: test

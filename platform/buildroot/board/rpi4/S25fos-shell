@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+PIDFILE=/run/fos-shell.pid
+case "${1:-}" in
+    start)
+        echo 'Starting FOS TV shell'
+        start-stop-daemon -S -b -m -p "$PIDFILE" -x /usr/libexec/fos-display
+        ;;
+    stop)
+        start-stop-daemon -K -p "$PIDFILE" || true
+        rm -f "$PIDFILE"
+        ;;
+    restart)
+        "$0" stop
+        "$0" start
+        ;;
+    *)
+        echo "Usage: $0 {start|stop|restart}" >&2
+        exit 1
+        ;;
+esac

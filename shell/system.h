@@ -1,0 +1,168 @@
+#ifndef FOS_SYSTEM_H
+#define FOS_SYSTEM_H
+
+#include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <sys/utsname.h>
+#include <unistd.h>
+
+typedef enum {
+    PERFORMANCE_AUTO,
+    PERFORMANCE_LITE,
+    PERFORMANCE_STANDARD,
+    PERFORMANCE_COUNT
+} PerformancePreference;
+
+typedef struct {
+    char model[128];
+    char kernel[128];
+    char address[INET_ADDRSTRLEN];
+    char interface_name[32];
+    long memory_total_mb;
+    long memory_available_mb;
+    double temperature_c;
+    double uptime_s;
+    double storage_total_gb;
+    double storage_available_gb;
+} SystemInfo;
+
+static void system_read(SystemInfo *info) {
+    memset(info, 0, sizeof(*info));
+    snprintf(info->model, sizeof(info->model), "Linux cihazı");
+    snprintf(info->kernel, sizeof(info->kernel), "Linux");
+    snprintf(info->address, sizeof(info->address), "Bağlı değil");
+    info->temperature_c = -1;
+    info->uptime_s = -1;
+    info->storage_available_gb = -1;
+
+    FILE *file = fopen("/proc/device-tree/model", "rb");
+    if (file) {
+        size_t length = fread(info->model, 1, sizeof(info->model) - 1, file);
+        info->model[length] = '\0';
+        fclose(file);
+    }
+    struct utsname uts;
+    if (uname(&uts) == 0) snprintf(info->kernel, sizeof(info->kernel), "%.100s", uts.release);
+
+    file = fopen("/proc/meminfo", "r");
+    if (file) {
+        char line[160];
+        long free_kb = 0, available_kb = -1, total_kb = 0;
+        while (fgets(line, sizeof(line), file)) {
+            long value;
+            if (sscanf(line, "MemTotal: %ld kB", &value) == 1) total_kb = value;
+            else if (sscanf(line, "MemAvailable: %ld kB", &value) == 1) available_kb = value;
+            else if (sscanf(line, "MemFree: %ld kB", &value) == 1) free_kb = value;
+        }
+        info->memory_total_mb = total_kb / 1024;
+        info->memory_available_mb = (available_kb >= 0 ? available_kb : free_kb) / 1024;
+        fclose(file);
+    }
+
+    file = fopen("/sys/class/thermal/thermal_zone0/temp", "r");
+    if (file) {
+        long milli_c;
+        if (fscanf(file, "%ld", &milli_c) == 1) info->temperature_c = milli_c / 1000.0;
+        fclose(file);
+    }
+    file = fopen("/proc/uptime", "r");
+    if (file) {
+        if (fscanf(file, "%lf", &info->uptime_s) != 1) info->uptime_s = -1;
+        fclose(file);
+    }
+
+    struct statvfs storage;
+    if (statvfs("/", &storage) == 0) {
+        info->storage_total_gb = (double)storage.f_blocks * storage.f_frsize / 1e9;
+        info->storage_available_gb = (double)storage.f_bavail * storage.f_frsize / 1e9;
+    }
+
+    struct ifaddrs *interfaces;
+    if (getifaddrs(&interfaces) == 0) {
+        for (struct ifaddrs *entry = interfaces; entry; entry = entry->ifa_next) {
+            if (!entry->ifa_addr || entry->ifa_addr->sa_family != AF_INET || strcmp(entry->ifa_name, "lo") == 0)
+                continue;
+            struct sockaddr_in *ipv4 = (struct sockaddr_in *)entry->ifa_addr;
+            if (inet_ntop(AF_INET, &ipv4->sin_addr, info->address, sizeof(info->address))) {
+                snprintf(info->interface_name, sizeof(info->interface_name), "%.31s", entry->ifa_name);
+                break;
+            }
+        }
+        freeifaddrs(interfaces);
+    }
+}
+
+static bool settings_directory(char *path, size_t length, bool create) {
+    const char *override = getenv("FOS_SETTINGS_DIR");
+    const char *config = getenv("XDG_CONFIG_HOME");
+    const char *home = getenv("HOME");
+    char parent[PATH_MAX];
+
+    if (override && *override) {
+        if (snprintf(path, length, "%s", override) >= (int)length) return false;
+    } else {
+        if (config && *config) {
+            if (snprintf(parent, sizeof(parent), "%s", config) >= (int)sizeof(parent)) return false;
+        } else {
+            if (!home || !*home) home = "/root";
+            if (snprintf(parent, sizeof(parent), "%s/.config", home) >= (int)sizeof(parent)) return false;
+        }
+        if (create) mkdir(parent, 0700);
+        if (snprintf(path, length, "%s/fos-tv", parent) >= (int)length) return false;
+    }
+    if (create) mkdir(path, 0700);
+    return true;
+}
+
+static PerformancePreference settings_load(void) {
+    char directory[PATH_MAX], path[PATH_MAX];
+    if (!settings_directory(directory, sizeof(directory), false) ||
+        snprintf(path, sizeof(path), "%s/performance", directory) >= (int)sizeof(path)) return PERFORMANCE_AUTO;
+
+    FILE *file = fopen(path, "r");
+    if (!file) return PERFORMANCE_AUTO;
+    int value;
+    bool valid = fscanf(file, "%d", &value) == 1 && value >= 0 && value < PERFORMANCE_COUNT;
+    fclose(file);
+    return valid ? (PerformancePreference)value : PERFORMANCE_AUTO;
+}
+
+static bool settings_save(PerformancePreference preference) {
+    char directory[PATH_MAX], path[PATH_MAX], temporary[PATH_MAX];
+    if (!settings_directory(directory, sizeof(directory), true) ||
+        snprintf(path, sizeof(path), "%s/performance", directory) >= (int)sizeof(path) ||
+        snprintf(temporary, sizeof(temporary), "%s/.performance-XXXXXX", directory) >= (int)sizeof(temporary))
+        return false;
+
+    int fd = mkstemp(temporary);
+    if (fd < 0) return false;
+    FILE *file = fdopen(fd, "w");
+    if (!file) {
+        close(fd);
+        unlink(temporary);
+        return false;
+    }
+    bool ok = fprintf(file, "%d\n", (int)preference) >= 0;
+    if (fflush(file) != 0 || fsync(fd) != 0) ok = false;
+    if (fclose(file) != 0) ok = false;
+    if (ok) ok = rename(temporary, path) == 0;
+    if (!ok) {
+        unlink(temporary);
+        return false;
+    }
+    int directory_fd = open(directory, O_RDONLY | O_DIRECTORY);
+    if (directory_fd < 0) return false;
+    ok = fsync(directory_fd) == 0;
+    close(directory_fd);
+    return ok;
+}
+
+#endif

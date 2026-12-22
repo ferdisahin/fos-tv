@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export PATH
+[ -r /proc/uptime ] || mount -t proc proc /proc
+grep -q ' /sys sysfs ' /proc/mounts || mount -t sysfs sysfs /sys
+grep -q ' /dev devtmpfs ' /proc/mounts || mount -t devtmpfs devtmpfs /dev
+mkdir -p /dev/pts
+grep -q ' /dev/pts devpts ' /proc/mounts || mount -t devpts -o gid=5,mode=0620 devpts /dev/pts
+grep -q ' /run tmpfs ' /proc/mounts || mount -t tmpfs -o mode=0755 tmpfs /run
+grep -q ' /tmp tmpfs ' /proc/mounts || mount -t tmpfs -o mode=1777 tmpfs /tmp
+chmod 1777 /tmp
+mkdir -p /run/fos-tv /var/lib/fos/settings /var/lib/fos/media /var/cache/fos /etc/dropbear
+chmod 0700 /run/fos-tv
+hostname fos-tv
+printf 'FOS_INIT_READY uptime=' > /dev/console
+cat /proc/uptime > /dev/console

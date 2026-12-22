@@ -1,0 +1,12 @@
+[Unit]
+Description=FOS TV native Mac development display
+
+[Service]
+Type=simple
+WorkingDirectory=%h/fos-tv
+ExecStart=%h/fos-tv/platform/rpi4/native-preview.sh 5902
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

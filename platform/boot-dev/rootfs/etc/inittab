@@ -1,0 +1,6 @@
+::sysinit:/etc/init.d/rcS
+::respawn:/usr/bin/fos-session
+::respawn:/usr/bin/fos-network
+::respawn:/usr/bin/fos-sshd
+::shutdown:/bin/sync
+::shutdown:/bin/umount -a -r

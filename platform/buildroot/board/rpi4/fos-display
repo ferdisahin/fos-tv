@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+export SDL_VIDEODRIVER=kmsdrm
+export FOS_SETTINGS_DIR=/var/lib/fos/settings
+export FOS_MEDIA_DIR=/var/lib/fos/media
+export FOS_CACHE_DIR=/var/cache/fos
+mkdir -p "$FOS_SETTINGS_DIR" "$FOS_MEDIA_DIR" "$FOS_CACHE_DIR"
+# Wait asynchronously for a display, then choose the DRM device with a connected HDMI output.
+while :; do
+    for status in /sys/class/drm/card*-HDMI-A-*/status; do
+        [ -r "$status" ] || continue
+        [ "$(cat "$status")" = connected ] || continue
+        connector=$(basename "$(dirname "$status")")
+        card=${connector%%-*}
+        export SDL_KMSDRM_DEVICE_INDEX=${card#card}
+        exec /usr/bin/fos-shell >> /run/fos-shell.log 2>&1
+    done
+    sleep 1
+done

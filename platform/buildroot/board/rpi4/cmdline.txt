@@ -1,0 +1,1 @@
+root=PARTUUID=464f5301-02 rootwait rootfstype=ext4 console=tty1 quiet loglevel=3 logo.nologo vt.global_cursor_default=0

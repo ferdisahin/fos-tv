@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+while ! ip link set eth0 up 2>/dev/null; do sleep 1; done
+exec udhcpc -f -i eth0 -s /usr/bin/fos-udhcpc -x hostname:fos-tv

@@ -1,0 +1,1 @@
+source "$BR2_EXTERNAL_FOS_PATH/package/fos-shell/Config.in"

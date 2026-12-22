@@ -1,0 +1,47 @@
+#!/bin/sh
+set -eu
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export HOME=/root
+export FOS_RUNTIME_DIR=/run/fos-tv
+export FOS_SETTINGS_DIR=/var/lib/fos/settings
+export FOS_MEDIA_DIR=/var/lib/fos/media
+export FOS_CACHE_DIR=/var/cache/fos
+export LD_LIBRARY_PATH=/usr/lib/aarch64-linux-gnu:/usr/lib
+export GST_PLUGIN_SYSTEM_PATH_1_0=/usr/lib/aarch64-linux-gnu/gstreamer-1.0
+export GST_PLUGIN_SCANNER=/usr/lib/aarch64-linux-gnu/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner
+if grep -qw 'fos.display=hdmi' /proc/cmdline; then
+    /sbin/modprobe vc4 || true
+    /sbin/modprobe v3d || true
+    export SDL_VIDEODRIVER=kmsdrm
+    while :; do
+        for status in /sys/class/drm/card*-HDMI-A-*/status; do
+            [ -r "$status" ] || continue
+            [ "$(cat "$status")" = connected ] || continue
+            connector=$(basename "$(dirname "$status")")
+            card=${connector%%-*}
+            export SDL_KMSDRM_DEVICE_INDEX=${card#card}
+            exec /usr/bin/fos-shell >> /run/fos-shell.log 2>&1
+        done
+        sleep 1
+    done
+fi
+
+# Remote development display is independent of network readiness.
+fos-remote-server 5902 /var/lib/fos/vnc.pass >> /run/fos-remote.log 2>&1 &
+server_pid=$!
+shell_pid=
+cleanup() {
+    [ -z "$shell_pid" ] || kill "$shell_pid" 2>/dev/null || true
+    kill "$server_pid" 2>/dev/null || true
+}
+trap cleanup EXIT
+trap 'exit 0' INT TERM
+while kill -0 "$server_pid" 2>/dev/null; do
+    if [ -z "$shell_pid" ] || ! kill -0 "$shell_pid" 2>/dev/null; then
+        [ -z "$shell_pid" ] || wait "$shell_pid" 2>/dev/null || true
+        /usr/bin/fos-shell --remote >> /run/fos-shell.log 2>&1 &
+        shell_pid=$!
+    fi
+    sleep 1
+done
+wait "$server_pid"

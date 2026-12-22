@@ -1,0 +1,22 @@
+[Unit]
+Description=FOS TV native HDMI shell (development)
+After=systemd-udev-trigger.service
+Conflicts=getty@tty1.service
+
+[Service]
+Type=simple
+User=@FOS_USER@
+SupplementaryGroups=video render input
+WorkingDirectory="@FOS_ROOT@"
+ExecStart="@FOS_ROOT@/platform/rpi4/start-direct.sh"
+StandardInput=tty
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+StandardOutput=journal
+StandardError=journal
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
