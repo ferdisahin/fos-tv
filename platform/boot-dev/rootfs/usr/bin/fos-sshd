@@ -2,4 +2,10 @@
 set -eu
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin
 export LD_LIBRARY_PATH=/usr/lib/aarch64-linux-gnu:/usr/lib
-exec /usr/sbin/dropbear -R -F -E -s -w -k -p 22 -P /run/dropbear.pid
+while [ ! -f /var/lib/fos/dev/enabled ] || [ ! -s /home/fosdev/.ssh/authorized_keys ]; do sleep 2; done
+mkdir -p /var/lib/fos/dev/dropbear
+chmod 700 /var/lib/fos/dev/dropbear
+set -- -R -F -E -s -k -p 22 -P /run/fos/dropbear.pid
+# Root key authentication is enabled only for explicitly provisioned development devices.
+if [ ! -s /var/lib/fos/dev/admin_authorized_keys ]; then set -- "$@" -w; fi
+exec /usr/sbin/dropbear "$@"

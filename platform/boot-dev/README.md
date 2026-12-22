@@ -6,7 +6,7 @@ It is a temporary bridge to the source-built Buildroot system and is intended fo
 
 ## Prepare the runtime on the Pi
 
-Build the FOS shell with media support and the remote display server using the instructions in the [main README](../../README.md). On a Raspberry Pi OS Lite development system, collect the small init and SSH binaries separately.
+Build the FOS shell with media support and the remote display server using the instructions in the [main README](../../README.md). On a Raspberry Pi OS Lite development system, install the matching Mesa, udev, Chrony and util-linux runtime packages. Collect the small init and SSH binaries separately.
 
 ```sh
 mkdir -p /dev/shm/fos-boot-debs
@@ -19,19 +19,17 @@ dpkg-deb -x libtomcrypt1_*.deb extra
 dpkg-deb -x libtommath1_*.deb extra
 ```
 
-Then, from the FOS repository, assemble the root filesystem. Supply your own Ed25519 public key and VNC password file. The developer account in newly assembled images is `fosdev`; password authentication and root SSH login are disabled. Host keys are generated on the device.
+Then, from the FOS repository, assemble the root filesystem. For a generic image, omit the optional Ed25519 public key and VNC password arguments. The developer account in newly assembled images is `fosdev`; password authentication is disabled. Administrator SSH access is separately opt-in using a public key on the boot partition. Host keys are generated on the device.
 
 ```sh
 python3 platform/boot-dev/stage.py /dev/shm/fos-stage \
-  --public-key /path/to/developer.pub \
-  --vnc-password-file /path/to/vnc.pass \
   --sample-video /path/to/optional-test-video.mp4
-tar -czf fos-stage.tar.gz -C /dev/shm/fos-stage boot rootfs
+tar -czf fos-stage.tar.gz -C /dev/shm/fos-stage boot rootfs data
 ```
 
 The sample video is optional; leave out that argument if you do not have a test fixture. The VNC password file must have private permissions (mode 0600).
 
-The staging archive and resulting device image contain local authentication configuration. Keep them private and outside the Git repository.
+If you supply authentication options, keep the staging archive and resulting image private. The default image contains no developer credentials.
 
 ## Assemble the disk image
 
@@ -53,8 +51,16 @@ The build script tests the native shell and, if supplied, the video fixture with
 
 ## Boot and connect
 
-Write the image to a spare microSD card or USB drive. On the first physical test, connect the Pi by Ethernet and leave the HDMI cable disconnected if desired.
+Write the image to a spare microSD card or USB drive. Connect an HDMI display and Ethernet for the first physical test. Raspberry Pi 4 USB boot requires compatible EEPROM boot configuration.
 
-The default boot argument is `fos.display=remote`. FOS renders to a shared framebuffer and its remote server listens on port 5902 on IPv4 loopback. Ethernet DHCP and key-only Dropbear SSH start separately. Once DHCP assigns an IP address, connect as `fosdev` and use the Mac connection utility described in the main README.
+The default `fos.display=auto` waits for HDMI and starts the native KMS shell. It restarts the shell after failures with bounded backoff. The system partition is mounted read-only, while a separate data partition holds settings, media and caches. If the data partition cannot be mounted, a temporary filesystem allows the session to continue.
 
-Change the boot argument to `fos.display=hdmi` to try the direct KMS display path. The kernel and HDMI path still need physical Raspberry Pi verification. Wi-Fi provisioning, persistent data partitions, and update/recovery layouts are future work.
+For first-time Wi-Fi or opt-in remote development, follow the instructions in `fos/README.txt` on the boot partition. Developer SSH and remote display remain disabled until provisioned. The VNC server binds to loopback and can be reached via SSH forwarding.
+
+Add `fos.recovery=1` to `cmdline.txt` to open the local recovery menu. The experimental `fos.kms_video=1` path tries direct KMS video presentation; physical HDMI testing is required before enabling it by default.
+
+The same runtime has booted on a physical Raspberry Pi 4 with HDMI and a USB keyboard. An existing development device can receive checksum-verified runtime updates over SSH, with recovery of interrupted updates. The data partition stores settings, the last synchronized clock and local media. Removable USB media is mounted read-only.
+
+With an explicitly provisioned administrator key, use the tools in the repository to connect a Mac, update runtime files, and provision Wi-Fi without storing a passphrase on the Mac command line.
+
+Physical USB insertion/removal, HDMI audio, CEC key reception and Wi-Fi association still need end-to-end verification. Rebuild the generic image from the updated runtime before distributing it.

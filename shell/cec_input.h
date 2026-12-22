@@ -1,0 +1,166 @@
+#ifndef FOS_CEC_INPUT_H
+#define FOS_CEC_INPUT_H
+
+#include <SDL.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/cec.h>
+#include <poll.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+
+typedef struct {
+    int fd;
+    SDL_Thread *thread;
+    SDL_atomic_t stopping;
+    bool claimed;
+} CecInput;
+
+static SDL_Keycode cec_key(unsigned int command) {
+    switch (command) {
+        case CEC_OP_UI_CMD_SELECT: return SDLK_RETURN;
+        case CEC_OP_UI_CMD_UP: return SDLK_UP;
+        case CEC_OP_UI_CMD_DOWN: return SDLK_DOWN;
+        case CEC_OP_UI_CMD_LEFT: return SDLK_LEFT;
+        case CEC_OP_UI_CMD_RIGHT: return SDLK_RIGHT;
+        case CEC_OP_UI_CMD_BACK: return SDLK_ESCAPE;
+        case CEC_OP_UI_CMD_VOLUME_UP: return SDLK_VOLUMEUP;
+        case CEC_OP_UI_CMD_VOLUME_DOWN: return SDLK_VOLUMEDOWN;
+        case CEC_OP_UI_CMD_MUTE: return SDLK_AUDIOMUTE;
+        case CEC_OP_UI_CMD_DEVICE_ROOT_MENU:
+        case CEC_OP_UI_CMD_CONTENTS_MENU:
+        case CEC_OP_UI_CMD_MEDIA_TOP_MENU: return SDLK_HOME;
+        case CEC_OP_UI_CMD_PLAY:
+        case CEC_OP_UI_CMD_PLAY_FUNCTION: return SDLK_AUDIOPLAY;
+        case CEC_OP_UI_CMD_PAUSE:
+        case CEC_OP_UI_CMD_PAUSE_PLAY_FUNCTION: return SDLK_PAUSE;
+        case CEC_OP_UI_CMD_STOP:
+        case CEC_OP_UI_CMD_STOP_FUNCTION: return SDLK_AUDIOSTOP;
+        case CEC_OP_UI_CMD_REWIND:
+        case CEC_OP_UI_CMD_SKIP_BACKWARD: return SDLK_LEFT;
+        case CEC_OP_UI_CMD_FAST_FORWARD:
+        case CEC_OP_UI_CMD_SKIP_FORWARD: return SDLK_RIGHT;
+        default: return SDLK_UNKNOWN;
+    }
+}
+
+static int cec_probe(void) {
+    int found = 0;
+    for (int i = 0; i < 8; ++i) {
+        char path[32];
+        snprintf(path, sizeof(path), "/dev/cec%d", i);
+        int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0) continue;
+        struct cec_caps caps = {0};
+        __u16 physical = CEC_PHYS_ADDR_INVALID;
+        if (ioctl(fd, CEC_ADAP_G_CAPS, &caps) == 0 && ioctl(fd, CEC_ADAP_G_PHYS_ADDR, &physical) == 0) {
+            printf("FOS_CEC_PROBE %s driver=%s adapter=%s capabilities=0x%x physical=%04x connected=%s\n",
+                   path, caps.driver, caps.name, caps.capabilities, physical,
+                   physical != CEC_PHYS_ADDR_INVALID ? "yes" : "no");
+            ++found;
+        }
+        close(fd);
+    }
+    return found ? 0 : 1;
+}
+
+static int cec_thread(void *context) {
+    CecInput *input = context;
+    struct pollfd descriptor = {.fd = input->fd, .events = POLLIN | POLLPRI};
+    while (!SDL_AtomicGet(&input->stopping)) {
+        int result = poll(&descriptor, 1, 250);
+        if (result < 0 && errno == EINTR) continue;
+        if (result < 0 || (descriptor.revents & (POLLERR | POLLHUP | POLLNVAL))) break;
+        if (result == 0) continue;
+        if (descriptor.revents & POLLPRI) {
+            struct cec_event event;
+            memset(&event, 0, sizeof(event));
+            while (ioctl(input->fd, CEC_DQEVENT, &event) == 0) {
+                if (event.event == CEC_EVENT_STATE_CHANGE)
+                    fprintf(stderr, "FOS_CEC_STATE physical=%04x logical_mask=%04x\n",
+                            event.state_change.phys_addr, event.state_change.log_addr_mask);
+            }
+        }
+        if (!(descriptor.revents & POLLIN)) continue;
+        for (int i = 0; i < 16; ++i) {
+            struct cec_msg message = {0};
+            if (ioctl(input->fd, CEC_RECEIVE, &message) != 0) break;
+            if (!(message.rx_status & CEC_RX_STATUS_OK) || message.len < 3 ||
+                message.msg[1] != CEC_MSG_USER_CONTROL_PRESSED) continue;
+            SDL_Keycode key = cec_key(message.msg[2]);
+            if (key == SDLK_UNKNOWN) continue;
+            SDL_Event event = {0};
+            event.type = SDL_KEYDOWN;
+            event.key.state = SDL_PRESSED;
+            event.key.keysym.sym = key;
+            SDL_PushEvent(&event);
+        }
+    }
+    return 0;
+}
+
+static void cec_stop(CecInput *input) {
+    if (input->thread) {
+        SDL_AtomicSet(&input->stopping, 1);
+        SDL_WaitThread(input->thread, NULL);
+    }
+    if (input->fd >= 0) {
+        if (input->claimed) {
+            struct cec_log_addrs current = {0};
+            if (ioctl(input->fd, CEC_ADAP_G_LOG_ADDRS, &current) == 0 &&
+                strncmp(current.osd_name, "FOS TV", sizeof(current.osd_name)) == 0) {
+                struct cec_log_addrs clear = {0};
+                ioctl(input->fd, CEC_ADAP_S_LOG_ADDRS, &clear);
+            }
+        }
+        close(input->fd);
+    }
+    input->fd = -1;
+    input->thread = NULL;
+    input->claimed = false;
+}
+
+static bool cec_start(CecInput *input, const char *path) {
+    input->fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+    if (input->fd < 0) return false;
+    struct cec_caps caps = {0};
+    __u16 physical = CEC_PHYS_ADDR_INVALID;
+    if (ioctl(input->fd, CEC_ADAP_G_CAPS, &caps) != 0 ||
+        ioctl(input->fd, CEC_ADAP_G_PHYS_ADDR, &physical) != 0 ||
+        physical == CEC_PHYS_ADDR_INVALID || !(caps.capabilities & CEC_CAP_LOG_ADDRS) ||
+        !(caps.capabilities & CEC_CAP_TRANSMIT)) goto fail;
+
+    __u32 mode = CEC_MODE_INITIATOR | CEC_MODE_FOLLOWER;
+    if (ioctl(input->fd, CEC_S_MODE, &mode) != 0) goto fail;
+    struct cec_log_addrs addresses = {0};
+    if (ioctl(input->fd, CEC_ADAP_G_LOG_ADDRS, &addresses) != 0) goto fail;
+    if (addresses.num_log_addrs > 0) {
+        // Do not replace another application or generate duplicate kernel RC input.
+        if (strncmp(addresses.osd_name, "FOS TV", sizeof(addresses.osd_name)) != 0 ||
+            (addresses.flags & CEC_LOG_ADDRS_FL_ALLOW_RC_PASSTHRU)) goto fail;
+    } else {
+        addresses.cec_version = CEC_OP_CEC_VERSION_1_4;
+        addresses.num_log_addrs = 1;
+        addresses.vendor_id = CEC_VENDOR_ID_NONE;
+        addresses.primary_device_type[0] = CEC_OP_PRIM_DEVTYPE_PLAYBACK;
+        addresses.log_addr_type[0] = CEC_LOG_ADDR_TYPE_PLAYBACK;
+        addresses.all_device_types[0] = CEC_OP_ALL_DEVTYPE_PLAYBACK;
+        snprintf(addresses.osd_name, sizeof(addresses.osd_name), "FOS TV");
+        if (ioctl(input->fd, CEC_ADAP_S_LOG_ADDRS, &addresses) != 0) goto fail;
+        input->claimed = true;
+    }
+    SDL_AtomicSet(&input->stopping, 0);
+    input->thread = SDL_CreateThread(cec_thread, "fos-cec", input);
+    if (!input->thread) goto fail;
+    fprintf(stderr, "FOS_CEC_REQUESTED device=%s physical=%04x\n", path, physical);
+    return true;
+
+fail:
+    cec_stop(input);
+    return false;
+}
+
+#endif

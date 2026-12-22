@@ -1,5 +1,5 @@
 CC ?= cc
-CFLAGS ?= -O2 -Wall -Wextra -Werror
+CFLAGS ?= -O3 -Wall -Wextra -Werror
 CPPFLAGS += $(shell pkg-config --cflags sdl2 SDL2_ttf)
 LDLIBS += $(shell pkg-config --libs sdl2 SDL2_ttf)
 GST_PACKAGES = gstreamer-1.0 gstreamer-app-1.0 gstreamer-video-1.0
@@ -9,8 +9,8 @@ CPPFLAGS += -DFOS_HAVE_GSTREAMER $(shell pkg-config --cflags $(GST_PACKAGES))
 LDLIBS += $(shell pkg-config --libs $(GST_PACKAGES))
 endif
 
-fos-shell: shell/main.c shell/system.h shell/library.h shell/player.h shell/remote_client.h shell/remote_protocol.h
-	$(CC) $(CPPFLAGS) $(CFLAGS) $< -o $@.new $(LDLIBS)
+fos-shell: shell/main.c shell/system.h shell/library.h shell/player.h shell/remote_client.h shell/remote_protocol.h shell/cec_input.h shell/art.h shell/catalog.h shell/ui.h $(wildcard shell/assets/*)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Wa,-Ishell $< -o $@.new $(LDLIBS) -lm
 	mv $@.new $@
 
 VNC_CPPFLAGS ?= $(shell pkg-config --cflags libvncserver 2>/dev/null)

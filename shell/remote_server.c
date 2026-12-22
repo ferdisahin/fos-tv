@@ -62,15 +62,39 @@ static bool map_frame(RemoteServer *server) {
     return true;
 }
 
+#define TILE_WIDTH 64
+#define TILE_HEIGHT 16
+
+static bool copy_tile(char *target, const unsigned char *source, int x, int y) {
+    bool changed = false;
+    for (int row = y; row < y + TILE_HEIGHT; ++row) {
+        size_t offset = (size_t)row * FOS_REMOTE_STRIDE + (size_t)x * 4;
+        if (!changed && memcmp(target + offset, source + offset, TILE_WIDTH * 4) == 0) continue;
+        changed = true;
+        memcpy(target + offset, source + offset, TILE_WIDTH * 4);
+    }
+    return changed;
+}
+
 static void update_frame(RemoteServer *server, rfbScreenInfoPtr screen) {
     if (!map_frame(server) || flock(server->frame_fd, LOCK_SH | LOCK_NB) != 0) return;
     bool changed = fos_remote_valid(server->frame) && server->frame->sequence != server->published;
     if (changed) {
-        memcpy(screen->frameBuffer, server->frame->pixels, FOS_REMOTE_BYTES);
+        /* Send only the tiles that differ, so small animations stay smooth over the network. */
+        for (int y = 0; y < FOS_REMOTE_HEIGHT; y += TILE_HEIGHT) {
+            int first = -1;
+            for (int x = 0; x <= FOS_REMOTE_WIDTH; x += TILE_WIDTH) {
+                bool dirty = x < FOS_REMOTE_WIDTH && copy_tile(screen->frameBuffer, server->frame->pixels, x, y);
+                if (dirty && first < 0) first = x;
+                if (!dirty && first >= 0) {
+                    rfbMarkRectAsModified(screen, first, y, x, y + TILE_HEIGHT);
+                    first = -1;
+                }
+            }
+        }
         server->published = server->frame->sequence;
     }
     flock(server->frame_fd, LOCK_UN);
-    if (changed) rfbMarkRectAsModified(screen, 0, 0, FOS_REMOTE_WIDTH, FOS_REMOTE_HEIGHT);
 }
 
 int main(int argc, char **argv) {
@@ -104,6 +128,7 @@ int main(int argc, char **argv) {
     if (!screen) return 1;
     screen->frameBuffer = calloc(1, FOS_REMOTE_BYTES);
     if (!screen->frameBuffer) return 1;
+    screen->cursor = NULL; /* A TV has no pointer. */
     screen->desktopName = "FOS TV native display";
     screen->screenData = &server;
     screen->port = (int)port;

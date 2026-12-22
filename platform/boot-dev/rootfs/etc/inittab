@@ -2,5 +2,8 @@
 ::respawn:/usr/bin/fos-session
 ::respawn:/usr/bin/fos-network
 ::respawn:/usr/bin/fos-sshd
+::respawn:/usr/bin/fos-clock
+::respawn:/usr/bin/fos-usb-media
+::shutdown:/usr/bin/fos-clock save
 ::shutdown:/bin/sync
 ::shutdown:/bin/umount -a -r

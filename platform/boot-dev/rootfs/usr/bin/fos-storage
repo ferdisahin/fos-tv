@@ -1,0 +1,24 @@
+#!/bin/sh
+set -eu
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+mkdir -p /run/fos
+log=/run/fos/storage.log
+data=$(fos-partition 3 2>/dev/null || true)
+if [ -n "$data" ] && [ -b "$data" ] && mount -t ext4 -o rw,noatime,nosuid,nodev "$data" /var/lib/fos; then
+    printf 'FOS_STORAGE_READY %s\n' "$data" > "$log"
+else
+    mount -t tmpfs -o mode=0755,size=64m,nosuid,nodev tmpfs /var/lib/fos
+    printf 'FOS_STORAGE_FALLBACK temporary data; check boot partition 3\n' > "$log"
+fi
+mkdir -p /var/lib/fos/settings /var/lib/fos/media /var/lib/fos/cache \
+    /var/lib/fos/developer/.ssh /var/lib/fos/dev/dropbear /var/lib/fos/diagnostics
+chmod 700 /var/lib/fos/settings /var/lib/fos/dev /var/lib/fos/dev/dropbear
+chmod 700 /var/lib/fos/developer /var/lib/fos/developer/.ssh
+chown 1000:1000 /var/lib/fos/developer /var/lib/fos/developer/.ssh /var/lib/fos/media
+if [ -f /var/lib/fos/developer/.ssh/authorized_keys ]; then chown 1000:1000 /var/lib/fos/developer/.ssh/authorized_keys; fi
+boot=$(fos-partition 1 2>/dev/null || true)
+if [ -n "$boot" ] && [ -b "$boot" ] && mount -t vfat -o ro,nosuid,nodev,noexec "$boot" /boot; then
+    printf 'FOS_BOOT_CONFIG_READY %s\n' "$boot" >> "$log"
+else
+    printf 'FOS_BOOT_CONFIG_UNAVAILABLE\n' >> "$log"
+fi

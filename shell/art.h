@@ -1,0 +1,444 @@
+#ifndef FOS_ART_H
+#define FOS_ART_H
+
+#include <SDL.h>
+#include <math.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+
+/*
+ * Artwork and motion. Everything is embedded in the executable, so an update
+ * or a rollback always moves code and artwork together.
+ */
+
+#define ASSET(symbol, file) \
+    __asm__(".pushsection .rodata\n.balign 16\n.global fos_" #symbol "\nfos_" #symbol ":\n.incbin \"assets/" file "\"\n" \
+            "1:\n.balign 4\n.global fos_" #symbol "_size\nfos_" #symbol "_size:\n.int 1b - fos_" #symbol "\n.popsection\n"); \
+    extern const unsigned char fos_##symbol[]; \
+    extern const int fos_##symbol##_size
+ASSET(wallpaper, "wallpaper.qoi");
+ASSET(font_text, "text.otf");
+ASSET(font_strong, "strong.otf");
+ASSET(font_display, "display.otf");
+
+#define ART_WIDTH 1280
+#define ART_HEIGHT 720
+#define ART_SPRITES 192
+#define ART_GLOW 26
+
+typedef enum {
+    ICON_HOME, ICON_FILM, ICON_NOTE, ICON_TV, ICON_FOLDER, ICON_GEAR, ICON_PLAY, ICON_INFO, ICON_POWER,
+    ICON_RESTART, ICON_GLOBE, ICON_DISPLAY, ICON_GAUGE, ICON_CHIP, ICON_CLOCK, ICON_CHEVRON, ICON_DISK,
+    ICON_HEAT, ICON_BOLT, ICON_FILE, ICON_LEAF
+} Icon;
+
+typedef enum { SPRITE_PANEL, SPRITE_RING, SPRITE_GLOW, SPRITE_ICON } SpriteKind;
+
+typedef struct {
+    int kind;
+    int icon;
+    int width;
+    int height;
+    int radius;
+    SDL_Color top;
+    SDL_Color bottom;
+} SpriteKey;
+
+typedef struct {
+    SpriteKey key;
+    SDL_Texture *texture;
+    Uint64 used;
+} Sprite;
+
+typedef struct {
+    SDL_Renderer *renderer;
+    SDL_Surface *canvas; /* Software output, composited directly when set. */
+    SDL_Surface *wallpaper;
+    SDL_Texture *backdrop;
+    Sprite sprites[ART_SPRITES];
+    Uint64 order;
+    float scale;
+} Art;
+
+typedef struct {
+    float value;
+    float velocity;
+} Spring;
+
+/* Signed distance helpers. Icons are described in a 48 unit box around the origin. */
+
+static float sd_box(float x, float y, float half_w, float half_h, float radius) {
+    float dx = fabsf(x) - half_w + radius, dy = fabsf(y) - half_h + radius;
+    float ox = dx > 0 ? dx : 0, oy = dy > 0 ? dy : 0;
+    float inside = dx > dy ? dx : dy;
+    return sqrtf(ox * ox + oy * oy) + (inside < 0 ? inside : 0) - radius;
+}
+
+static float sd_line(float x, float y, float ax, float ay, float bx, float by) {
+    float px = x - ax, py = y - ay, dx = bx - ax, dy = by - ay;
+    float t = (px * dx + py * dy) / (dx * dx + dy * dy);
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    px -= dx * t;
+    py -= dy * t;
+    return sqrtf(px * px + py * py);
+}
+
+static float sd_circle(float x, float y, float radius) {
+    return sqrtf(x * x + y * y) - radius;
+}
+
+static float sd_path(float x, float y, const float *points, int count) {
+    float distance = 1e6f;
+    for (int i = 0; i + 1 < count; ++i)
+        distance = fminf(distance, sd_line(x, y, points[i * 2], points[i * 2 + 1], points[i * 2 + 2], points[i * 2 + 3]));
+    return distance;
+}
+#define PATH(x, y, ...) sd_path(x, y, (const float[]){__VA_ARGS__}, (int)(sizeof((const float[]){__VA_ARGS__}) / sizeof(float) / 2))
+
+static float sd_icon(int icon, float x, float y) {
+    const float s = 1.9f; /* Half of the stroke width. */
+    float r = sqrtf(x * x + y * y), d;
+    switch (icon) {
+        case ICON_HOME:
+            d = PATH(x, y, -20, -1, 0, -18, 20, -1);
+            d = fminf(d, PATH(x, y, -15, -4, -15, 18, 15, 18, 15, -4));
+            return fminf(d, PATH(x, y, -5, 18, -5, 6, 5, 6, 5, 18)) - s;
+        case ICON_FILM:
+            d = fabsf(sd_box(x, y - 5, 19, 13, 3));
+            d = fminf(d, fminf(PATH(x, y, -19, -8, 17, -18), sd_line(x, y, -19, -8, -20, -13)));
+            d = fminf(d, sd_line(x, y, -20, -13, 15, -23));
+            d = fminf(d, fminf(sd_line(x, y, 15, -23, 17, -18), sd_line(x, y, -19, -1, 19, -1)));
+            return fminf(d, fminf(sd_line(x, y, -8, -8, -4, -1), sd_line(x, y, 5, -8, 9, -1))) - s;
+        case ICON_NOTE:
+            d = fminf(PATH(x, y, -8, 14, -8, -15, 16, -20, 16, 9), sd_line(x, y, -8, -7, 16, -12)) - s;
+            return fminf(d, fminf(fabsf(sd_circle(x + 13, y - 14, 5)) - s, fabsf(sd_circle(x - 11, y - 9, 5)) - s));
+        case ICON_TV:
+            d = fabsf(sd_box(x, y - 5, 20, 14, 4));
+            return fminf(d, PATH(x, y, -9, -20, 0, -10, 9, -20)) - s;
+        case ICON_FOLDER:
+            return PATH(x, y, -20, 15, -20, -15, -6, -15, -1, -9, 20, -9, 20, 15, -20, 15) - s;
+        case ICON_GEAR: {
+            float step = (float)M_PI / 4.0f, angle = atan2f(y, x);
+            angle -= step * roundf(angle / step);
+            float tooth = sd_box(r * cosf(angle) - 16, r * sinf(angle), 5, 4, 1.5f);
+            return fminf(fabsf(fminf(r - 14.5f, tooth)), fabsf(r - 6)) - s;
+        }
+        case ICON_PLAY: {
+            float edge = fmaxf(0.5f * (x + 5) + 0.8660254f * fabsf(y) - 11.5f, -(x + 9));
+            if (edge <= 0) return edge - 3;
+            return PATH(x, y, -9, -15.6f, 18, 0, -9, 15.6f, -9, -15.6f) - 3;
+        }
+        case ICON_INFO:
+            d = fminf(fabsf(r - 19) - s, sd_line(x, y, 0, -1, 0, 9) - s);
+            return fminf(d, sd_circle(x, y + 8.5f, 2.5f));
+        case ICON_POWER:
+        case ICON_RESTART: {
+            bool power = icon == ICON_POWER;
+            float gap = power ? 0.62f : 0.5f, tilt = power ? 0 : 0.75f;
+            float angle = fabsf(remainderf(atan2f(x, -y) - tilt, 2 * (float)M_PI));
+            float ax = 17 * sinf(gap), ay = -17 * cosf(gap);
+            float rx = x * cosf(tilt) + y * sinf(tilt), ry = -x * sinf(tilt) + y * cosf(tilt);
+            d = angle > gap ? fabsf(r - 17) : hypotf(fabsf(rx) - ax, ry - ay);
+            if (power) return fminf(d, sd_line(x, y, 0, -20, 0, -3)) - s;
+            return fminf(d, PATH(x, y, 17, -16, 17, -5, 6, -5)) - s;
+        }
+        case ICON_GLOBE:
+            d = fminf(fabsf(r - 19), fminf(sd_line(x, y, -18, -6, 18, -6), sd_line(x, y, -18, 7, 18, 7)));
+            return fminf(d, fmaxf(fabsf(hypotf(x * 2.1f, y) - 19) / 1.5f, r - 20)) - s;
+        case ICON_DISPLAY:
+            d = fabsf(sd_box(x, y + 4, 21, 14, 3));
+            return fminf(d, sd_line(x, y, -9, 18, 9, 18)) - s;
+        case ICON_GAUGE:
+            d = y < 8 ? fabsf(r - 19) : fminf(hypotf(x - 17.2f, y - 8), hypotf(x + 17.2f, y - 8));
+            return fminf(d, sd_line(x, y, 0, 3, 9, -8)) - s;
+        case ICON_CHIP:
+            d = fminf(fabsf(sd_box(x, y, 14, 14, 3)), fabsf(sd_box(x, y, 6, 6, 1)));
+            for (int i = -1; i <= 1; i += 2) {
+                d = fminf(d, sd_line(fabsf(x), y, 14, i * 6.0f, 20, i * 6.0f));
+                d = fminf(d, sd_line(x, fabsf(y), i * 6.0f, 14, i * 6.0f, 20));
+            }
+            return d - s;
+        case ICON_CLOCK:
+            return fminf(fabsf(r - 19), PATH(x, y, 0, -10, 0, 1, 7, 6)) - s;
+        case ICON_CHEVRON:
+            return PATH(x, y, -6, -12, 6, 0, -6, 12) - s - 0.3f;
+        case ICON_DISK:
+            d = fabsf(sd_box(x, y, 19, 14, 4));
+            d = fminf(d, sd_line(x, y, -18, 4, 18, 4)) - s;
+            return fminf(d, sd_circle(x - 11, y - 9, 2));
+        case ICON_HEAT:
+            d = fabsf(fminf(sd_line(x, y, 0, -14, 0, 6) - 6, sd_circle(x, y - 11, 9)));
+            return fminf(d - s, fminf(sd_circle(x, y - 11, 4), sd_line(x, y, 0, -6, 0, 10) - s));
+        case ICON_BOLT:
+            return PATH(x, y, 4, -20, -12, 4, 0, 4, -4, 20, 12, -4, 0, -4, 4, -20) - s;
+        case ICON_LEAF:
+            d = fabsf(fmaxf(sd_circle(x + 5, y + 5, 21), sd_circle(x - 5, y - 5, 21)));
+            return fminf(d, sd_line(x, y, -18, 18, 7, -7)) - s;
+        default:
+            d = PATH(x, y, 5, -20, -14, -20, -14, 20, 14, 20, 14, -11, 5, -20);
+            return fminf(d, PATH(x, y, 5, -20, 5, -11, 14, -11)) - s;
+    }
+}
+
+static float art_coverage(float distance, float scale) {
+    float alpha = 0.5f - distance * scale;
+    return alpha < 0 ? 0 : alpha > 1 ? 1 : alpha;
+}
+
+static Uint32 art_pixel(float r, float g, float b, float a) {
+    r = r < 0 ? 0 : r > 255 ? 255 : r;
+    g = g < 0 ? 0 : g > 255 ? 255 : g;
+    b = b < 0 ? 0 : b > 255 ? 255 : b;
+    return (Uint32)(a * 255.0f + 0.5f) << 24 | (Uint32)(r + 0.5f) << 16 | (Uint32)(g + 0.5f) << 8 | (Uint32)(b + 0.5f);
+}
+
+static SDL_Texture *art_texture(SDL_Renderer *renderer, SDL_Surface *surface) {
+    if (!surface) return NULL;
+    SDL_Texture *texture = SDL_CreateTextureFromSurface(renderer, surface);
+    SDL_FreeSurface(surface);
+    if (texture) {
+        SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
+        SDL_SetTextureScaleMode(texture, SDL_ScaleModeLinear);
+    }
+    return texture;
+}
+
+static SDL_Surface *art_render(const SpriteKey *key, float scale) {
+    int margin = key->kind == SPRITE_GLOW ? ART_GLOW : key->kind == SPRITE_RING ? 4 : 0;
+    float full_w = key->width + margin * 2.0f, full_h = key->height + margin * 2.0f;
+    int width = (int)lroundf(full_w * scale), height = (int)lroundf(full_h * scale);
+    SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, width, height, 32, SDL_PIXELFORMAT_ARGB8888);
+    if (!surface) return NULL;
+    float half_w = key->width / 2.0f, half_h = key->height / 2.0f, unit = 48.0f / key->width;
+    for (int py = 0; py < height; ++py) {
+        Uint32 *row = (Uint32 *)((Uint8 *)surface->pixels + py * surface->pitch);
+        float y = (py + 0.5f) / scale - full_h / 2, down = y / key->height + 0.5f;
+        down = down < 0 ? 0 : down > 1 ? 1 : down;
+        float r = key->top.r + (key->bottom.r - key->top.r) * down;
+        float g = key->top.g + (key->bottom.g - key->top.g) * down;
+        float b = key->top.b + (key->bottom.b - key->top.b) * down;
+        float a = (key->top.a + (key->bottom.a - key->top.a) * down) / 255.0f;
+        for (int px = 0; px < width; ++px) {
+            float x = (px + 0.5f) / scale - full_w / 2;
+            if (key->kind == SPRITE_ICON) {
+                row[px] = art_pixel(r, g, b, a * art_coverage(sd_icon(key->icon, x * unit, y * unit) / unit, scale));
+                continue;
+            }
+            float distance = sd_box(x, y, half_w, half_h, (float)key->radius);
+            if (key->kind == SPRITE_GLOW) {
+                float fade = 1.0f - (distance < 0 ? 0 : distance) / (ART_GLOW - 1);
+                row[px] = art_pixel(r, g, b, fade > 0 ? a * fade * fade * fade : 0);
+            } else if (key->kind == SPRITE_RING) {
+                row[px] = art_pixel(r, g, b, a * art_coverage(fabsf(distance - 1.5f) - 1.5f, scale));
+            } else {
+                /* A hairline of light along the edge separates dark panels from the dark page. */
+                float rim = art_coverage(fabsf(distance + 0.5f) - 0.5f, scale) * (24.0f - 12.0f * down);
+                row[px] = art_pixel(r + rim, g + rim, b + rim, a * art_coverage(distance, scale));
+            }
+        }
+    }
+    return surface;
+}
+
+static void art_draw(Art *art, const SpriteKey *key, float x, float y, float w, float h, float alpha) {
+    if (alpha <= 0.004f || y > ART_HEIGHT + ART_GLOW || y + h < -ART_GLOW || x > ART_WIDTH + ART_GLOW || x + w < -ART_GLOW) return;
+    Sprite *found = NULL, *oldest = &art->sprites[0];
+    for (int i = 0; i < ART_SPRITES && !found; ++i) {
+        Sprite *sprite = &art->sprites[i];
+        if (sprite->texture && memcmp(&sprite->key, key, sizeof(*key)) == 0) found = sprite;
+        else if (sprite->used < oldest->used) oldest = sprite;
+    }
+    if (!found) {
+        SDL_Texture *texture = art_texture(art->renderer, art_render(key, art->scale));
+        if (!texture) return;
+        if (oldest->texture) SDL_DestroyTexture(oldest->texture);
+        *oldest = (Sprite){.texture = texture};
+        memcpy(&oldest->key, key, sizeof(*key));
+        found = oldest;
+    }
+    found->used = ++art->order;
+    int margin = key->kind == SPRITE_GLOW ? ART_GLOW : key->kind == SPRITE_RING ? 4 : 0;
+    SDL_FRect target = {x - margin, y - margin, w + margin * 2, h + margin * 2};
+    SDL_SetTextureAlphaMod(found->texture, (Uint8)((alpha > 1 ? 1 : alpha) * 255));
+    SDL_RenderCopyF(art->renderer, found->texture, NULL, &target);
+}
+
+/* Draw a rounded shape. Sprites keep their base size; grow stretches them around the centre. */
+static void art_shape(Art *art, SpriteKind kind, float x, float y, int w, int h, int radius,
+                      SDL_Color top, SDL_Color bottom, float grow, float alpha) {
+    SpriteKey key;
+    memset(&key, 0, sizeof(key));
+    key.kind = kind;
+    key.width = w;
+    key.height = h;
+    key.radius = radius;
+    key.top = top;
+    key.bottom = bottom;
+    art_draw(art, &key, x - w * grow / 2, y - h * grow / 2, w * (1 + grow), h * (1 + grow), alpha);
+}
+
+static void art_icon(Art *art, Icon icon, float x, float y, int size, SDL_Color color, float alpha) {
+    SpriteKey key;
+    memset(&key, 0, sizeof(key));
+    key.kind = SPRITE_ICON;
+    key.icon = icon;
+    key.width = key.height = size;
+    key.top = key.bottom = color;
+    art_draw(art, &key, x, y, (float)size, (float)size, alpha);
+}
+
+/* Fit a picture into a rounded card, cropping its edges and shading the lower part for text. */
+static SDL_Texture *art_picture(Art *art, const SDL_Surface *picture, int w, int h, int radius) {
+    int width = (int)lroundf(w * art->scale), height = (int)lroundf(h * art->scale);
+    SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, width, height, 32, SDL_PIXELFORMAT_ARGB8888);
+    if (!surface) return NULL;
+    float ratio = fminf((float)picture->w / width, (float)picture->h / height);
+    float left = (picture->w - width * ratio) / 2, top = (picture->h - height * ratio) / 2;
+    for (int py = 0; py < height; ++py) {
+        Uint32 *row = (Uint32 *)((Uint8 *)surface->pixels + py * surface->pitch);
+        float sy = top + (py + 0.5f) * ratio - 0.5f, down = (py + 0.5f) / height;
+        sy = sy < 0 ? 0 : sy > picture->h - 1.001f ? picture->h - 1.001f : sy;
+        int y0 = (int)sy;
+        float fy = sy - y0, shade = down < 0.35f ? 1.0f : 1.0f - (down - 0.35f) * 1.18f;
+        const Uint32 *a = (const Uint32 *)((Uint8 *)picture->pixels + y0 * picture->pitch);
+        const Uint32 *b = (const Uint32 *)((Uint8 *)picture->pixels + (y0 + 1) * picture->pitch);
+        for (int px = 0; px < width; ++px) {
+            float sx = left + (px + 0.5f) * ratio - 0.5f;
+            sx = sx < 0 ? 0 : sx > picture->w - 1.001f ? picture->w - 1.001f : sx;
+            int x0 = (int)sx;
+            float fx = sx - x0, channel[3];
+            for (int c = 0; c < 3; ++c) {
+                int shift = 16 - c * 8;
+                float upper = (a[x0] >> shift & 255) * (1 - fx) + (a[x0 + 1] >> shift & 255) * fx;
+                float lower = (b[x0] >> shift & 255) * (1 - fx) + (b[x0 + 1] >> shift & 255) * fx;
+                channel[c] = (upper * (1 - fy) + lower * fy) * shade + 9 * (1 - shade);
+            }
+            float distance = sd_box((px + 0.5f) / art->scale - w / 2.0f, (py + 0.5f) / art->scale - h / 2.0f,
+                                    w / 2.0f, h / 2.0f, (float)radius);
+            row[px] = art_pixel(channel[0], channel[1], channel[2], art_coverage(distance, art->scale));
+        }
+    }
+    return art_texture(art->renderer, surface);
+}
+
+/* Minimal QOI decoder for the embedded, trusted RGB wallpaper. */
+static SDL_Surface *art_wallpaper(void) {
+    const unsigned char *data = fos_wallpaper + 14, *end = fos_wallpaper + fos_wallpaper_size - 8;
+    SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, ART_WIDTH, ART_HEIGHT, 32, SDL_PIXELFORMAT_ARGB8888);
+    if (!surface) return NULL;
+    Uint8 table[64][3] = {{0}}, r = 0, g = 0, b = 0;
+    int run = 0;
+    for (int y = 0; y < ART_HEIGHT; ++y) {
+        Uint32 *row = (Uint32 *)((Uint8 *)surface->pixels + y * surface->pitch);
+        for (int x = 0; x < ART_WIDTH; ++x) {
+            if (run > 0) {
+                --run;
+            } else if (data < end) {
+                Uint8 code = *data++;
+                if (code == 0xfe) {
+                    r = data[0];
+                    g = data[1];
+                    b = data[2];
+                    data += 3;
+                } else if (code >> 6 == 0) {
+                    r = table[code][0];
+                    g = table[code][1];
+                    b = table[code][2];
+                } else if (code >> 6 == 1) {
+                    r = (Uint8)(r + (code >> 4 & 3) - 2);
+                    g = (Uint8)(g + (code >> 2 & 3) - 2);
+                    b = (Uint8)(b + (code & 3) - 2);
+                } else if (code >> 6 == 2) {
+                    int green = (code & 63) - 32, rest = *data++;
+                    r = (Uint8)(r + green - 8 + (rest >> 4));
+                    g = (Uint8)(g + green);
+                    b = (Uint8)(b + green - 8 + (rest & 15));
+                } else {
+                    run = code & 63;
+                }
+                Uint8 *slot = table[(r * 3 + g * 5 + b * 7 + 255 * 11) % 64];
+                slot[0] = r;
+                slot[1] = g;
+                slot[2] = b;
+            }
+            row[x] = 0xff000000u | (Uint32)r << 16 | (Uint32)g << 8 | b;
+        }
+    }
+    return surface;
+}
+
+/* Mix rows as pairs of channels. Keep and add run from 0 to 256 and sum to at most 256. */
+static void art_mix_row(Uint32 *restrict target, const Uint32 *restrict source, int count, Uint32 keep, Uint32 add) {
+    for (int x = 0; x < count; ++x) {
+        Uint32 rb = ((target[x] & 0xff00ff) * keep + (source[x] & 0xff00ff) * add) >> 8 & 0xff00ff;
+        Uint32 g = ((target[x] >> 8 & 0xff) * keep + (source[x] >> 8 & 0xff) * add) & 0xff00;
+        target[x] = 0xff000000u | rb | g;
+    }
+}
+
+/* Lay the wallpaper, darkened by dim, over the area from top down with the given opacity. */
+static void art_backdrop(Art *art, int top, float dim, float alpha) {
+    if (alpha <= 0.004f) return;
+    if (art->canvas) {
+        SDL_RenderFlush(art->renderer);
+        Uint32 weight = (Uint32)(alpha * 256.0f), add = (Uint32)(alpha * (1 - dim) * 256.0f);
+        for (int y = top; y < ART_HEIGHT; ++y) {
+            Uint32 *target = (Uint32 *)((Uint8 *)art->canvas->pixels + y * art->canvas->pitch);
+            const Uint32 *source = (const Uint32 *)((Uint8 *)art->wallpaper->pixels + y * art->wallpaper->pitch);
+            if (add >= 256) memcpy(target, source, ART_WIDTH * 4);
+            else art_mix_row(target, source, ART_WIDTH, 256 - weight, add);
+        }
+        return;
+    }
+    SDL_Rect area = {0, top, ART_WIDTH, ART_HEIGHT - top};
+    Uint8 light = (Uint8)((1 - dim) * 255);
+    SDL_SetTextureBlendMode(art->backdrop, alpha >= 1 ? SDL_BLENDMODE_NONE : SDL_BLENDMODE_BLEND);
+    SDL_SetTextureAlphaMod(art->backdrop, (Uint8)(alpha * 255));
+    SDL_SetTextureColorMod(art->backdrop, light, light, light);
+    SDL_RenderCopy(art->renderer, art->backdrop, &area, &area);
+}
+
+static bool art_open(Art *art, SDL_Renderer *renderer, SDL_Surface *canvas, float scale) {
+    art->renderer = renderer;
+    art->canvas = canvas;
+    art->scale = scale;
+    art->wallpaper = art_wallpaper();
+    if (!art->wallpaper) return false;
+    if (canvas) return true;
+    art->backdrop = art_texture(renderer, art->wallpaper);
+    art->wallpaper = NULL;
+    return art->backdrop != NULL;
+}
+
+static void art_close(Art *art) {
+    for (int i = 0; i < ART_SPRITES; ++i)
+        if (art->sprites[i].texture) SDL_DestroyTexture(art->sprites[i].texture);
+    if (art->backdrop) SDL_DestroyTexture(art->backdrop);
+    SDL_FreeSurface(art->wallpaper);
+}
+
+/* A slightly soft spring. Returns true while it still moves. */
+static bool spring_step(Spring *spring, float target, float seconds, float rest) {
+    const float stiffness = 420.0f, damping = 38.0f;
+    while (seconds > 0) {
+        float step = seconds > 0.004f ? 0.004f : seconds;
+        spring->velocity += (stiffness * (target - spring->value) - damping * spring->velocity) * step;
+        spring->value += spring->velocity * step;
+        seconds -= step;
+    }
+    if (fabsf(target - spring->value) < rest && fabsf(spring->velocity) < rest * 12) {
+        spring->value = target;
+        spring->velocity = 0;
+        return false;
+    }
+    return true;
+}
+
+static float art_ease(Uint64 start, float duration) {
+    float t = (float)(SDL_GetTicks64() - start) / duration;
+    if (t >= 1.0f) return 1.0f;
+    return 1.0f - (1.0f - t) * (1.0f - t) * (1.0f - t);
+}
+
+#endif

@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+echo 'FOS TV recovery'
+echo '1 Retry display   2 View diagnostics   3 Reboot   4 Power off'
+while :; do
+    printf '> '
+    read -r choice || exit 0
+    case "$choice" in
+        1) exit 0 ;;
+        2) for log in /run/fos/*.log /run/fos-shell.log; do
+               [ -r "$log" ] || continue
+               printf '\n--- %s ---\n' "$log"
+               tail -n 15 "$log"
+           done ;;
+        3) sync; reboot ;;
+        4) sync; poweroff ;;
+    esac
+done

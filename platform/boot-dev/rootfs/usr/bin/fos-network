@@ -1,5 +1,60 @@
 #!/bin/sh
 set -eu
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin
-while ! ip link set eth0 up 2>/dev/null; do sleep 1; done
-exec udhcpc -f -i eth0 -s /usr/bin/fos-udhcpc -x hostname:fos-tv
+log=/run/fos/network.log
+wifi=/var/lib/fos/settings/wpa_supplicant.conf
+dhcp_pid=
+wifi_pid=
+interface=
+cleanup() {
+    [ -z "$dhcp_pid" ] || kill "$dhcp_pid" 2>/dev/null || true
+    if [ -n "$wifi_pid" ] && [ "$(cat "/proc/$wifi_pid/comm" 2>/dev/null || true)" = wpa_supplicant ]; then
+        kill "$wifi_pid" 2>/dev/null || true
+    fi
+    wifi_pid=
+    rm -f /run/fos/wpa.pid
+    [ -z "$interface" ] || ifconfig "$interface" 0.0.0.0 2>/dev/null || true
+    if [ "$interface" = wlan0 ]; then ip link set wlan0 down 2>/dev/null || true; fi
+    : > /run/fos/resolv.conf
+}
+trap cleanup EXIT
+trap 'exit 0' INT TERM
+if [ -s "$wifi" ]; then /sbin/modprobe brcmfmac 2>/dev/null || true; fi
+while :; do
+    ip link set eth0 up 2>/dev/null || true
+    carrier=$(cat /sys/class/net/eth0/carrier 2>/dev/null || true)
+    if [ "$carrier" = 1 ]; then
+        wanted=eth0
+    elif [ -s "$wifi" ] && [ -e /sys/class/net/wlan0 ]; then
+        wanted=wlan0
+    else
+        wanted=
+    fi
+    if [ "$wanted" != "$interface" ]; then
+        cleanup
+        if [ -n "$dhcp_pid" ]; then wait "$dhcp_pid" 2>/dev/null || true; fi
+        dhcp_pid=
+        interface=$wanted
+        if [ "$interface" = wlan0 ]; then
+            ip link set wlan0 up
+            mkdir -p /run/fos/wpa
+            if ! wpa_supplicant -B -i wlan0 -c "$wifi" -P /run/fos/wpa.pid -f /run/fos/wifi.log; then
+                echo 'FOS_WIFI_START_FAILED' >> "$log"
+                interface=
+            elif [ -r /run/fos/wpa.pid ]; then
+                read -r wifi_pid < /run/fos/wpa.pid
+            fi
+        fi
+        if [ -n "$interface" ]; then
+            printf 'FOS_NETWORK_INTERFACE %s\n' "$interface" >> "$log"
+            udhcpc -f -i "$interface" -s /usr/bin/fos-udhcpc -x hostname:fos-tv >> "$log" 2>&1 &
+            dhcp_pid=$!
+        fi
+    elif [ -n "$dhcp_pid" ] && ! kill -0 "$dhcp_pid" 2>/dev/null; then
+        wait "$dhcp_pid" 2>/dev/null || true
+        cleanup
+        dhcp_pid=
+        interface=
+    fi
+    sleep 2
+done

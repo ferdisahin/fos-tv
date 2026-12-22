@@ -11,10 +11,10 @@ FOS_SHELL_CPPFLAGS = -DFOS_HAVE_GSTREAMER
 endif
 
 define FOS_SHELL_BUILD_CMDS
-	$(TARGET_MAKE_ENV) $(TARGET_CC) $(TARGET_CFLAGS) $(FOS_SHELL_CPPFLAGS) -Wall -Wextra \
+	$(TARGET_MAKE_ENV) $(TARGET_CC) $(TARGET_CFLAGS) $(FOS_SHELL_CPPFLAGS) -Wall -Wextra -Wa,-I$(@D) \
 		$$($(HOST_DIR)/bin/pkg-config --cflags $(FOS_SHELL_PKG_MODULES)) \
 		$(@D)/main.c -o $(@D)/fos-shell \
-		$(TARGET_LDFLAGS) $$($(HOST_DIR)/bin/pkg-config --libs $(FOS_SHELL_PKG_MODULES))
+		$(TARGET_LDFLAGS) $$($(HOST_DIR)/bin/pkg-config --libs $(FOS_SHELL_PKG_MODULES)) -lm
 endef
 
 define FOS_SHELL_INSTALL_TARGET_CMDS
