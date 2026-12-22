@@ -221,5 +221,5 @@ if args.public_key:
     (data / "dev/enabled").touch(mode=0o600)
 if args.sample_video:
     shutil.copy2(args.sample_video, data / "media/FOS-native-test.mp4")
-(root / "etc/os-release").write_text('NAME="FOS TV"\nID=fos\nVERSION="0.6 boot candidate"\nVERSION_ID="0.6"\n')
+(root / "etc/os-release").write_text('NAME="FOS TV"\nID=fos\nVERSION="0.9"\nVERSION_ID="0.9"\n')
 print(f"FOS rootfs staged at {stage}; kernel {kernel}; {len(seen)} ELF dependency files")

@@ -192,6 +192,12 @@ The picture is limited to 1080 lines on HDMI and 720 on the remote display, and 
 
 The wallpaper and the fonts are embedded in the shell, so an update or rollback always includes them. The wallpaper is rendered by `tools/make-wallpaper.py` from procedural noise, and `tools/make-assets.py` packs it with a subset of [Inter](https://rsms.me/inter/) (SIL Open Font License, see `shell/assets/Inter-LICENSE.txt`).
 
+## Install the image
+
+A ready image for the Raspberry Pi 4 is on the [releases page](https://github.com/ferdisahin/fos-tv/releases). Write `fos-tv-<version>-rpi4.img.xz` to a microSD card of 2 GB or more, for example with Raspberry Pi Imager (*Use custom*, no customisation). **This erases the card.** Connect the TV and a keyboard or USB remote, then switch on. Wi-Fi is set up under *Ayarlar > Ağ*.
+
+The image contains no accounts with passwords, networks or keys. SSH and the remote display stay off until you supply your own key, as described in `fos/README.txt` on the boot partition.
+
 ## Build an image
 
 The experimental boot image procedure is documented in [platform/boot-dev](platform/boot-dev/README.md). It requires your own developer public key and a private VNC password file. Generic releases will not contain these credentials.
@@ -209,7 +215,7 @@ The resulting image is `/path/to/output/images/sdcard.img`. A separate media-ena
 - Check HDR colours and live TV by eye on a physical TV.
 - Measure complete cold-boot time from power-on and validate physical HDMI audio and CEC key reception.
 - Verify Wi-Fi association and Bluetooth pairing with real networks and devices. Scanning works on the Pi; joining and pairing have only been tested against simulated services.
-- Update from the settings, and publish a clean SD card image.
+- Update from the settings.
 - Offer a choice of resolution and picture size, and a first-run setup.
 - Verify actual USB hotplug.
 - Then add a music library and control from a phone.

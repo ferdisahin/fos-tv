@@ -49,6 +49,8 @@ docker run --rm --network none \
 
 The build script tests the native shell and, if supplied, the video fixture within the assembled ARM64 root filesystem. It then produces the partitioned image and a SHA-256 checksum.
 
+To make a generic image from the system partition of an updated device instead, use `stage-device.sh`; the commands are in its first lines. It never reads the data partition, which holds all settings, passwords and keys.
+
 ## Boot and connect
 
 Write the image to a spare microSD card or USB drive. Connect an HDMI display and Ethernet for the first physical test. Raspberry Pi 4 USB boot requires compatible EEPROM boot configuration.
