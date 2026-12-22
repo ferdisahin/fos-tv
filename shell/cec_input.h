@@ -8,6 +8,7 @@
 #include <poll.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
@@ -17,9 +18,14 @@ typedef struct {
     SDL_Thread *thread;
     SDL_atomic_t stopping;
     bool claimed;
+    bool announce; /* Ask the TV to show this input once an address is given. */
+    bool active;   /* The TV shows this input. */
+    __u16 physical;
+    __u8 logical;
 } CecInput;
 
 static SDL_Keycode cec_key(unsigned int command) {
+    if (command >= 0x20 && command <= 0x29) return SDLK_0 + (SDL_Keycode)(command - 0x20);
     switch (command) {
         case CEC_OP_UI_CMD_SELECT: return SDLK_RETURN;
         case CEC_OP_UI_CMD_UP: return SDLK_UP;
@@ -69,6 +75,84 @@ static int cec_probe(void) {
     return found ? 0 : 1;
 }
 
+/* What the TV wants to know before it passes on the keys of its remote. Returns false when there is nothing to answer. */
+static bool cec_answer(CecInput *input, const struct cec_msg *message, struct cec_msg *answer) {
+    const __u8 *data = message->msg;
+    const __u8 from = data[0] >> 4;
+    memset(answer, 0, sizeof(*answer));
+    if (message->len < 2) return false;
+    __u16 address = message->len >= 4 ? (__u16)(data[2] << 8 | data[3]) : CEC_PHYS_ADDR_INVALID;
+    bool asked = false;
+    answer->msg[0] = (__u8)(input->logical << 4 | from);
+    switch (data[1]) {
+        case CEC_MSG_USER_CONTROL_PRESSED:
+            input->active = true; /* Keys are sent to the shown device only. */
+            return false;
+        case CEC_MSG_GIVE_DEVICE_POWER_STATUS:
+            answer->msg[1] = CEC_MSG_REPORT_POWER_STATUS;
+            answer->msg[2] = CEC_OP_POWER_STATUS_ON;
+            answer->len = 3;
+            return true;
+        case CEC_MSG_MENU_REQUEST:
+            answer->msg[1] = CEC_MSG_MENU_STATUS;
+            answer->msg[2] = CEC_OP_MENU_STATE_ACTIVATED;
+            answer->len = 3;
+            return true;
+        case CEC_MSG_ACTIVE_SOURCE:
+            input->active = address == input->physical;
+            return false;
+        case CEC_MSG_ROUTING_CHANGE:
+            if (message->len < 6) return false;
+            address = (__u16)(data[4] << 8 | data[5]);
+            asked = input->active = address == input->physical;
+            break;
+        case CEC_MSG_SET_STREAM_PATH:
+            asked = input->active = address == input->physical;
+            break;
+        case CEC_MSG_REQUEST_ACTIVE_SOURCE:
+            asked = input->active;
+            break;
+        default:
+            return false;
+    }
+    if (!asked) return false;
+    answer->msg[0] = (__u8)(input->logical << 4 | CEC_LOG_ADDR_BROADCAST);
+    answer->msg[1] = CEC_MSG_ACTIVE_SOURCE;
+    answer->msg[2] = (__u8)(input->physical >> 8);
+    answer->msg[3] = (__u8)input->physical;
+    answer->len = 4;
+    return true;
+}
+
+/* Wake the TV and show this input. Once per start of the system, so that a restart of the shell
+   does not take the picture from another device. */
+static void cec_announce(CecInput *input) {
+    const char *directory = getenv("FOS_RUNTIME_DIR");
+    char path[512];
+    snprintf(path, sizeof(path), "%s/cec-announced", directory && *directory ? directory : "/run/fos-tv");
+    int marker = open(path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+    input->announce = false;
+    if (marker < 0) return;
+    close(marker);
+    struct cec_msg view = {.len = 2}, source = {.len = 4};
+    view.msg[0] = (__u8)(input->logical << 4 | CEC_LOG_ADDR_TV);
+    view.msg[1] = CEC_MSG_IMAGE_VIEW_ON;
+    source.msg[0] = (__u8)(input->logical << 4 | CEC_LOG_ADDR_BROADCAST);
+    source.msg[1] = CEC_MSG_ACTIVE_SOURCE;
+    source.msg[2] = (__u8)(input->physical >> 8);
+    source.msg[3] = (__u8)input->physical;
+    if (ioctl(input->fd, CEC_TRANSMIT, &view) != 0 || ioctl(input->fd, CEC_TRANSMIT, &source) != 0) return;
+    input->active = true;
+    fprintf(stderr, "FOS_CEC_ANNOUNCED\n");
+}
+
+static void cec_address(CecInput *input, __u16 physical, unsigned int mask) {
+    input->physical = physical;
+    if (!mask || physical == CEC_PHYS_ADDR_INVALID) return;
+    for (__u8 i = 0; i < 15; ++i) if (mask & (1u << i)) input->logical = i;
+    if (input->announce) cec_announce(input);
+}
+
 static int cec_thread(void *context) {
     CecInput *input = context;
     struct pollfd descriptor = {.fd = input->fd, .events = POLLIN | POLLPRI};
@@ -81,16 +165,20 @@ static int cec_thread(void *context) {
             struct cec_event event;
             memset(&event, 0, sizeof(event));
             while (ioctl(input->fd, CEC_DQEVENT, &event) == 0) {
-                if (event.event == CEC_EVENT_STATE_CHANGE)
-                    fprintf(stderr, "FOS_CEC_STATE physical=%04x logical_mask=%04x\n",
-                            event.state_change.phys_addr, event.state_change.log_addr_mask);
+                if (event.event != CEC_EVENT_STATE_CHANGE) continue;
+                fprintf(stderr, "FOS_CEC_STATE physical=%04x logical_mask=%04x\n",
+                        event.state_change.phys_addr, event.state_change.log_addr_mask);
+                cec_address(input, event.state_change.phys_addr, event.state_change.log_addr_mask);
             }
         }
         if (!(descriptor.revents & POLLIN)) continue;
         for (int i = 0; i < 16; ++i) {
-            struct cec_msg message = {0};
+            struct cec_msg message = {0}, answer;
             if (ioctl(input->fd, CEC_RECEIVE, &message) != 0) break;
-            if (!(message.rx_status & CEC_RX_STATUS_OK) || message.len < 3 ||
+            if (!(message.rx_status & CEC_RX_STATUS_OK)) continue;
+            if (cec_answer(input, &message, &answer) && ioctl(input->fd, CEC_TRANSMIT, &answer) != 0)
+                fprintf(stderr, "FOS_CEC_ANSWER_FAILED %s\n", strerror(errno));
+            if (message.len < 3 ||
                 message.msg[1] != CEC_MSG_USER_CONTROL_PRESSED) continue;
             SDL_Keycode key = cec_key(message.msg[2]);
             if (key == SDLK_UNKNOWN) continue;
@@ -154,6 +242,9 @@ static bool cec_start(CecInput *input, const char *path) {
         if (ioctl(input->fd, CEC_ADAP_S_LOG_ADDRS, &addresses) != 0) goto fail;
         input->claimed = true;
     }
+    input->announce = true;
+    input->active = false;
+    input->physical = physical;
     SDL_AtomicSet(&input->stopping, 0);
     input->thread = SDL_CreateThread(cec_thread, "fos-cec", input);
     if (!input->thread) goto fail;

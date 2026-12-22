@@ -65,9 +65,11 @@ With an explicitly provisioned administrator key, use the tools in the repositor
 
 Physical USB insertion/removal, HDMI audio, CEC key reception and Wi-Fi association still need end-to-end verification. Rebuild the generic image from the updated runtime before distributing it.
 
-## Live TV
+## Live TV and films
 
-Network streams need the GStreamer soup and HLS plugins, glib-networking for TLS and the certificate authorities. Install `gstreamer1.0-plugins-good`, `gstreamer1.0-plugins-bad`, `glib-networking` and `ca-certificates` on the build system and `stage.py` includes them. `tools/collect-streaming.sh` collects the same files for an update of an existing device. They are placed in `/usr/lib/fos/streaming`, and `fos-session` adds that directory when it exists. An updater from before version 0.7 refuses these paths, so replace `usr/bin/fos-update` first.
+Network streams need the GStreamer soup and HLS plugins, glib-networking for TLS and the certificate authorities. Subtitles and posters need the subparse, JPEG and PNG plugins. Install `gstreamer1.0-plugins-base`, `gstreamer1.0-plugins-good`, `gstreamer1.0-plugins-bad`, `glib-networking` and `ca-certificates` on the build system and `stage.py` includes them. `tools/collect-streaming.sh` collects the same files for an update of an existing device. They are placed in `/usr/lib/fos/streaming`, and `fos-session` adds that directory when it exists. An updater from before version 0.7 refuses these paths, so replace `usr/bin/fos-update` first.
+
+Shared network folders are mounted by the kernel's `cifs` module, so no mount helper is needed.
 
 ## Bluetooth
 

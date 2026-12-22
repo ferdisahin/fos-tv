@@ -1,0 +1,1090 @@
+#ifndef FOS_ARCHIVE_H
+#define FOS_ARCHIVE_H
+
+#include "film_names.h"
+#include "live.h"
+#include <sys/statvfs.h>
+
+/*
+ * The film archive. One thread scans the media directory, groups files into films and
+ * series, and looks for their details: first in files beside the video, then on the web.
+ * Another thread prepares the pictures that the interface asks for.
+ */
+
+#define ARCHIVE_FILES 8000
+#define ARCHIVE_EPISODES 1200
+#define ARCHIVE_WEB_PAUSE 1500
+#define ARCHIVE_WEB_AGE (7 * 86400)
+#define PICTURE_QUEUE 24
+#define FRAME_CACHE 160
+#define POSTER_CACHE 240
+
+typedef enum { WORK_FILM, WORK_SERIES, WORK_VIDEO } WorkKind;
+
+typedef struct {
+    const char *path;
+    const char *title;    /* For an episode the name, which may be empty. */
+    const char *overview;
+    uint64_t key;
+    long long modified;
+    int work;
+    int season;
+    int episode;
+} ArchiveFile;
+
+typedef struct {
+    uint64_t key;
+    const char *name;
+    const char *other; /* The name under which the details were found. */
+    const char *overview;
+    const char *genres;
+    const char *source;
+    const char *poster; /* A path or an address, or empty. */
+    char rating[8];
+    WorkKind kind;
+    int year;
+    int first;
+    int count;
+    long long modified;
+    uint64_t stamp;
+    bool looked;
+    bool named; /* The viewer corrected the name. */
+} Work;
+
+typedef struct ArchiveText {
+    struct ArchiveText *next;
+    size_t used;
+    size_t size;
+    char data[];
+} ArchiveText;
+
+typedef struct {
+    ArchiveFile *files;
+    Work *works;
+    int file_count;
+    int work_count;
+    ArchiveText *text;
+} Archive;
+
+typedef struct {
+    char *path;
+    uint64_t key;
+    uint64_t work;
+    long long modified;
+    FilmName name;
+} ScanFile;
+
+typedef struct {
+    int season;
+    int episode;
+    char name[160];
+    char overview[600];
+} EpisodeInfo;
+
+typedef struct {
+    uint64_t stamp;
+    bool web;
+    bool found;
+    long long when;
+    int year;
+    char other[160];
+    char overview[1600];
+    char genres[96];
+    char source[48];
+    char poster[1024];
+    char rating[8];
+    EpisodeInfo *episodes;
+    int episode_count;
+    /* While looking up only: */
+    bool beside; /* The viewer keeps an own .nfo file beside the video. */
+    bool kept;   /* Read back from the hidden file of an earlier lookup. */
+} WorkInfo;
+
+typedef struct {
+    uint64_t key;
+    bool poster;
+    char source[PATH_MAX];
+} PictureRequest;
+
+typedef struct {
+    uint64_t key;
+    bool poster;
+    SDL_Surface *surface;
+    PictureHeader header;
+} PictureResult;
+
+typedef struct {
+    SDL_mutex *mutex;
+    SDL_cond *condition;
+    SDL_Thread *threads[2];
+    SDL_atomic_t stopping;
+    SDL_atomic_t paused;
+    SDL_atomic_t version;
+    SDL_atomic_t working;
+    SDL_atomic_t rescan;
+    int web_status; /* Of the last lookup, for the log. */
+    int web_refused; /* Lookups refused in a row. */
+    Uint64 web_next;
+    SDL_atomic_t web;
+    Archive *ready; /* The newest archive, until the interface takes it. */
+    PictureRequest wanted[PICTURE_QUEUE];
+    int wanted_count;
+    PictureResult results[PICTURE_QUEUE];
+    int result_count;
+} Films;
+
+static const char *archive_keep(Archive *archive, const char *value) {
+    size_t length = strlen(value) + 1;
+    if (length == 1) return "";
+    if (!archive->text || archive->text->size - archive->text->used < length) {
+        size_t size = length > 65536 ? length : 65536;
+        ArchiveText *block = malloc(sizeof(*block) + size);
+        if (!block) return "";
+        *block = (ArchiveText){archive->text, 0, size};
+        archive->text = block;
+    }
+    char *kept = archive->text->data + archive->text->used;
+    memcpy(kept, value, length);
+    archive->text->used += length;
+    return kept;
+}
+
+static void archive_free(Archive *archive) {
+    if (!archive) return;
+    for (ArchiveText *block = archive->text, *next; block; block = next) {
+        next = block->next;
+        free(block);
+    }
+    free(archive->files);
+    free(archive->works);
+    free(archive);
+}
+
+/* Names corrected by the viewer, as "key<TAB>name (year)" lines beside the settings. */
+
+static bool names_path(char *path, size_t size) {
+    char directory[PATH_MAX - 16];
+    return settings_directory(directory, sizeof(directory), true) && snprintf(path, size, "%s/film_names", directory) < (int)size;
+}
+
+static bool names_find(const char *data, uint64_t key, char *name, size_t size) {
+    char wanted[24];
+    snprintf(wanted, sizeof(wanted), "%016llx\t", (unsigned long long)key);
+    const char *at = data ? strstr(data, wanted) : NULL;
+    if (!at) return false;
+    at += strlen(wanted);
+    snprintf(name, size, "%.*s", (int)strcspn(at, "\r\n"), at);
+    return name[0] != '\0';
+}
+
+static bool names_save(uint64_t key, const char *name) {
+    char path[PATH_MAX], own[24];
+    size_t length = 0, used = 0;
+    if (!names_path(path, sizeof(path))) return false;
+    char *old = live_read(path, 4 << 20, &length), *text = malloc(length + strlen(name) + 32);
+    if (!text) {
+        free(old);
+        return false;
+    }
+    snprintf(own, sizeof(own), "%016llx\t", (unsigned long long)key);
+    for (char *line = old; line && *line;) {
+        size_t width = strcspn(line, "\n");
+        width += line[width] == '\n';
+        if (strncmp(line, own, strlen(own)) != 0) {
+            memcpy(text + used, line, width);
+            used += width;
+        }
+        line += width;
+    }
+    used += (size_t)sprintf(text + used, "%s%s\n", own, name);
+    bool ok = live_write(path, text, used);
+    free(old);
+    free(text);
+    return ok;
+}
+
+/* Details of one work, stored as "field<TAB>value" lines in the cache. */
+
+static bool info_path(char *path, size_t size, uint64_t key) {
+    char directory[PATH_MAX - 32];
+    return live_cache(directory, sizeof(directory), "works") && snprintf(path, size, "%s/%016llx", directory, (unsigned long long)key) < (int)size;
+}
+
+static void info_free(WorkInfo *info) {
+    free(info->episodes);
+    memset(info, 0, sizeof(*info));
+}
+
+static EpisodeInfo *info_episode(WorkInfo *info, int season, int episode) {
+    if (info->episode_count >= ARCHIVE_EPISODES) return NULL;
+    if (info->episode_count % 64 == 0) {
+        EpisodeInfo *grown = realloc(info->episodes, sizeof(*grown) * (size_t)(info->episode_count + 64));
+        if (!grown) return NULL;
+        info->episodes = grown;
+    }
+    EpisodeInfo *item = &info->episodes[info->episode_count++];
+    memset(item, 0, sizeof(*item));
+    item->season = season;
+    item->episode = episode;
+    return item;
+}
+
+static bool info_load(uint64_t key, WorkInfo *info) {
+    char path[PATH_MAX];
+    size_t length;
+    memset(info, 0, sizeof(*info));
+    char *data = info_path(path, sizeof(path), key) ? live_read(path, 4 << 20, &length) : NULL, *state = NULL;
+    if (!data) return false;
+    for (char *line = strtok_r(data, "\n", &state); line; line = strtok_r(NULL, "\n", &state)) {
+        char *value = strchr(line, '\t');
+        if (!value) continue;
+        *value++ = '\0';
+#define FIELD(name, target) else if (strcmp(line, name) == 0) snprintf(target, sizeof(target), "%s", value)
+        if (strcmp(line, "stamp") == 0) info->stamp = strtoull(value, NULL, 16);
+        else if (strcmp(line, "web") == 0) info->web = *value == '1';
+        else if (strcmp(line, "found") == 0) info->found = *value == '1';
+        else if (strcmp(line, "when") == 0) info->when = atoll(value);
+        else if (strcmp(line, "year") == 0) info->year = atoi(value);
+        FIELD("other", info->other);
+        FIELD("overview", info->overview);
+        FIELD("genres", info->genres);
+        FIELD("source", info->source);
+        FIELD("poster", info->poster);
+        FIELD("rating", info->rating);
+#undef FIELD
+        else if (strcmp(line, "episode") == 0) {
+            int season, episode, used = 0;
+            if (sscanf(value, "%d %d %n", &season, &episode, &used) < 2) continue;
+            EpisodeInfo *item = info_episode(info, season, episode);
+            char *overview = strchr(value + used, '\t');
+            if (!item) continue;
+            if (overview) *overview++ = '\0';
+            snprintf(item->name, sizeof(item->name), "%s", value + used);
+            snprintf(item->overview, sizeof(item->overview), "%s", overview ? overview : "");
+        }
+    }
+    free(data);
+    return true;
+}
+
+static bool info_save(uint64_t key, const WorkInfo *info) {
+    char path[PATH_MAX];
+    size_t size = 4096 + (size_t)info->episode_count * 800, used = 0;
+    char *text = malloc(size);
+    if (!text || !info_path(path, sizeof(path), key)) {
+        free(text);
+        return false;
+    }
+    used += (size_t)snprintf(text, size, "stamp\t%016llx\nweb\t%d\nfound\t%d\nwhen\t%lld\nyear\t%d\nother\t%s\noverview\t%s\ngenres\t%s\nsource\t%s\nposter\t%s\nrating\t%s\n",
+        (unsigned long long)info->stamp, info->web, info->found, info->when, info->year, info->other, info->overview,
+        info->genres, info->source, info->poster, info->rating);
+    for (int i = 0; i < info->episode_count && used < size; ++i)
+        used += (size_t)snprintf(text + used, size - used, "episode\t%d %d %s\t%s\n", info->episodes[i].season, info->episodes[i].episode,
+                                 info->episodes[i].name, info->episodes[i].overview);
+    bool ok = used < size && live_write(path, text, used);
+    free(text);
+    return ok;
+}
+
+/* Scanning */
+
+typedef struct {
+    ScanFile *files;
+    int count;
+    int capacity;
+    int visited;
+    char root[PATH_MAX];
+} Scan;
+
+static void scan_free(Scan *scan) {
+    for (int i = 0; i < scan->count; ++i) free(scan->files[i].path);
+    free(scan->files);
+    memset(scan, 0, sizeof(*scan));
+}
+
+static void scan_walk(Films *films, Scan *scan, const char *path, int depth) {
+    DIR *directory = opendir(path);
+    struct dirent *entry;
+    if (!directory) return;
+    while (!SDL_AtomicGet(&films->stopping) && scan->visited < 100000 && scan->count < ARCHIVE_FILES && (entry = readdir(directory))) {
+        if (entry->d_name[0] == '.') continue;
+        ++scan->visited;
+        char child[PATH_MAX];
+        struct stat status;
+        if (snprintf(child, sizeof(child), "%s/%s", path, entry->d_name) >= (int)sizeof(child) || strpbrk(entry->d_name, "\t\r\n")) continue;
+        bool video = library_matches(entry->d_name, LIBRARY_VIDEO);
+        if (entry->d_type == DT_REG && !video) continue;
+        if (lstat(child, &status) != 0) continue;
+        if (S_ISDIR(status.st_mode)) {
+            if (depth < 7) scan_walk(films, scan, child, depth + 1);
+            continue;
+        }
+        if (!S_ISREG(status.st_mode) || !video || strncasecmp(entry->d_name, "sample", 6) == 0) continue;
+        if (scan->count == scan->capacity) {
+            int capacity = scan->capacity ? scan->capacity * 2 : 128;
+            ScanFile *grown = realloc(scan->files, sizeof(*grown) * (size_t)capacity);
+            if (!grown) break;
+            scan->files = grown;
+            scan->capacity = capacity;
+        }
+        ScanFile *file = &scan->files[scan->count];
+        memset(file, 0, sizeof(*file));
+        file->path = strdup(child);
+        if (!file->path) break;
+        file->modified = (long long)status.st_mtime;
+        file->key = catalog_key(child, (unsigned long long)status.st_size);
+        name_from_path(child, scan->root, &file->name);
+        char folded[200], identity[240];
+        text_fold(file->name.name, folded, sizeof(folded));
+        if (file->name.episode) snprintf(identity, sizeof(identity), "series/%s", folded);
+        else if (file->name.release) snprintf(identity, sizeof(identity), "film/%s/%d", folded, file->name.year);
+        else snprintf(identity, sizeof(identity), "video/%016llx", (unsigned long long)file->key);
+        file->work = live_hash(identity);
+        ++scan->count;
+    }
+    closedir(directory);
+}
+
+static int scan_compare(const void *left, const void *right) {
+    const ScanFile *a = left, *b = right;
+    if (a->work != b->work) return a->work < b->work ? -1 : 1;
+    if (a->name.season != b->name.season) return a->name.season - b->name.season;
+    if (a->name.episode != b->name.episode) return a->name.episode - b->name.episode;
+    return strcasecmp(a->path, b->path);
+}
+
+static Archive *archive_build(const Scan *scan) {
+    Archive *archive = calloc(1, sizeof(*archive));
+    if (!archive) return NULL;
+    archive->files = calloc((size_t)scan->count + 1, sizeof(*archive->files));
+    archive->works = calloc((size_t)scan->count + 1, sizeof(*archive->works));
+    if (!archive->files || !archive->works) {
+        archive_free(archive);
+        return NULL;
+    }
+    char path[PATH_MAX], name[200];
+    size_t length;
+    char *names = names_path(path, sizeof(path)) ? live_read(path, 4 << 20, &length) : NULL;
+    WorkInfo info = {0};
+    for (int i = 0; i < scan->count; ++i) {
+        const ScanFile *file = &scan->files[i];
+        Work *work = archive->work_count ? &archive->works[archive->work_count - 1] : NULL;
+        if (!work || work->key != file->work) {
+            info_free(&info);
+            bool looked = info_load(file->work, &info);
+            work = &archive->works[archive->work_count++];
+            work->looked = looked;
+            work->key = file->work;
+            work->first = i;
+            work->kind = file->name.episode ? WORK_SERIES : file->name.release || info.found ? WORK_FILM : WORK_VIDEO;
+            work->year = file->name.year ? file->name.year : info.year;
+            if (names_find(names, work->key, name, sizeof(name))) {
+                FilmName typed;
+                work->named = true;
+                name_parse(name, true, &typed);
+                if (typed.year) work->year = typed.year;
+                if (work->kind == WORK_VIDEO) work->kind = WORK_FILM;
+                work->name = archive_keep(archive, typed.name[0] ? typed.name : name);
+            } else work->name = archive_keep(archive, file->name.name);
+            work->other = archive_keep(archive, info.other);
+            work->overview = archive_keep(archive, info.overview);
+            work->genres = archive_keep(archive, info.genres);
+            work->source = archive_keep(archive, info.source);
+            work->poster = archive_keep(archive, info.poster);
+            memcpy(work->rating, info.rating, sizeof(work->rating));
+            work->stamp = 1469598103934665603ull;
+        }
+        work->stamp = (work->stamp ^ file->key) * 1099511628211ull;
+        if (file->modified > work->modified) work->modified = file->modified;
+        if (!work->year && file->name.year) work->year = file->name.year;
+        ++work->count;
+        ArchiveFile *item = &archive->files[i];
+        *item = (ArchiveFile){archive_keep(archive, file->path), "", "", file->key, file->modified, archive->work_count - 1,
+                              file->name.season, file->name.episode};
+        if (file->name.episode) {
+            item->title = archive_keep(archive, file->name.episode_name);
+            for (int e = 0; e < info.episode_count; ++e)
+                if (info.episodes[e].season == item->season && info.episodes[e].episode == item->episode) {
+                    if (info.episodes[e].name[0]) item->title = archive_keep(archive, info.episodes[e].name);
+                    item->overview = archive_keep(archive, info.episodes[e].overview);
+                    break;
+                }
+        } else {
+            catalog_title(name, sizeof(name), strrchr(file->path, '/') + 1);
+            item->title = archive_keep(archive, name);
+        }
+    }
+    archive->file_count = scan->count;
+    info_free(&info);
+    free(names);
+    return archive;
+}
+
+/* Details from files beside the video */
+
+static bool local_file(char *path, size_t size, const char *directory, const char *name) {
+    struct stat status;
+    return snprintf(path, size, "%s/%s", directory, name) < (int)size && stat(path, &status) == 0 && S_ISREG(status.st_mode) && status.st_size > 0;
+}
+
+/* True when a directory holds one work only, so that "poster.jpg" there belongs to it. */
+static bool local_alone(const Archive *archive, int work, const char *directory) {
+    size_t length = strlen(directory);
+    for (int i = 0; i < archive->file_count; ++i)
+        if (archive->files[i].work != work && strncmp(archive->files[i].path, directory, length) == 0 && archive->files[i].path[length] == '/') return false;
+    return true;
+}
+
+/* Hidden files for the details of a work. False when no folder belongs to it alone. */
+static bool kept_paths(const Archive *archive, int index, const char *root, char *nfo, char *poster) {
+    const Work *work = &archive->works[index];
+    char directory[PATH_MAX];
+    snprintf(directory, sizeof(directory), "%s", archive->files[work->first].path);
+    char *slash = strrchr(directory, '/');
+    if (!slash) return false;
+    *slash = '\0';
+    if (work->kind != WORK_SERIES) {
+        char base[256];
+        snprintf(base, sizeof(base), "%.255s", slash + 1);
+        char *extension = strrchr(base, '.');
+        if (extension) *extension = '\0';
+        if (strlen(base) > 235) return false;
+        return snprintf(nfo, PATH_MAX, "%s/.%s.nfo", directory, base) < PATH_MAX && snprintf(poster, PATH_MAX, "%s/.%s-poster.jpg", directory, base) < PATH_MAX;
+    }
+    /* The topmost folder that holds this series only, so above its seasons. */
+    bool found = false;
+    for (int level = 0; level < 2 && strcmp(directory, root) != 0 && local_alone(archive, index, directory); ++level) {
+        found = snprintf(nfo, PATH_MAX, "%s/.tvshow.nfo", directory) < PATH_MAX && snprintf(poster, PATH_MAX, "%s/.poster.jpg", directory) < PATH_MAX;
+        slash = strrchr(directory, '/');
+        if (!slash) break;
+        *slash = '\0';
+    }
+    return found;
+}
+
+static bool nfo_read(const char *path, const Work *work, WorkInfo *info) {
+    size_t length;
+    char text[1600], wanted[260];
+    char *data = live_read(path, 4 << 20, &length);
+    if (data) data = live_utf8(data, length);
+    if (!data) return false;
+    char *episode = strstr(data, "<episodedetails>");
+    if (episode) *episode++ = '\0';
+    /* An earlier lookup under another name is no longer of use. */
+    snprintf(wanted, sizeof(wanted), "%s/%d", work->name, work->year);
+    if (work->named && xml_text(data, "fosname", text, sizeof(text)) && strcmp(text, wanted) != 0) {
+        free(data);
+        return false;
+    }
+    xml_text(data, "title", info->other, sizeof(info->other));
+    if (xml_text(data, "plot", info->overview, sizeof(info->overview)) || xml_text(data, "outline", info->overview, sizeof(info->overview))) info->found = true;
+    if (xml_text(data, "year", text, sizeof(text))) info->year = atoi(text);
+    if (xml_text(data, "rating", text, sizeof(text)) && atof(text) > 0 && atof(text) <= 10) snprintf(info->rating, sizeof(info->rating), "%.1f", atof(text));
+    xml_text(data, "fossource", info->source, sizeof(info->source));
+    const char *at = data;
+    while ((at = strstr(at, "<genre>")) && xml_text(at, "genre", text, 60)) {
+        size_t used = strlen(info->genres);
+        snprintf(info->genres + used, sizeof(info->genres) - used, "%s%s", used ? ", " : "", text);
+        at += 7;
+    }
+    text_trim(info->genres);
+    while (episode) {
+        char *next = strstr(episode, "<episodedetails>");
+        if (next) *next++ = '\0';
+        char number[16];
+        int season = xml_text(episode, "season", number, sizeof(number)) ? atoi(number) : 0;
+        EpisodeInfo *item = xml_text(episode, "episode", number, sizeof(number)) ? info_episode(info, season, atoi(number)) : NULL;
+        if (item) {
+            xml_text(episode, "title", item->name, sizeof(item->name));
+            xml_text(episode, "plot", item->overview, sizeof(item->overview));
+        }
+        episode = next;
+    }
+    free(data);
+    return true;
+}
+
+static void local_info(const Archive *archive, int index, const char *root, WorkInfo *info) {
+    static const char *const pictures[] = {"poster.jpg", "poster.png", "folder.jpg", "folder.png", "cover.jpg", "cover.png"};
+    const Work *work = &archive->works[index];
+    char directory[PATH_MAX], base[300], name[340], path[PATH_MAX];
+    snprintf(directory, sizeof(directory), "%s", archive->files[work->first].path);
+    char *slash = strrchr(directory, '/');
+    if (!slash) return;
+    *slash = '\0';
+    snprintf(base, sizeof(base), "%.255s", slash + 1);
+    char *extension = strrchr(base, '.');
+    if (extension) *extension = '\0';
+    bool nfo = false;
+    if (work->kind != WORK_SERIES) {
+        static const char *const endings[] = {"-poster.jpg", "-poster.png", ".jpg", ".png"};
+        for (int i = 0; i < 4 && !info->poster[0]; ++i) {
+            snprintf(name, sizeof(name), "%s%s", base, endings[i]);
+            if (local_file(path, sizeof(path), directory, name) && strlen(path) < sizeof(info->poster)) strcpy(info->poster, path);
+        }
+        snprintf(name, sizeof(name), "%s.nfo", base);
+        nfo = local_file(path, sizeof(path), directory, name);
+    }
+    /* A series keeps its files beside or above the seasons. */
+    for (int level = 0; level < (work->kind == WORK_SERIES ? 2 : 1); ++level) {
+        if (strcmp(directory, root) == 0 || !local_alone(archive, index, directory)) break;
+        for (size_t i = 0; i < sizeof(pictures) / sizeof(pictures[0]) && !info->poster[0]; ++i) {
+            char picture[PATH_MAX];
+            if (local_file(picture, sizeof(picture), directory, pictures[i]) && strlen(picture) < sizeof(info->poster)) strcpy(info->poster, picture);
+        }
+        if (!nfo) nfo = local_file(path, sizeof(path), directory, work->kind == WORK_SERIES ? "tvshow.nfo" : "movie.nfo");
+        slash = strrchr(directory, '/');
+        if (!slash) break;
+        *slash = '\0';
+    }
+    if (nfo) info->beside = nfo_read(path, work, info);
+    if (info->found || info->poster[0]) snprintf(info->source, sizeof(info->source), "Dosyanın yanındaki bilgiler");
+    char poster[PATH_MAX];
+    if (!info->beside && kept_paths(archive, index, root, path, poster) && nfo_read(path, work, info)) {
+        info->kept = info->found;
+        struct stat status;
+        if (!info->poster[0] && strlen(poster) < sizeof(info->poster) && stat(poster, &status) == 0 && status.st_size > 0) strcpy(info->poster, poster);
+    }
+    info->found = info->found || info->poster[0];
+}
+
+/* The sites refuse a quick series of requests, so there is a pause between two of them. */
+static void web_pace(Films *films) {
+    while (!SDL_AtomicGet(&films->stopping)) {
+        Uint64 now = SDL_GetTicks64();
+        if (now >= films->web_next) break;
+        SDL_Delay((Uint32)SDL_min(films->web_next - now, 100));
+    }
+    films->web_next = SDL_GetTicks64() + ARCHIVE_WEB_PAUSE;
+}
+
+static void xml_put(FILE *file, const char *tag, const char *value) {
+    fprintf(file, "  <%s>", tag);
+    for (; *value; ++value) {
+        if (*value == '&') fputs("&amp;", file);
+        else if (*value == '<') fputs("&lt;", file);
+        else if (*value == '>') fputs("&gt;", file);
+        else fputc(*value, file);
+    }
+    fprintf(file, "</%s>\n", tag);
+}
+
+/*
+ * Keep what was found on the web beside the video, in hidden files, so that it moves with
+ * the film and is not looked up again. A place that cannot be written is left alone.
+ */
+static void kept_write(Films *films, const Archive *archive, int index, const char *root, WorkInfo *info) {
+    const Work *work = &archive->works[index];
+    char path[PATH_MAX], poster[PATH_MAX], temporary[PATH_MAX + 8], value[260];
+    struct statvfs space;
+    if (info->beside || !kept_paths(archive, index, root, path, poster)) return;
+    snprintf(temporary, sizeof(temporary), "%s.new", path);
+    int descriptor = open(temporary, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    FILE *file = descriptor >= 0 ? fdopen(descriptor, "w") : NULL;
+    if (!file) return;
+    bool full = fstatvfs(descriptor, &space) != 0 || (double)space.f_bavail * (double)space.f_frsize < 20e6;
+    const char *kind = work->kind == WORK_SERIES ? "tvshow" : "movie";
+    fprintf(file, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<%s>\n", kind);
+    xml_put(file, "title", info->other);
+    xml_put(file, "plot", info->overview);
+    snprintf(value, sizeof(value), "%d", info->year);
+    if (info->year) xml_put(file, "year", value);
+    if (info->rating[0]) xml_put(file, "rating", info->rating);
+    if (info->genres[0]) xml_put(file, "genre", info->genres);
+    xml_put(file, "fossource", info->source);
+    snprintf(value, sizeof(value), "%s/%d", work->name, work->year);
+    xml_put(file, "fosname", value);
+    fprintf(file, "</%s>\n", kind);
+    for (int i = 0; i < info->episode_count; ++i) {
+        fputs("<episodedetails>\n", file);
+        xml_put(file, "title", info->episodes[i].name);
+        snprintf(value, sizeof(value), "%d", info->episodes[i].season);
+        xml_put(file, "season", value);
+        snprintf(value, sizeof(value), "%d", info->episodes[i].episode);
+        xml_put(file, "episode", value);
+        xml_put(file, "plot", info->episodes[i].overview);
+        fputs("</episodedetails>\n", file);
+    }
+    bool ok = !ferror(file) && !full;
+    ok = fclose(file) == 0 && ok;
+    if (!ok || rename(temporary, path) != 0) {
+        unlink(temporary);
+        return;
+    }
+    if (strncmp(info->poster, "http", 4) != 0) return;
+    snprintf(temporary, sizeof(temporary), "%s.new", poster);
+    web_pace(films);
+    Download download = live_fetch(&films->stopping, info->poster, NULL, 12 << 20, 30, temporary, NULL, 0);
+    free(download.data);
+    if (download.status == 200 && download.length && strlen(poster) < sizeof(info->poster) && rename(temporary, poster) == 0) strcpy(info->poster, poster);
+    else unlink(temporary);
+}
+
+/* Details from the web */
+
+static void web_escape(const char *value, char *output, size_t size) {
+    size_t used = 0;
+    for (; *value && used + 4 < size; ++value) {
+        if (isalnum((unsigned char)*value) || strchr("-_.~", *value)) output[used++] = *value;
+        else used += (size_t)snprintf(output + used, size - used, "%%%02X", (unsigned char)*value);
+    }
+    output[used] = '\0';
+}
+
+typedef struct {
+    int score;
+    char title[160];
+    char extract[1600];
+    char picture[1024];
+    char turkish[200]; /* Title of the same article in the Turkish edition. */
+    int year;
+} WebPage;
+
+static int web_first_year(const char *value) {
+    for (const char *at = value; *at; ++at) {
+        if (!isdigit((unsigned char)*at) || (at > value && isdigit((unsigned char)at[-1]))) continue;
+        char *end;
+        long year = strtol(at, &end, 10);
+        if (end - at == 4 && year >= 1890 && year <= 2039) return (int)year;
+        at = end - 1;
+    }
+    return 0;
+}
+
+/* How well an article fits: the name, the kind of work and the year have to agree. */
+static int web_score(const char *title, const char *description, const char *extract, const char *name, int year, bool series) {
+    char base[200], page[200], wanted[200], start[500], about[260], year_text[8];
+    snprintf(base, sizeof(base), "%.*s", (int)strcspn(title, "("), title);
+    size_t length = strlen(base);
+    while (length && base[length - 1] == ' ') base[--length] = '\0';
+    text_fold(base, page, sizeof(page));
+    text_fold(name, wanted, sizeof(wanted));
+    text_fold(extract, start, sizeof(start));
+    text_fold(description, about, sizeof(about));
+    const char *note = strchr(title, '(');
+    char kind[120] = "";
+    if (note) text_fold(note, kind, sizeof(kind));
+    int score = 0;
+    bool same = strcmp(page, wanted) == 0, inside = strstr(start, wanted) != NULL;
+    if (same) score += 50;
+    if (inside) score += 20;
+    if (!same && !inside) return 0;
+    bool film = strstr(start, "film") || strstr(about, "film") || strstr(kind, "film") || strstr(start, "movie");
+    bool show = strstr(start, "dizi") || strstr(about, "dizi") || strstr(start, "series") || strstr(about, "series") || strstr(start, "sitcom");
+    if (!(series ? show : film)) return 0;
+    score += 20;
+    if (!series && (strstr(kind, "seri") || strstr(about, "film seri") || strstr(about, "film dizisi") || strstr(about, "franchise"))) score -= 50;
+    if (series && (strstr(kind, "film") || strstr(kind, "sezon") || strstr(kind, "season") || strstr(about, "film"))) score -= 40;
+    if (year) {
+        snprintf(year_text, sizeof(year_text), "%d", year);
+        int noted = web_first_year(note ? note : ""), first = web_first_year(extract), described = web_first_year(description);
+        if (noted && abs(noted - year) > 1) score -= 40;
+        if (first == year || described == year || noted == year) score += 30;
+        else if ((first && abs(first - year) == 1) || (described && abs(described - year) == 1)) score += 15;
+        else if (strstr(extract, year_text)) score += 10;
+        else score -= 20;
+    }
+    return score;
+}
+
+static bool web_portrait(const char *thumbnail) {
+    int width = json_number(json_member(thumbnail, "width")), height = json_number(json_member(thumbnail, "height"));
+    return width >= 100 && height > width * 11 / 10;
+}
+
+/* Cut an article after a sentence, so that it reads as a summary. */
+static void web_summary(char *value, size_t limit) {
+    text_plain(value);
+    if (strlen(value) <= limit) return;
+    size_t end = 0;
+    for (size_t i = 0; i < limit; ++i) if (value[i] == '.' && value[i + 1] == ' ' && i > 120) end = i + 1;
+    if (end) value[end] = '\0';
+    else {
+        value[limit] = '\0';
+        text_trim(value);
+    }
+}
+
+/* The year of production, which is not always the first year in an article. */
+static int web_film_year(const char *extract) {
+    const char *made = strstr(extract, " yapımı");
+    if (made && made - extract >= 4) {
+        int year = web_first_year(made - 4);
+        if (year && isdigit((unsigned char)made[-1])) return year;
+    }
+    return web_first_year(extract);
+}
+
+/* Best article for a search in one edition of Wikipedia. Returns false when the server was not reached. */
+static bool web_wikipedia(Films *films, const char *edition, const char *search, const char *exact, const char *name, int year, bool series, WebPage *best) {
+    char query[700], url[1400];
+    web_escape(exact ? exact : search, query, sizeof(query));
+    snprintf(url, sizeof(url), "https://%s.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&redirects=1&%s%s"
+        "&prop=pageimages|extracts|langlinks|description&piprop=thumbnail&pithumbsize=500&pilicense=any"
+        "&exintro=1&explaintext=1&exlimit=6&lllang=tr&lllimit=20", edition,
+        exact ? "titles=" : "generator=search&gsrlimit=6&gsrsearch=", query);
+    memset(best, 0, sizeof(*best));
+    web_pace(films);
+    Download download = live_fetch(&films->stopping, url, NULL, 4 << 20, 20, NULL, NULL, 0);
+    films->web_status = download.status;
+    if (download.status != 200) {
+        free(download.data);
+        return false;
+    }
+    /* A busy search service answers with an error instead of an empty list. */
+    if (json_member(download.data, "error") || (!json_member(download.data, "query") && !json_member(download.data, "batchcomplete"))) {
+        films->web_status = 503;
+        free(download.data);
+        return false;
+    }
+    const char *pages = json_member(json_member(download.data, "query"), "pages");
+    for (const char *page = json_first(pages); page; page = json_next(page)) {
+        static WebPage item;
+        char description[260];
+        memset(&item, 0, sizeof(item));
+        if (!json_text(json_member(page, "title"), item.title, sizeof(item.title)) ||
+            !json_text(json_member(page, "extract"), item.extract, sizeof(item.extract))) continue;
+        json_text(json_member(page, "description"), description, sizeof(description));
+        const char *thumbnail = json_member(page, "thumbnail"), *link = json_first(json_member(page, "langlinks"));
+        if (thumbnail && web_portrait(thumbnail)) json_text(json_member(thumbnail, "source"), item.picture, sizeof(item.picture));
+        json_text(json_member(link, "title"), item.turkish, sizeof(item.turkish));
+        item.score = exact ? 100 : web_score(item.title, description, item.extract, name, year, series) + (item.picture[0] ? 5 : 0);
+        item.year = web_film_year(item.extract);
+        if (item.score > best->score) *best = item;
+    }
+    free(download.data);
+    return true;
+}
+
+/* Episode names, and details of series without an article. */
+static bool web_tvmaze(Films *films, const char *name, WorkInfo *info) {
+    char query[500], url[700], found[160], folded[160], wanted[160], text[1600];
+    web_escape(name, query, sizeof(query));
+    snprintf(url, sizeof(url), "https://api.tvmaze.com/singlesearch/shows?q=%s&embed=episodes", query);
+    web_pace(films);
+    Download download = live_fetch(&films->stopping, url, NULL, 12 << 20, 20, NULL, NULL, 0);
+    films->web_status = download.status;
+    if (download.status != 200) {
+        free(download.data);
+        return download.status == 404;
+    }
+    const char *show = download.data;
+    json_text(json_member(show, "name"), found, sizeof(found));
+    text_fold(found, folded, sizeof(folded));
+    text_fold(name, wanted, sizeof(wanted));
+    if (strcmp(folded, wanted) == 0) {
+        if (!info->overview[0] && json_text(json_member(show, "summary"), info->overview, sizeof(info->overview))) web_summary(info->overview, 900);
+        if (!info->poster[0]) json_text(json_member(json_member(show, "image"), "original"), info->poster, sizeof(info->poster));
+        if (!info->rating[0] && json_text(json_member(show, "premiered"), text, sizeof(text)) && !info->year) info->year = atoi(text);
+        const char *rating = json_member(json_member(show, "rating"), "average");
+        if (!info->rating[0] && rating && atof(rating) > 0) snprintf(info->rating, sizeof(info->rating), "%.1f", atof(rating));
+        const char *episodes = json_member(json_member(show, "_embedded"), "episodes");
+        for (const char *entry = json_first(episodes); entry; entry = json_next(entry)) {
+            EpisodeInfo *item = info_episode(info, json_number(json_member(entry, "season")), json_number(json_member(entry, "number")));
+            if (!item) break;
+            json_text(json_member(entry, "name"), item->name, sizeof(item->name));
+            if (json_text(json_member(entry, "summary"), text, sizeof(text))) {
+                web_summary(text, 420);
+                snprintf(item->overview, sizeof(item->overview), "%.590s", text);
+                text_trim(item->overview);
+            }
+        }
+        size_t used = strlen(info->source);
+        snprintf(info->source + used, sizeof(info->source) - used, "%sTVmaze", used ? ", " : "Kaynak: ");
+        info->found = true;
+    }
+    free(download.data);
+    return true;
+}
+
+/* Returns false when the web was not reached, so that the search is repeated later. */
+static bool web_info(Films *films, const Work *work, WorkInfo *info) {
+    static WebPage page, other;
+    char search[260];
+    bool series = work->kind == WORK_SERIES;
+    if (work->year) snprintf(search, sizeof(search), "%s %d %s", work->name, work->year, series ? "dizi" : "film");
+    else snprintf(search, sizeof(search), "%s %s", work->name, series ? "dizi" : "film");
+    if (!web_wikipedia(films, "tr", search, NULL, work->name, work->year, series, &page)) return false;
+    const int enough = work->year ? 60 : 85;
+    if (page.score < enough) page.score = 0;
+    if (!page.score || !page.picture[0]) {
+        if (work->year) snprintf(search, sizeof(search), "%s %d %s", work->name, work->year, series ? "television series" : "film");
+        else snprintf(search, sizeof(search), "%s %s", work->name, series ? "television series" : "film");
+        if (!web_wikipedia(films, "en", search, NULL, work->name, work->year, series, &other)) return false;
+        if (other.score >= enough) {
+            if (!page.score) {
+                static WebPage translated;
+                page = other;
+                if (other.turkish[0] && web_wikipedia(films, "tr", NULL, other.turkish, work->name, work->year, series, &translated) && translated.score) {
+                    page = translated;
+                    if (!page.picture[0]) strcpy(page.picture, other.picture);
+                }
+            } else strcpy(page.picture, other.picture);
+        }
+    }
+    if (page.score) {
+        bool local = info->found;
+        web_summary(page.extract, 900);
+        if (!info->overview[0]) snprintf(info->overview, sizeof(info->overview), "%s", page.extract);
+        if (!info->poster[0]) snprintf(info->poster, sizeof(info->poster), "%s", page.picture);
+        if (!info->other[0]) {
+            snprintf(info->other, sizeof(info->other), "%.*s", (int)strcspn(page.title, "("), page.title);
+            text_plain(info->other);
+        }
+        if (!info->year && !series) info->year = page.year;
+        if (!local) snprintf(info->source, sizeof(info->source), "Kaynak: Vikipedi");
+        info->found = true;
+    }
+    return !series || web_tvmaze(films, work->name, info);
+}
+
+/* Threads */
+
+static void films_publish(Films *films, Archive *archive) {
+    SDL_LockMutex(films->mutex);
+    archive_free(films->ready);
+    films->ready = archive;
+    SDL_UnlockMutex(films->mutex);
+    SDL_AtomicAdd(&films->version, 1);
+}
+
+static bool info_wanted(const Work *work, bool web) {
+    WorkInfo info;
+    bool known = info_load(work->key, &info) && info.stamp == work->stamp;
+    bool eligible = web && work->kind != WORK_VIDEO;
+    long long age = (long long)time(NULL) - info.when;
+    if (known && eligible) known = info.web && (info.found || (age >= 0 && age < ARCHIVE_WEB_AGE));
+    info_free(&info);
+    return !known;
+}
+
+static void films_wait(Films *films, int milliseconds) {
+    SDL_LockMutex(films->mutex);
+    if (!SDL_AtomicGet(&films->stopping)) SDL_CondWaitTimeout(films->condition, films->mutex, (Uint32)milliseconds);
+    SDL_UnlockMutex(films->mutex);
+}
+
+static int archive_thread(void *context) {
+    Films *films = context;
+    Scan scan = {0};
+    Archive *own = NULL;
+    unsigned long generation = 0;
+    uint64_t signature = 0;
+    int rescan = -1, next = 0, news = 0, web = -1;
+    Uint64 scanned_at = 0, published_at = 0, offline_until = 0;
+    char shares[PATH_MAX + 16];
+    SDL_SetThreadPriority(SDL_THREAD_PRIORITY_LOW);
+    while (!SDL_AtomicGet(&films->stopping)) {
+        if (SDL_AtomicGet(&films->paused)) {
+            films_wait(films, 1000);
+            continue;
+        }
+        SDL_AtomicSet(&films->working, 1);
+        unsigned long current = library_generation();
+        /* Folders on the network are read again less often. */
+        Uint64 now = SDL_GetTicks64(), age = 30000;
+        library_root(scan.root, sizeof(scan.root));
+        snprintf(shares, sizeof(shares), "%s/%s", scan.root, LIBRARY_SHARES);
+        if (access(shares, F_OK) == 0) age = 600000;
+        bool forced = rescan != SDL_AtomicGet(&films->rescan);
+        if (forced || current != generation || now - scanned_at > age) {
+            rescan = SDL_AtomicGet(&films->rescan);
+            generation = current;
+            scan_free(&scan);
+            library_root(scan.root, sizeof(scan.root));
+            scan_walk(films, &scan, scan.root, 0);
+            if (scan.count) qsort(scan.files, (size_t)scan.count, sizeof(*scan.files), scan_compare);
+            uint64_t found = 1469598103934665603ull + (uint64_t)scan.count;
+            for (int i = 0; i < scan.count; ++i) found = (found ^ scan.files[i].key ^ (uint64_t)scan.files[i].modified) * 1099511628211ull;
+            scanned_at = SDL_GetTicks64();
+            if (!own || forced || found != signature) {
+                signature = found;
+                archive_free(own);
+                own = archive_build(&scan);
+                films_publish(films, archive_build(&scan));
+                published_at = SDL_GetTicks64();
+                next = news = 0;
+            }
+        }
+        if (web != SDL_AtomicGet(&films->web)) {
+            web = SDL_AtomicGet(&films->web);
+            next = 0;
+            offline_until = 0;
+        }
+        /* Look up one work at a time, and show the results in small groups. */
+        bool busy = false;
+        while (own && next < own->work_count && !busy && !SDL_AtomicGet(&films->stopping)) {
+            const Work *work = &own->works[next];
+            bool online = web && SDL_GetTicks64() >= offline_until;
+            if (info_wanted(work, online)) {
+                static WorkInfo info;
+                memset(&info, 0, sizeof(info));
+                info.stamp = work->stamp;
+                info.when = (long long)time(NULL);
+                local_info(own, next, scan.root, &info);
+                info.web = online && work->kind != WORK_VIDEO;
+                if (info.web && !info.kept && !web_info(films, work, &info)) {
+                    /* Without the name of the film, which is nobody else's business. */
+                    if (!SDL_AtomicGet(&films->stopping)) fprintf(stderr, "FOS_ARCHIVE_WEB_FAILED status=%d\n", films->web_status);
+                    /* A busy server gets a longer pause every time. */
+                    bool refused = films->web_status == 429 || films->web_status == 503;
+                    if (refused) films->web_refused = SDL_min(films->web_refused + 1, 5);
+                    offline_until = SDL_GetTicks64() + (refused ? 15000u << films->web_refused : 120000u);
+                    info.web = false;
+                }
+                else if (info.web && !info.kept) {
+                    films->web_refused = 0;
+                    if (info.found) kept_write(films, own, next, scan.root, &info);
+                }
+                if (!SDL_AtomicGet(&films->stopping)) info_save(work->key, &info);
+                info_free(&info);
+                ++news;
+                busy = true;
+            }
+            ++next;
+        }
+        if (own && next >= own->work_count && offline_until && SDL_GetTicks64() >= offline_until) {
+            offline_until = 0;
+            next = 0;
+        }
+        if (news && (!busy || news >= 12 || SDL_GetTicks64() - published_at > 4000)) {
+            films_publish(films, archive_build(&scan));
+            published_at = SDL_GetTicks64();
+            news = 0;
+        }
+        if (busy) continue;
+        SDL_AtomicSet(&films->working, 0);
+        films_wait(films, 1000);
+    }
+    archive_free(own);
+    scan_free(&scan);
+    return 0;
+}
+
+typedef struct {
+    char name[32];
+    long long when;
+} CacheEntry;
+
+static int cache_compare(const void *left, const void *right) {
+    const CacheEntry *a = left, *b = right;
+    return a->when < b->when ? -1 : a->when > b->when;
+}
+
+/* Keep the most recently used pictures. The others are made again when they are needed. */
+static void picture_trim(const char *cache, int limit) {
+    static CacheEntry entries[4000];
+    int count = 0;
+    char path[PATH_MAX];
+    struct dirent *entry;
+    struct stat status;
+    DIR *directory = opendir(cache);
+    while (directory && count < 4000 && (entry = readdir(directory))) {
+        if (entry->d_name[0] == '.' || strlen(entry->d_name) >= sizeof(entries[0].name) ||
+            snprintf(path, sizeof(path), "%s/%s", cache, entry->d_name) >= (int)sizeof(path) || lstat(path, &status) != 0) continue;
+        strcpy(entries[count].name, entry->d_name);
+        entries[count++].when = (long long)status.st_mtime;
+    }
+    if (directory) closedir(directory);
+    if (count <= limit) return;
+    qsort(entries, (size_t)count, sizeof(entries[0]), cache_compare);
+    for (int i = 0; i < count - limit; ++i)
+        if (snprintf(path, sizeof(path), "%s/%s", cache, entries[i].name) < (int)sizeof(path)) unlink(path);
+}
+
+static int picture_thread(void *context) {
+    Films *films = context;
+    char frames[PATH_MAX - 64], posters[PATH_MAX - 64];
+    int written = 0;
+    SDL_SetThreadPriority(SDL_THREAD_PRIORITY_LOW);
+    if (!live_cache(frames, sizeof(frames), "pictures") || !live_cache(posters, sizeof(posters), "posters")) return 0;
+    while (!SDL_AtomicGet(&films->stopping)) {
+        SDL_LockMutex(films->mutex);
+        if (!films->wanted_count || films->result_count == PICTURE_QUEUE || SDL_AtomicGet(&films->paused)) {
+            SDL_CondWaitTimeout(films->condition, films->mutex, 1000);
+            SDL_UnlockMutex(films->mutex);
+            continue;
+        }
+        static PictureRequest request;
+        request = films->wanted[--films->wanted_count];
+        SDL_UnlockMutex(films->mutex);
+        char target[PATH_MAX], download_path[PATH_MAX];
+        const char *source = request.source;
+        PictureHeader header = {0};
+        snprintf(target, sizeof(target), "%s/%016llx", request.poster ? posters : frames, (unsigned long long)request.key);
+        SDL_Surface *surface = picture_load(target, request.poster, &header);
+        if (surface) utimensat(AT_FDCWD, target, NULL, 0);
+        else {
+            bool web = request.poster && live_web(source);
+            if (written % 32 == 0) {
+                picture_trim(frames, FRAME_CACHE);
+                picture_trim(posters, POSTER_CACHE);
+            }
+            ++written;
+            if (web) {
+                snprintf(download_path, sizeof(download_path), "%s/.download", posters);
+                Download download = live_fetch(&films->stopping, source, NULL, 12 << 20, 20, download_path, NULL, 0);
+                source = download.status == 200 ? download_path : NULL;
+                free(download.data);
+            }
+            if (source && picture_request(&films->stopping, &films->paused, request.poster, source, target))
+                surface = picture_load(target, request.poster, &header);
+            if (web) unlink(download_path);
+        }
+        SDL_LockMutex(films->mutex);
+        if (!surface && SDL_AtomicGet(&films->paused) && films->wanted_count < PICTURE_QUEUE)
+            films->wanted[films->wanted_count++] = request; /* Playback interrupted the work. */
+        else films->results[films->result_count++] = (PictureResult){request.key, request.poster, surface, header};
+        SDL_UnlockMutex(films->mutex);
+        SDL_AtomicAdd(&films->version, 1);
+    }
+    return 0;
+}
+
+static void films_picture(Films *films, uint64_t key, bool poster, const char *source) {
+    if (!films->mutex) return;
+    SDL_LockMutex(films->mutex);
+    if (films->wanted_count == PICTURE_QUEUE) memmove(films->wanted, films->wanted + 1, --films->wanted_count * sizeof(films->wanted[0]));
+    PictureRequest *request = &films->wanted[films->wanted_count++];
+    request->key = key;
+    request->poster = poster;
+    snprintf(request->source, sizeof(request->source), "%s", source);
+    SDL_CondBroadcast(films->condition);
+    SDL_UnlockMutex(films->mutex);
+}
+
+/* Read the media directory again. */
+static void films_reload(Films *films) {
+    if (!films->mutex) return;
+    SDL_LockMutex(films->mutex);
+    SDL_AtomicAdd(&films->rescan, 1);
+    SDL_CondBroadcast(films->condition);
+    SDL_UnlockMutex(films->mutex);
+}
+
+static bool films_start(Films *films) {
+    films->mutex = SDL_CreateMutex();
+    films->condition = SDL_CreateCond();
+    if (!films->mutex || !films->condition) return false;
+    SDL_AtomicSet(&films->working, 1);
+    films->threads[0] = SDL_CreateThread(archive_thread, "fos-archive", films);
+    films->threads[1] = SDL_CreateThread(picture_thread, "fos-pictures", films);
+    return films->threads[0] && films->threads[1];
+}
+
+static void films_stop(Films *films) {
+    SDL_AtomicSet(&films->stopping, 1);
+    if (films->mutex && films->condition) {
+        SDL_LockMutex(films->mutex);
+        SDL_CondBroadcast(films->condition);
+        SDL_UnlockMutex(films->mutex);
+    }
+    for (int i = 0; i < 2; ++i) if (films->threads[i]) SDL_WaitThread(films->threads[i], NULL);
+    for (int i = 0; i < films->result_count; ++i) SDL_FreeSurface(films->results[i].surface);
+    archive_free(films->ready);
+    if (films->condition) SDL_DestroyCond(films->condition);
+    if (films->mutex) SDL_DestroyMutex(films->mutex);
+    memset(films, 0, sizeof(*films));
+}
+
+#endif

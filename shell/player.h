@@ -17,6 +17,24 @@
 #include <gst/video/videooverlay.h>
 #endif
 
+#define PLAYER_TRACKS 16
+#define PLAYER_CUES 768
+
+/* A sound or subtitle stream inside the file. */
+typedef struct {
+    char language[12];
+    char title[64];
+    bool usable; /* Subtitles that are pictures cannot be shown. */
+    const void *stream;
+} PlayerTrack;
+
+typedef struct {
+    const void *stream;
+    double start;
+    double end;
+    char text[512];
+} PlayerCue;
+
 typedef struct {
     bool active;
     bool paused;
@@ -48,12 +66,23 @@ typedef struct {
     double aspect;
     double position;
     double duration;
+    double clock;    /* The moment of the picture on the screen. */
+    bool tracks_known;
+    PlayerTrack sounds[PLAYER_TRACKS];
+    PlayerTrack texts[PLAYER_TRACKS];
+    int sound_count;
+    int text_count;
+    int sound;
+    int text;        /* The subtitle stream that is shown, or -1. */
+    PlayerCue cues[PLAYER_CUES];
+    int cue_next;
     int volume;
     bool muted;
     Uint64 last_query;
 #ifdef FOS_HAVE_GSTREAMER
     GstElement *pipeline;
     GstElement *sink;
+    GstElement *text_sink;
     GstBus *bus;
 #endif
 } Player;
@@ -70,6 +99,7 @@ static void player_stop(Player *player) {
     if (player->pipeline) gst_element_set_state(player->pipeline, GST_STATE_NULL);
     if (player->bus) gst_object_unref(player->bus);
     if (player->sink) gst_object_unref(player->sink);
+    if (player->text_sink) gst_object_unref(player->text_sink);
     if (player->pipeline) gst_object_unref(player->pipeline);
 #endif
     if (player->texture) SDL_DestroyTexture(player->texture);
@@ -281,6 +311,56 @@ static void player_error(Player *player, const char *error) {
 }
 #endif
 
+#ifdef FOS_HAVE_GSTREAMER
+/*
+ * Every subtitle stream is collected while the file plays, so that another language can be
+ * chosen at once. Runs on the threads of the pipeline.
+ */
+static GMutex player_cue_lock;
+
+static GstPadProbeReturn player_cue_arrived(GstPad *pad, GstPadProbeInfo *probe, gpointer data) {
+    Player *player = data;
+    GstBuffer *buffer = GST_PAD_PROBE_INFO_BUFFER(probe);
+    GstCaps *caps = gst_pad_get_current_caps(pad);
+    bool plain = caps && gst_structure_has_name(gst_caps_get_structure(caps, 0), "text/x-raw");
+    if (caps) gst_caps_unref(caps);
+    GstMapInfo map;
+    if (!plain || !buffer || !GST_BUFFER_PTS_IS_VALID(buffer) || !gst_buffer_map(buffer, &map, GST_MAP_READ)) return GST_PAD_PROBE_OK;
+    GstClockTime start = GST_BUFFER_PTS(buffer);
+    GstEvent *event = gst_pad_get_sticky_event(pad, GST_EVENT_SEGMENT, 0);
+    if (event) {
+        const GstSegment *segment;
+        gst_event_parse_segment(event, &segment);
+        GstClockTime moment = segment->format == GST_FORMAT_TIME ? gst_segment_to_stream_time(segment, GST_FORMAT_TIME, start) : GST_CLOCK_TIME_NONE;
+        if (GST_CLOCK_TIME_IS_VALID(moment)) start = moment;
+        gst_event_unref(event);
+    }
+    g_mutex_lock(&player_cue_lock);
+    PlayerCue *cue = &player->cues[player->cue_next];
+    cue->stream = pad;
+    cue->start = (double)start / GST_SECOND;
+    cue->end = cue->start + (GST_BUFFER_DURATION_IS_VALID(buffer) ? (double)GST_BUFFER_DURATION(buffer) / GST_SECOND : 4);
+    snprintf(cue->text, sizeof(cue->text), "%.*s", (int)map.size, (const char *)map.data);
+    player->cue_next = (player->cue_next + 1) % PLAYER_CUES;
+    g_mutex_unlock(&player_cue_lock);
+    gst_buffer_unmap(buffer, &map);
+    return GST_PAD_PROBE_OK;
+}
+
+static void player_stream_added(GstElement *selector, GstPad *pad, gpointer data) {
+    (void)selector;
+    if (GST_PAD_IS_SINK(pad)) gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, player_cue_arrived, data, NULL);
+}
+
+static void player_element_added(GstBin *bin, GstBin *parent, GstElement *element, gpointer data) {
+    (void)bin;
+    (void)parent;
+    GstElementFactory *factory = gst_element_get_factory(element);
+    if (factory && strcmp(GST_OBJECT_NAME(factory), "input-selector") == 0)
+        g_signal_connect(element, "pad-added", G_CALLBACK(player_stream_added), data);
+}
+#endif
+
 static bool player_start_mode(Player *player, const char *path, const char *title, bool silent,
                               int max_width, int max_height, bool software_only, int drm_fd, int connector_id) {
     player_stop(player);
@@ -292,6 +372,7 @@ static bool player_start_mode(Player *player, const char *path, const char *titl
     player->connector_id = connector_id;
     player->max_width = max_width > 0 ? max_width : 1920;
     player->max_height = max_height > 0 ? max_height : 1080;
+    player->text = -1;
     snprintf(player->title, sizeof(player->title), "%.255s", title);
     if (snprintf(player->path, sizeof(player->path), "%s", path) >= (int)sizeof(player->path)) {
         player->failed = true;
@@ -352,6 +433,20 @@ static bool player_start_mode(Player *player, const char *path, const char *titl
         g_signal_connect(player->pipeline, "source-setup", G_CALLBACK(player_source_setup), NULL);
         g_signal_connect(player->pipeline, "element-setup", G_CALLBACK(player_element_setup),
                          GUINT_TO_POINTER(player_stream_bitrate));
+    } else {
+        /*
+         * Subtitles arrive as text and are drawn by the interface. The stream is always read,
+         * because adding it to a file that plays stops the picture. Pictures are ignored.
+         */
+        player->text_sink = gst_element_factory_make("appsink", NULL);
+        if (player->text_sink) {
+            gst_object_ref_sink(player->text_sink);
+            g_object_set(player->text_sink, "sync", FALSE, "async", FALSE, "max-buffers", 1, "drop", TRUE, NULL);
+            g_object_set(player->pipeline, "text-sink", player->text_sink, NULL);
+            g_signal_connect(player->pipeline, "deep-element-added", G_CALLBACK(player_element_added), player);
+        }
+        gst_util_set_object_arg(G_OBJECT(player->pipeline), "flags",
+                                player->text_sink ? "soft-colorbalance+soft-volume+audio+video+text" : "soft-colorbalance+soft-volume+audio+video");
     }
 
     // A virtual display transports video only. A physical TV uses the system audio sink.
@@ -408,6 +503,67 @@ static void player_set_volume(Player *player, int volume, bool muted) {
 #endif
 }
 
+#ifdef FOS_HAVE_GSTREAMER
+static void player_track_read(Player *player, bool text, int index, PlayerTrack *track) {
+    GstTagList *tags = NULL;
+    memset(track, 0, sizeof(*track));
+    track->usable = !text;
+    g_signal_emit_by_name(player->pipeline, text ? "get-text-tags" : "get-audio-tags", index, &tags);
+    if (tags) {
+        gchar *value = NULL;
+        if (gst_tag_list_get_string(tags, GST_TAG_LANGUAGE_CODE, &value)) snprintf(track->language, sizeof(track->language), "%s", value);
+        g_free(value);
+        value = NULL;
+        if (gst_tag_list_get_string(tags, GST_TAG_TITLE, &value)) snprintf(track->title, sizeof(track->title), "%.60s", value);
+        g_free(value);
+        gst_tag_list_unref(tags);
+    }
+    GstPad *pad = NULL;
+    if (text) g_signal_emit_by_name(player->pipeline, "get-text-pad", index, &pad);
+    if (pad) {
+        track->stream = pad; /* Only compared, never used. */
+        GstCaps *caps = gst_pad_get_current_caps(pad);
+        if (caps) {
+            const char *kind = gst_structure_get_name(gst_caps_get_structure(caps, 0));
+            track->usable = strncmp(kind, "text/", 5) == 0 || strncmp(kind, "application/x-ass", 17) == 0 || strncmp(kind, "application/x-ssa", 17) == 0;
+            gst_caps_unref(caps);
+        }
+        gst_object_unref(pad);
+    }
+}
+
+static void player_tracks_read(Player *player) {
+    gint sounds = 0, texts = 0, sound = 0;
+    g_object_get(player->pipeline, "n-audio", &sounds, "n-text", &texts, "current-audio", &sound, NULL);
+    player->sound_count = sounds > PLAYER_TRACKS ? PLAYER_TRACKS : sounds;
+    player->text_count = texts > PLAYER_TRACKS ? PLAYER_TRACKS : texts;
+    player->sound = sound < 0 ? 0 : sound;
+    for (int i = 0; i < player->sound_count; ++i) player_track_read(player, false, i, &player->sounds[i]);
+    for (int i = 0; i < player->text_count; ++i) player_track_read(player, true, i, &player->texts[i]);
+    player->tracks_known = true;
+}
+
+#endif
+
+/* The newest embedded subtitle at a moment, or an empty text. */
+static void player_cue(Player *player, double moment, char *value, size_t size) {
+    value[0] = '\0';
+    if (player->text < 0 || player->text >= player->text_count) return;
+#ifdef FOS_HAVE_GSTREAMER
+    const PlayerCue *found = NULL;
+    g_mutex_lock(&player_cue_lock);
+    for (int i = 0; i < PLAYER_CUES; ++i) {
+        const PlayerCue *cue = &player->cues[i];
+        if (cue->stream == player->texts[player->text].stream && cue->start <= moment && cue->end > moment && (!found || cue->start >= found->start)) found = cue;
+    }
+    if (found) snprintf(value, size, "%s", found->text);
+    g_mutex_unlock(&player_cue_lock);
+#else
+    (void)moment;
+    (void)size;
+#endif
+}
+
 static bool player_toggle(Player *player) {
 #ifdef FOS_HAVE_GSTREAMER
     if (!player->pipeline || player->failed) return false;
@@ -438,13 +594,53 @@ static bool player_seek(Player *player, int seconds) {
     if (target < 0) target = 0;
     if (!gst_element_seek_simple(player->pipeline, GST_FORMAT_TIME, GST_SEEK_FLAG_FLUSH | GST_SEEK_FLAG_KEY_UNIT,
                                  (gint64)(target * GST_SECOND))) return false;
-    player->position = target;
+    player->position = player->clock = target;
     player->seeking = true;
     player->finished = false;
     return true;
 #else
     (void)player;
     (void)seconds;
+    return false;
+#endif
+}
+
+/* Changes take effect at once, because what was read ahead is thrown away. */
+/* Read the languages again. True when every track has one. */
+static bool player_languages(Player *player) {
+#ifdef FOS_HAVE_GSTREAMER
+    if (!player->pipeline || player->failed || !player->tracks_known) return false;
+    int text = player->text;
+    player_tracks_read(player);
+    player->text = text;
+#endif
+    bool known = player->sound_count > 0;
+    for (int i = 0; i < player->sound_count; ++i) known = known && player->sounds[i].language[0];
+    for (int i = 0; i < player->text_count; ++i) known = known && player->texts[i].language[0];
+    return known;
+}
+
+static bool player_choose_sound(Player *player, int index) {
+#ifdef FOS_HAVE_GSTREAMER
+    if (!player->pipeline || player->failed || index < 0 || index >= player->sound_count) return false;
+    g_object_set(player->pipeline, "current-audio", index, NULL);
+    player->sound = index;
+    return player_seek(player, 0);
+#else
+    (void)player;
+    (void)index;
+    return false;
+#endif
+}
+
+static bool player_choose_text(Player *player, int index) {
+#ifdef FOS_HAVE_GSTREAMER
+    if (!player->pipeline || player->failed || !player->text_sink || index >= player->text_count) return false;
+    player->text = index;
+    return true;
+#else
+    (void)player;
+    (void)index;
     return false;
 #endif
 }
@@ -483,6 +679,11 @@ static bool player_sample(Player *player, SDL_Renderer *renderer, GstSample *sam
             GST_VIDEO_FRAME_PLANE_DATA(&frame, 2), GST_VIDEO_FRAME_PLANE_STRIDE(&frame, 2)) == 0;
     }
     gst_video_frame_unmap(&frame);
+    const GstSegment *segment = gst_sample_get_segment(sample);
+    if (segment && segment->format == GST_FORMAT_TIME && GST_BUFFER_PTS_IS_VALID(buffer)) {
+        GstClockTime moment = gst_segment_to_stream_time(segment, GST_FORMAT_TIME, GST_BUFFER_PTS(buffer));
+        if (GST_CLOCK_TIME_IS_VALID(moment)) player->clock = (double)moment / GST_SECOND;
+    }
     if (ok) ++player->frames;
     return ok;
 }
@@ -570,6 +771,12 @@ static bool player_poll(Player *player, SDL_Renderer *renderer) {
             gst_sample_unref(sample);
         }
     }
+    if (!player->network && !player->failed) {
+        if (!player->tracks_known && player->frames > 0) {
+            player_tracks_read(player);
+            changed = true;
+        }
+    }
     Uint64 now = SDL_GetTicks64();
     if (player->pipeline && !player->failed && now - player->last_query >= 250) {
         gint64 value;
@@ -591,6 +798,7 @@ static bool player_poll(Player *player, SDL_Renderer *renderer) {
         double previous_position = player->position, previous_duration = player->duration;
         if (gst_element_query_position(player->pipeline, GST_FORMAT_TIME, &value) && value >= 0)
             player->position = (double)value / GST_SECOND;
+        if (player->direct) player->clock = player->position;
         if (gst_element_query_duration(player->pipeline, GST_FORMAT_TIME, &value) && value >= 0)
             player->duration = (double)value / GST_SECOND;
         player->last_query = now;

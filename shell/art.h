@@ -335,7 +335,7 @@ static void art_icon(Art *art, Icon icon, float x, float y, int size, SDL_Color 
 }
 
 /* Fit a picture into a rounded card, cropping its edges and shading the lower part for text. */
-static SDL_Texture *art_picture(Art *art, const SDL_Surface *picture, int w, int h, int radius) {
+static SDL_Texture *art_picture(Art *art, const SDL_Surface *picture, int w, int h, int radius, bool shaded) {
     int width = (int)lroundf(w * art->scale), height = (int)lroundf(h * art->scale);
     SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, width, height, 32, SDL_PIXELFORMAT_ARGB8888);
     if (!surface) return NULL;
@@ -346,7 +346,7 @@ static SDL_Texture *art_picture(Art *art, const SDL_Surface *picture, int w, int
         float sy = top + (py + 0.5f) * ratio - 0.5f, down = (py + 0.5f) / height;
         sy = sy < 0 ? 0 : sy > picture->h - 1.001f ? picture->h - 1.001f : sy;
         int y0 = (int)sy;
-        float fy = sy - y0, shade = down < 0.35f ? 1.0f : 1.0f - (down - 0.35f) * 1.18f;
+        float fy = sy - y0, shade = !shaded || down < 0.35f ? 1.0f : 1.0f - (down - 0.35f) * 1.18f;
         const Uint32 *a = (const Uint32 *)((Uint8 *)picture->pixels + y0 * picture->pitch);
         const Uint32 *b = (const Uint32 *)((Uint8 *)picture->pixels + (y0 + 1) * picture->pitch);
         for (int px = 0; px < width; ++px) {

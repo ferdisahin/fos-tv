@@ -1,0 +1,300 @@
+#ifndef FOS_FILM_TEST_H
+#define FOS_FILM_TEST_H
+
+/* Tests of the film archive. Included by main.c before core_test. */
+
+#define FILM_CHECK(condition) do { if (!(condition)) { fprintf(stderr, "FOS_CORE_TEST check failed at film_test.h:%d\n", __LINE__); failed = true; } } while (0)
+
+static bool film_write(const char *path, const char *text) {
+    FILE *file = fopen(path, "w");
+    if (!file) return false;
+    fputs(text, file);
+    return fclose(file) == 0;
+}
+
+static bool film_test_names(void) {
+    bool failed = false;
+    static const struct { const char *path; const char *name; int year, season, episode; const char *title; bool release; } cases[] = {
+        {"/m/Some.Film.2024.1080p.BluRay.x264-GRP.mkv", "Some Film", 2024, 0, 0, "", true},
+        {"/m/2012.2009.720p.mkv", "2012", 2009, 0, 0, "", true},
+        {"/m/Hababam Sınıfı (1975).avi", "Hababam Sınıfı", 1975, 0, 0, "", true},
+        {"/m/[GRP] Kış Masalı [1080p].mkv", "Kış Masalı", 0, 0, 0, "", false},
+        {"/m/Mr. Test 1999.mkv", "Mr. Test", 1999, 0, 0, "", true},
+        {"/m/Dizi.Adi.S02E13.Son.Gece.720p.mkv", "Dizi Adi", 0, 2, 13, "Son Gece", true},
+        {"/m/Dizi Adı - 3x07 - Yeni Başlangıç.mp4", "Dizi Adı", 0, 3, 7, "Yeni Başlangıç", true},
+        {"/m/Dizi Adı 2. Sezon 5. Bölüm.mp4", "Dizi Adı", 0, 2, 5, "", true},
+        {"/m/Dizi.Adı.4.Bölüm.mkv", "Dizi Adı", 0, 1, 4, "", true},
+        {"/m/Show Name/Season 2/03 - The Door.mkv", "Show Name", 0, 2, 3, "", true},
+        {"/m/Show Name/Sezon 4/S04E09.mkv", "Show Name", 0, 4, 9, "", true},
+        {"/m/Eski Film (1968)/film.mkv", "Eski Film", 1968, 0, 0, "", true},
+        {"/m/Tatil Videosu.mp4", "Tatil Videosu", 0, 0, 0, "", false},
+        {"/m/IMG_0042.mov", "IMG 0042", 0, 0, 0, "", false},
+        {"/m/Clip 1920x1080.mp4", "Clip 1920x1080", 0, 0, 0, "", false},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        FilmName name;
+        name_from_path(cases[i].path, "/m", &name);
+        if (strcmp(name.name, cases[i].name) || name.year != cases[i].year || name.season != cases[i].season ||
+            name.episode != cases[i].episode || strcmp(name.episode_name, cases[i].title) || name.release != cases[i].release) {
+            fprintf(stderr, "name: %s -> \"%s\" %d s%d e%d \"%s\" %d\n", cases[i].path, name.name, name.year, name.season, name.episode, name.episode_name, name.release);
+            failed = true;
+        }
+    }
+    return failed;
+}
+
+static bool film_test_text(void) {
+    bool failed = false;
+    char value[200];
+    static const char json[] = "{\"a\":{\"x\":[1,{\"n\":\"\\u0130z\\ud83d\\ude00 \\\"q\\\"\"}],\"b\":\"]}\"},\"c\":[ ],\"d\":7.5}";
+    const char *list = json_member(json_member(json, "a"), "x"), *second = json_next(json_first(list));
+    FILM_CHECK(json_number(json_first(list)) == 1);
+    FILM_CHECK(json_text(json_member(second, "n"), value, sizeof(value)) && strcmp(value, "İz😀 \"q\"") == 0);
+    FILM_CHECK(!json_next(second) && !json_first(json_member(json, "c")) && atof(json_member(json, "d")) == 7.5);
+    FILM_CHECK(!json_member(json, "b") && !json_member(NULL, "a") && !json_member("{\"a\":", "b") && !json_member("{\"a\"", "a"));
+    FILM_CHECK(!json_skip("[[[") && !json_first("[") && !json_skip("\"abc"));
+    char markup[] = " <p>Tom &amp; <b>Ay&#351;e</b></p>\n geldi ";
+    text_plain(markup);
+    FILM_CHECK(strcmp(markup, "Tom & Ayşe geldi") == 0);
+    FILM_CHECK(xml_text("<movie><title>A</title><plot><![CDATA[Bir <i>gün</i>]]></plot></movie>", "plot", value, sizeof(value)) && strcmp(value, "Bir gün") == 0);
+    FILM_CHECK(!xml_text("<plot>open", "plot", value, sizeof(value)));
+
+    /* The remake, the series and a part with a longer name must not win over the film itself. */
+    int film = web_score("Yaşayan Ölülerin Gecesi", "", "Yaşayan Ölülerin Gecesi (Night of the Living Dead), 1968 ABD yapımı korku filmidir.", "Night of the Living Dead", 1968, false);
+    int remake = web_score("Night of the Living Dead 3D", "", "Night of the Living Dead 3D, 2006 yapımı korku filmidir. 1968 yapımı filmin çevrimidir.", "Night of the Living Dead", 1968, false);
+    FILM_CHECK(film >= 60 && remake < 60);
+    FILM_CHECK(web_score("Hababam Sınıfı (film serisi)", "Türk film serisi", "Hababam Sınıfı, bir film serisidir.", "Hababam Sınıfı", 1975, false) < 60);
+    FILM_CHECK(web_score("Kapadokya", "", "Kapadokya, Türkiye'de bir bölgedir.", "Kapadokya", 0, false) == 0);
+    return failed;
+}
+
+static bool film_test_subtitles(const char *directory) {
+    bool failed = false;
+    char path[PATH_MAX], other[PATH_MAX], video[PATH_MAX], text[200];
+    Subtitles subtitles;
+    snprintf(video, sizeof(video), "%s/Film.2024.mkv", directory);
+    snprintf(path, sizeof(path), "%s/Film.2024.tr.srt", directory);
+    snprintf(other, sizeof(other), "%s/Film.2024.eng.srt", directory);
+    /* Windows-1254, carriage returns, markup and two cues at the same time. */
+    film_write(path, "\xef\xbb\xbf" "1\r\n00:00:01,000 --> 00:00:03,500\r\n<i>G\xfcnayd\xfdn</i>\r\nikinci\r\n\r\n2\r\n00:00:03,000 --> 00:00:05,000\r\n{\\an8}\xddstanbul\r\n\r\n3\r\n00:01:00,000 --> 00:00:59,000\r\nters\r\n");
+    film_write(other, "WEBVTT\n\n00:02.000 --> 00:04.000 align:start\nA &amp; B\n");
+    SubtitleFile files[SUBTITLE_FILES];
+    FILM_CHECK(subtitles_find(video, files) == 2 && strcmp(files[0].language, "tr") == 0 && strcmp(files[1].language, "en") == 0);
+    FILM_CHECK(subtitles_load(path, &subtitles) && subtitles.count == 2);
+    subtitles_at(&subtitles, 1.5, text, sizeof(text));
+    FILM_CHECK(strstr(text, "Günaydın\nikinci") != NULL);
+    subtitles_at(&subtitles, 3.2, text, sizeof(text));
+    FILM_CHECK(strstr(text, "ikinci\nİstanbul") != NULL);
+    subtitles_at(&subtitles, 6, text, sizeof(text));
+    FILM_CHECK(!text[0]);
+    subtitles_free(&subtitles);
+    FILM_CHECK(subtitles_load(other, &subtitles) && subtitles.count == 1);
+    subtitles_at(&subtitles, 2, text, sizeof(text));
+    FILM_CHECK(strcmp(text, "A & B") == 0);
+    subtitles_free(&subtitles);
+    film_write(other, "[Script Info]\n[Events]\nFormat: x\nDialogue: 0,0:00:01.00,0:00:02.50,Default,,0,0,0,,{\\b1}Bir, iki\\Nüç\n");
+    FILM_CHECK(subtitles_load(other, &subtitles) && subtitles.count == 1 && strcmp(subtitles.cues[0].text, "Bir, iki\nüç") == 0);
+    subtitles_free(&subtitles);
+    film_write(other, "not a subtitle");
+    FILM_CHECK(!subtitles_load(other, &subtitles) && !subtitles.data);
+    unlink(path);
+    unlink(other);
+    FILM_CHECK(strcmp(language_code("tur"), "tr") == 0 && strcmp(language_code("en-US"), "en") == 0 && !language_code("xx")[0]);
+    return failed;
+}
+
+static bool film_test_shares(void) {
+    bool failed = false;
+    Share share = {0}, loaded[SHARE_LIMIT];
+    FILM_CHECK(share_parse("192.168.1.20/Filmler", &share) && strcmp(share.host, "192.168.1.20") == 0 && strcmp(share.folder, "Filmler") == 0);
+    FILM_CHECK(share_parse("smb://nas/Video/Yeni/", &share) && strcmp(share.folder, "Video/Yeni") == 0 && strcmp(share.name, "Yeni (nas)") == 0);
+    FILM_CHECK(share_parse("\\\\nas\\Video", &share) && strcmp(share.host, "nas") == 0);
+    FILM_CHECK(!share_parse("nas", &share) && !share_parse("nas/../x", &share) && !share_parse("a b/c", &share));
+    share_parse("nas/Video", &share);
+    strcpy(share.password, "a,b c");
+    char options[100] = "x";
+    share_option(options, sizeof(options), "pass", share.password);
+    FILM_CHECK(strcmp(options, "x,pass=a,,b c") == 0);
+    FILM_CHECK(shares_save(&share, 1) && shares_load(loaded) == 1 && strcmp(loaded[0].password, "a,b c") == 0 && !loaded[0].user[0]);
+    char path[PATH_MAX];
+    if (shares_path(path, sizeof(path))) unlink(path);
+    return failed;
+}
+
+static void film_wait(Shell *shell, int works) {
+    for (int i = 0; i < 500; ++i) {
+        films_sync(shell);
+        if (shell->film.data && shell->film.data->work_count == works && !SDL_AtomicGet(&shell->films.working)) break;
+        SDL_Delay(10);
+    }
+    films_sync(shell);
+}
+
+/* A small library in the media directory of core_test, without the web. */
+static bool film_test(Shell *shell, const char *directory) {
+    bool failed = film_test_names();
+    failed = film_test_text() || failed;
+    failed = film_test_subtitles(directory) || failed;
+    failed = film_test_shares() || failed;
+
+    char root[PATH_MAX - 100], path[PATH_MAX], cache[PATH_MAX], command[PATH_MAX * 2];
+    FilmUi *film = &shell->film;
+    snprintf(root, sizeof(root), "%s/Arsiv", directory);
+    snprintf(cache, sizeof(cache), "%s/.cache", directory);
+    mkdir(root, 0755);
+    SDL_setenv("FOS_MEDIA_DIR", root, 1);
+    SDL_setenv("FOS_CACHE_DIR", cache, 1);
+    static const char *const files[] = {"Bir.Film.2020.mkv", "Zor.Film.1999.mkv", "Gezi.mp4", "Dizi.S01E01.mkv", "Dizi.S01E02.mkv", "Dizi.S02E01.mkv"};
+    for (int i = 0; i < 6; ++i) {
+        snprintf(path, sizeof(path), "%s/%s", root, files[i]);
+        film_write(path, files[i]);
+    }
+    snprintf(path, sizeof(path), "%s/Bir.Film.2020.nfo", root);
+    film_write(path, "<movie><title>Özgün Ad</title><plot>Kısa özet.</plot><genre>Dram</genre><rating>7.25</rating></movie>");
+    SDL_AtomicSet(&shell->films.web, 0);
+    FILM_CHECK(films_start(&shell->films));
+    film_wait(shell, 4);
+    FILM_CHECK(film->data && film->data->work_count == 4 && film->data->file_count == 6);
+    if (!film->data || film->data->work_count != 4) return true;
+    FILM_CHECK(film->series == 1 && film->films == 2 && film->grid_count == 4 && film->recent_count == 4);
+    const Work *first = &film->data->works[film->grid[1]];
+    FILM_CHECK(strcmp(first->name, "Bir Film") == 0 && strcmp(first->overview, "Kısa özet.") == 0 && strcmp(first->genres, "Dram") == 0 && first->looked);
+
+    /* Down the wall: buttons, series, films, other videos. */
+    page_open(shell, PAGE_FILMS, 1);
+    draw(shell, NULL);
+    FILM_CHECK(shell->row_count == 5 && shell->rows[2].kind == ROW_POSTERS && shell->rows[4].kind == ROW_GRID);
+    handle_key(shell, SDLK_DOWN);
+    handle_key(shell, SDLK_RETURN);
+    draw(shell, NULL);
+    FILM_CHECK(film->open && film->season_count == 2 && shell->rows[1].kind == ROW_ACTIONS && shell->rows[1].count == 3);
+    FILM_CHECK(shell->row_count == 5 && shell->rows[3].kind == ROW_EPISODE);
+    handle_key(shell, SDLK_DOWN);
+    handle_key(shell, SDLK_RIGHT);
+    FILM_CHECK(film->season == 1 && shell->row_count == 4);
+    handle_key(shell, SDLK_DOWN);
+    draw(shell, NULL);
+    FILM_CHECK(shell->rows[shell->row].kind == ROW_EPISODE);
+
+    /* The next episode follows the last one that was seen, and an open one comes first. */
+    int work = film->work, start = film->data->works[work].first;
+    FILM_CHECK(film_target(shell, work) == start);
+    watched_set(&film->watched, film->data->files[start].key, true);
+    FILM_CHECK(film_target(shell, work) == start + 1);
+    resume_note(&shell->resume, film->data->files[start + 2].key, 100, 900);
+    FILM_CHECK(film_target(shell, work) == start + 2);
+    refresh_continued(shell);
+    FILM_CHECK(film->continue_count == 1 && shell->rows[1].count == 4);
+    shell->playing_key = film->data->files[start].key;
+    FILM_CHECK(film_next(shell) == start + 1);
+    shell->playing_key = film->data->files[start + 2].key;
+    FILM_CHECK(film_next(shell) == -1);
+    shell->playing_key = 0;
+    WatchedList again = {0};
+    watched_load(&again);
+    FILM_CHECK(again.count == 1);
+    watched_set(&film->watched, film->data->files[start].key, false);
+    shell->resume.count = 0;
+    handle_key(shell, SDLK_ESCAPE);
+    FILM_CHECK(!film->open && shell->row == 2 && shell->page == PAGE_FILMS);
+
+    /* Search by the original name, without marks. */
+    film_typed(shell, SET_FILM_SEARCH, "ozgun", 0);
+    draw(shell, NULL);
+    FILM_CHECK(film->grid_count == 1 && shell->row == 2);
+    film_typed(shell, SET_FILM_SEARCH, "yok boyle", 0);
+    draw(shell, NULL);
+    FILM_CHECK(film->grid_count == 0 && shell->row == 1);
+    handle_key(shell, SDLK_ESCAPE);
+    FILM_CHECK(film->grid_count == 4 && !film->search[0]);
+
+    /* A corrected name turns a home video into a film. */
+    uint64_t key = film->data->works[film->grid[3]].key;
+    FILM_CHECK(film->data->works[film->grid[3]].kind == WORK_VIDEO);
+    film_typed(shell, SET_FILM_NAME, "Yeni Ad 2001", key);
+    for (int i = 0; i < 300 && film->films != 3; ++i) {
+        films_sync(shell);
+        SDL_Delay(10);
+    }
+    FILM_CHECK(film->films == 3);
+    for (int i = 0; i < film->data->work_count; ++i)
+        if (film->data->works[i].key == key) FILM_CHECK(strcmp(film->data->works[i].name, "Yeni Ad") == 0 && film->data->works[i].year == 2001);
+
+    /* What was found moves with the film, unless the name was corrected since. */
+    {
+        Archive *data = film->data;
+        int series = film->grid[0], one = film->grid[1], home = film->grid[3];
+        char nfo[PATH_MAX], poster[PATH_MAX];
+        WorkInfo info = {.year = 2020, .found = true}, back = {0};
+        strcpy(info.other, "Dizi & <Ad>");
+        strcpy(info.overview, "Bir özet.");
+        strcpy(info.source, "Kaynak: Vikipedi");
+        EpisodeInfo *episode = info_episode(&info, 1, 2);
+        strcpy(episode->name, "İkinci");
+        snprintf(path, sizeof(path), "%s/Zor.Film.1999.mkv", root);
+        for (int i = 0; i < data->work_count; ++i) if (strcmp(data->files[data->works[i].first].path, path) == 0) home = i;
+        FILM_CHECK(!kept_paths(data, series, root, nfo, poster)); /* Episodes lie among other films. */
+        FILM_CHECK(kept_paths(data, home, root, nfo, poster) && strstr(nfo, "/.Zor.Film.1999.nfo"));
+        kept_write(&shell->films, data, home, root, &info);
+        local_info(data, home, root, &back);
+        FILM_CHECK(back.kept && back.year == 2020 && strcmp(back.other, info.other) == 0 && strcmp(back.overview, info.overview) == 0);
+        FILM_CHECK(strcmp(back.source, info.source) == 0 && back.episode_count == 1 && strcmp(back.episodes[0].name, "İkinci") == 0);
+        info_free(&back);
+        data->works[home].named = true;
+        data->works[home].year = 1998;
+        local_info(data, home, root, &back);
+        FILM_CHECK(!back.kept && !back.found);
+        info_free(&back);
+        /* The viewer's own file is never replaced. */
+        local_info(data, one, root, &back);
+        FILM_CHECK(back.beside && !back.kept);
+        kept_write(&shell->films, data, one, root, &back);
+        kept_paths(data, one, root, path, poster);
+        FILM_CHECK(access(path, F_OK) != 0);
+        info_free(&back);
+        info_free(&info);
+    }
+
+    /* A removed file closes its page. */
+    film_open(shell, film->grid[0]);
+    for (int i = 3; i < 6; ++i) {
+        snprintf(path, sizeof(path), "%s/%s", root, files[i]);
+        unlink(path);
+    }
+    films_reload(&shell->films);
+    film_wait(shell, 3);
+    draw(shell, NULL);
+    FILM_CHECK(!film->open && film->grid_count == 3 && !film->series);
+
+    /* The panel over a playing video. */
+    shell->player.active = true;
+    film->panel = true;
+    film->choice = -1;
+    draw(shell, NULL);
+    handle_key(shell, SDLK_DOWN);
+    handle_key(shell, SDLK_DOWN);
+    int size = film->size;
+    handle_key(shell, SDLK_RIGHT);
+    FILM_CHECK(film->size == size + 1);
+    handle_key(shell, SDLK_ESCAPE);
+    FILM_CHECK(!film->panel);
+    shell->player.active = false;
+
+    films_stop(&shell->films);
+    film_free(shell);
+    shell->page = PAGE_HOME;
+    shell->row = 1;
+    layout(shell);
+    page_open(shell, PAGE_HOME, 1);
+    static const char *const settings[] = {"film_names", "watched", "subtitle_size", "resume"};
+    for (int i = 0; i < 4; ++i) {
+        snprintf(path, sizeof(path), "%s/%s", directory, settings[i]);
+        unlink(path);
+    }
+    snprintf(command, sizeof(command), "rm -rf '%s' '%s'", root, cache);
+    if (system(command) != 0) failed = true;
+    SDL_setenv("FOS_MEDIA_DIR", directory, 1);
+    return failed;
+}
+
+#endif

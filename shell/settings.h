@@ -15,7 +15,8 @@ enum {
     SET_NOTHING, SET_WIFI, SET_NETWORK, SET_COUNTRY, SET_BLUETOOTH, SET_DEVICE, SET_VOLUME, SET_MUTE, SET_OUTPUT,
     SET_SAVER, SET_BACKDROP, SET_PERFORMANCE, SET_NAME, SET_ZONE, SET_CLOCK, SET_RESUME, SET_CLEAR_HISTORY,
     SET_CLEAR_PICTURES, SET_RESET, SET_SLEEP, SET_POWEROFF, SET_RESTART, SET_SECRET, SET_PAIRING,
-    SET_LIVE_SEARCH, SET_LIVE_CHANNEL, SET_LIVE_VIEW, SET_LIVE_LISTS, SET_LIVE_SOURCE, SET_LIVE_FILE, SET_LIVE_ADDRESS, SET_LIVE_GUIDE
+    SET_LIVE_SEARCH, SET_LIVE_CHANNEL, SET_LIVE_VIEW, SET_LIVE_LISTS, SET_LIVE_SOURCE, SET_LIVE_FILE, SET_LIVE_ADDRESS, SET_LIVE_GUIDE,
+    SET_FILM_SEARCH, SET_FILM_NAME, SET_SHARE_ADDRESS, SET_SHARE_FOLDER, SET_SHARE_USER, SET_SHARE_PASSWORD, SET_SHARE, SET_SHARE_FORM, SET_WEB
 };
 
 static const SDL_Color quiet_ink = {88, 88, 96, 255};
@@ -61,6 +62,7 @@ static void options_load(Shell *shell) {
     options->backdrop = settings_number("backdrop", 0, 0, COUNT_OF(backdrops) - 1);
     options->clock12 = settings_number("clock12", 0, 0, 1);
     options->resume = settings_number("resume_row", 1, 0, 1);
+    options->web = settings_number("film_web", 1, 0, 1);
     options->zone = settings_number("zone", -1, 0, COUNT_OF(zones) - 1);
     if (!settings_text("device_name", options->name, sizeof(options->name)))
         snprintf(options->name, sizeof(options->name), "FOS TV");
@@ -252,6 +254,8 @@ static void build_general(Shell *shell) {
     item_add(shell, ITEM_TOGGLE, SET_CLOCK, ICON_CLOCK, "24 Saat Biçimi", NULL)->on = !shell->options.clock12;
     item_add(shell, ITEM_SECTION, 0, 0, "İzleme", NULL);
     item_add(shell, ITEM_TOGGLE, SET_RESUME, ICON_PLAY, "Kaldığın Yerden Devam Et", NULL)->on = shell->options.resume;
+    item_add(shell, ITEM_TOGGLE, SET_WEB, ICON_FILM, "Film Bilgilerini İnternetten Al", NULL)->on = shell->options.web;
+    item_add(shell, ITEM_NOTE, 0, 0, "Film ve dizi adları Vikipedi ve TVmaze sitelerinde aranır.", NULL);
     char value[64];
     snprintf(value, sizeof(value), shell->resume.count ? "%d video" : "Boş", shell->resume.count);
     item_add(shell, ITEM_ACTION, SET_CLEAR_HISTORY, ICON_RESTART, "İzleme Geçmişini Temizle", value);
@@ -259,15 +263,15 @@ static void build_general(Shell *shell) {
     item_add(shell, ITEM_ACTION, SET_RESET, ICON_RESTART, "Ayarları Sıfırla", NULL);
 }
 
-static bool pictures_path(char *path, size_t size) {
+static bool pictures_path(char *path, size_t size, const char *kind) {
     const char *cache = getenv("FOS_CACHE_DIR");
-    return cache && *cache && snprintf(path, size, "%s/pictures", cache) < (int)size;
+    return cache && *cache && snprintf(path, size, "%s/%s", cache, kind) < (int)size;
 }
 
 /* Add up the cached pictures, or delete them. */
-static double pictures_visit(bool remove) {
+static double pictures_visit_one(bool remove, const char *kind) {
     char path[PATH_MAX], child[PATH_MAX];
-    DIR *directory = pictures_path(path, sizeof(path)) ? opendir(path) : NULL;
+    DIR *directory = pictures_path(path, sizeof(path), kind) ? opendir(path) : NULL;
     double bytes = 0;
     struct dirent *entry;
     if (!directory) return 0;
@@ -280,6 +284,10 @@ static double pictures_visit(bool remove) {
     }
     closedir(directory);
     return bytes;
+}
+
+static double pictures_visit(bool remove) {
+    return pictures_visit_one(remove, "pictures") + pictures_visit_one(remove, "posters");
 }
 
 static void storage_item(Shell *shell, Icon icon, const char *title, const char *path) {
@@ -298,7 +306,15 @@ static void build_storage(Shell *shell) {
     item_add(shell, ITEM_SECTION, 0, 0, "Bu Cihaz", NULL);
     storage_item(shell, ICON_DISK, "Veri Alanı", root);
     snprintf(value, sizeof(value), "%.1f MB", pictures_visit(false) / 1e6);
-    item_add(shell, ITEM_ACTION, SET_CLEAR_PICTURES, ICON_FILM, "Küçük Resimleri Temizle", value);
+    item_add(shell, ITEM_ACTION, SET_CLEAR_PICTURES, ICON_FILM, "Afiş ve Küçük Resimleri Temizle", value);
+    item_add(shell, ITEM_SECTION, 0, 0, "Ağ Klasörleri", NULL);
+    for (int i = 0; i < shell->shares.count; ++i) {
+        Item *item = item_add(shell, ITEM_ACTION, SET_SHARE, ICON_GLOBE, shell->shares.list[i].name, share_states[shell->shares.states[i]]);
+        item->index = i;
+        item->key = (uint64_t)i + 1;
+    }
+    if (shell->shares.count < SHARE_LIMIT) item_add(shell, ITEM_ACTION, SET_SHARE_ADDRESS, ICON_FOLDER, "Ağ Klasörü Ekle", NULL);
+    item_add(shell, ITEM_NOTE, 0, 0, "Bilgisayar veya NAS üzerindeki paylaşılan klasörler. Yalnızca okunur.", NULL);
     item_add(shell, ITEM_SECTION, 0, 0, "USB Bellekler", NULL);
     int before = shell->item_count;
     FILE *file = fopen("/proc/mounts", "r");
@@ -502,6 +518,10 @@ static const char *keyboard_action(const Dialog *dialog, int action) {
     }
 }
 
+static void share_form_open(Shell *shell, const Share *share);
+static void draw_share_form(Shell *shell);
+static bool share_form_key(Shell *shell, SDL_Keycode key);
+
 static void draw_dialog(Shell *shell) {
     Dialog *dialog = &shell->dialog;
     static const SDL_Color sheet_top = {38, 38, 46, 255}, sheet_bottom = {26, 26, 32, 255};
@@ -536,6 +556,10 @@ static void draw_dialog(Shell *shell) {
         }
         return;
     }
+    if (dialog->kind == DIALOG_FORM) {
+        draw_share_form(shell);
+        return;
+    }
     int visible = dialog->count > DIALOG_ROWS ? DIALOG_ROWS : dialog->count;
     int head = dialog->text[0] ? 104 : 74, height = head + visible * 58 + 26;
     float x = 350, y = (UI_HEIGHT - height) / 2.0f;
@@ -563,7 +587,7 @@ static Dialog *dialog_open(Shell *shell, DialogKind kind, int id, const char *ti
     dialog->row = kind == DIALOG_KEYBOARD ? 1 : 0;
     snprintf(dialog->title, sizeof(dialog->title), "%s", title);
     snprintf(dialog->text, sizeof(dialog->text), "%s", message);
-    shell->remote.typing = kind == DIALOG_KEYBOARD;
+    shell->remote.typing = kind != DIALOG_LIST;
     return dialog;
 }
 
@@ -598,6 +622,8 @@ static void dialog_secret(Shell *shell, const WifiNetwork *network) {
 }
 
 /* Actions */
+
+static void refresh_continued(Shell *shell);
 
 static int nearest_option(const int *values, int count, int value) {
     for (int i = 0; i < count; ++i) if (values[i] >= value) return i;
@@ -716,8 +742,21 @@ static void item_activate(Shell *shell, const Item *item) {
             option_save(shell, "resume_row", options->resume);
             refresh_continued(shell);
             break;
+        case SET_WEB:
+            options->web = !options->web;
+            option_save(shell, "film_web", options->web);
+            SDL_AtomicSet(&shell->films.web, options->web);
+            break;
+        case SET_SHARE_ADDRESS: share_form_open(shell, NULL); break;
+        case SET_SHARE:
+            dialog = dialog_open(shell, DIALOG_LIST, SET_SHARE, shell->shares.list[item->index].name, share_states[shell->shares.states[item->index]]);
+            dialog->number = item->index;
+            dialog_option(dialog, "Düzenle");
+            dialog_option(dialog, "Klasörü Kaldır");
+            dialog_option(dialog, "Vazgeç");
+            break;
         case SET_CLEAR_HISTORY:
-            dialog_confirm(shell, SET_CLEAR_HISTORY, "İzleme geçmişi silinsin mi?", "Filmler baştan başlar. Bu işlem geri alınamaz.", "Geçmişi Sil");
+            dialog_confirm(shell, SET_CLEAR_HISTORY, "İzleme geçmişi silinsin mi?", "Kalınan yerler ve izlendi işaretleri silinir. Geri alınamaz.", "Geçmişi Sil");
             break;
         case SET_CLEAR_PICTURES:
             dialog_confirm(shell, SET_CLEAR_PICTURES, "Küçük resimler silinsin mi?", "Gerektiğinde yeniden oluşturulurlar.", "Temizle");
@@ -743,7 +782,8 @@ static void item_activate(Shell *shell, const Item *item) {
 }
 
 static void settings_reset(Shell *shell) {
-    static const char *names[] = {"performance", "volume", "screensaver", "backdrop", "clock12", "resume_row", "zone", "device_name", "audio_output"};
+    static const char *names[] = {"performance", "volume", "screensaver", "backdrop", "clock12", "resume_row", "zone", "device_name", "audio_output",
+                                  "film_web", "sound_language", "subtitle_language", "subtitle_size"};
     char directory[PATH_MAX], path[PATH_MAX];
     if (!settings_directory(directory, sizeof(directory), false)) return;
     for (int i = 0; i < COUNT_OF(names); ++i)
@@ -753,6 +793,8 @@ static void settings_reset(Shell *shell) {
     tzset();
     options_load(shell);
     shell->options.speaker[0] = '\0';
+    SDL_AtomicSet(&shell->films.web, shell->options.web);
+    shell->film.size = 1;
     shell->preference = PERFORMANCE_AUTO;
     shell->volume = 100;
     shell->muted = shell->volume_dirty = false;
@@ -764,6 +806,8 @@ static void settings_reset(Shell *shell) {
 
 static void tv_accept(Shell *shell, const Dialog *done);
 static void tv_typed(Shell *shell, int id, const char *value);
+static void film_accept(Shell *shell, const Dialog *done);
+static void film_typed(Shell *shell, int id, const char *value, uint64_t subject);
 
 /* Carry out the choice made in a list. */
 static void dialog_accept(Shell *shell) {
@@ -817,6 +861,9 @@ static void dialog_accept(Shell *shell) {
         case SET_CLEAR_HISTORY:
             if (choice != 1) break;
             shell->resume.count = 0;
+            shell->film.watched.count = 0;
+            watched_set(&shell->film.watched, 0, true);
+            watched_set(&shell->film.watched, 0, false);
             notice(shell, resume_save(&shell->resume) ? "İzleme geçmişi silindi." : "İzleme geçmişi silinemedi.");
             refresh_continued(shell);
             break;
@@ -838,7 +885,10 @@ static void dialog_accept(Shell *shell) {
             shell->power_request = done.id == SET_POWEROFF ? FOS_EXIT_POWEROFF : FOS_EXIT_REBOOT;
             shell->running = false;
             break;
-        default: tv_accept(shell, &done); break;
+        default:
+            if (done.id >= SET_FILM_SEARCH) film_accept(shell, &done);
+            else tv_accept(shell, &done);
+            break;
     }
 }
 
@@ -852,9 +902,12 @@ static void keyboard_accept(Shell *shell) {
     if (dialog->id >= SET_LIVE_SEARCH) {
         char typed[sizeof(dialog->input)];
         int id = dialog->id;
+        uint64_t subject = dialog->subject;
         snprintf(typed, sizeof(typed), "%s", dialog->input);
         dialog_close(shell);
-        tv_typed(shell, id, typed);
+        if (id >= SET_FILM_SEARCH) film_typed(shell, id, typed, subject);
+        else tv_typed(shell, id, typed);
+        memset(typed, 0, sizeof(typed));
         return;
     }
     if (dialog->id == SET_SECRET) {
@@ -914,6 +967,11 @@ static bool keyboard_key(Shell *shell, SDL_Keycode key) {
 
 static bool dialog_key(Shell *shell, SDL_Keycode key) {
     Dialog *dialog = &shell->dialog;
+    if (dialog->kind == DIALOG_FORM) return share_form_key(shell, key);
+    if (key == SDLK_ESCAPE && dialog->id >= SET_SHARE_ADDRESS && dialog->id <= SET_SHARE_PASSWORD) {
+        dialog_open(shell, DIALOG_FORM, SET_SHARE_FORM, "", ""); /* Back to the other fields. */
+        return true;
+    }
     if (key == SDLK_ESCAPE) {
         if (dialog->id == SET_PAIRING) bluetooth_answer(&shell->bluetooth, "");
         dialog_close(shell);

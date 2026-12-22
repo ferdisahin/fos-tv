@@ -419,7 +419,7 @@ typedef struct {
 } Download;
 
 /* Fetch into memory, or into a file when a path is given. Ends early once the serial moves on. */
-static Download live_fetch(Live *live, const char *url, const char *agent, size_t limit, int patience,
+static Download live_fetch(SDL_atomic_t *stopping, const char *url, const char *agent, size_t limit, int patience,
                            const char *path, SDL_atomic_t *serial, int expected) {
     Download result = {0};
     snprintf(result.address, sizeof(result.address), "%s", url);
@@ -443,7 +443,7 @@ static Download live_fetch(Live *live, const char *url, const char *agent, size_
     size_t capacity = 0;
     Uint64 deadline = SDL_GetTicks64() + (Uint64)patience * 1000;
     gst_element_set_state(pipeline, GST_STATE_PLAYING);
-    while (ok && !ended && SDL_GetTicks64() < deadline && !SDL_AtomicGet(&live->stopping) &&
+    while (ok && !ended && SDL_GetTicks64() < deadline && !SDL_AtomicGet(stopping) &&
            (!serial || SDL_AtomicGet(serial) == expected)) {
         GstSample *sample = gst_app_sink_try_pull_sample(GST_APP_SINK(sink), 100 * GST_MSECOND);
         GstMapInfo map;
@@ -499,7 +499,7 @@ static Download live_fetch(Live *live, const char *url, const char *agent, size_
         if (path) unlink(path);
     } else if (result.data) result.data[result.length] = '\0';
 #else
-    (void)live; (void)agent; (void)limit; (void)patience; (void)path; (void)serial; (void)expected;
+    (void)stopping; (void)agent; (void)limit; (void)patience; (void)path; (void)serial; (void)expected;
 #endif
     return result;
 }
@@ -791,7 +791,7 @@ static LiveList *live_load(Live *live, const LiveSource *sources, int count, boo
             length = data ? strlen(data) : 0;
         } else if (live_source_path(path, sizeof(path), &sources[i])) {
             if (sources[i].kind == SOURCE_WEB && refresh) {
-                Download download = live_fetch(live, sources[i].location, NULL, LIVE_LIST_BYTES, 60, NULL, NULL, 0);
+                Download download = live_fetch(&live->stopping, sources[i].location, NULL, LIVE_LIST_BYTES, 60, NULL, NULL, 0);
                 if (download.status == 200 && download.data && strstr(download.data, "#EXT") && live_write(path, download.data, download.length))
                     *changed = true;
                 else list->failed = true;
@@ -888,7 +888,7 @@ static int live_thread(void *context) {
                 snprintf(path, PATH_MAX, "%s/%016llx", cache, (unsigned long long)catalog_key(url, 0));
                 snprintf(fresh, sizeof(fresh), "%s.new", path);
                 if (force || live_stale(path, LIVE_GUIDE_AGE)) {
-                    Download download = live_fetch(live, url, NULL, LIVE_GUIDE_BYTES, 180, fresh, &live->reload, reload);
+                    Download download = live_fetch(&live->stopping, url, NULL, LIVE_GUIDE_BYTES, 180, fresh, &live->reload, reload);
                     if (download.status == 200) rename(fresh, path);
                     free(download.data);
                 }
@@ -948,7 +948,7 @@ static int tune_thread(void *context) {
         const char *playlist = strcasestr(url, "m3u");
         Download download = {.status = 200};
         snprintf(download.address, sizeof(download.address), "%s", url);
-        if (playlist) download = live_fetch(live, url, agent, 512 << 10, 12, NULL, &live->tune_serial, serial);
+        if (playlist) download = live_fetch(&live->stopping, url, agent, 512 << 10, 12, NULL, &live->tune_serial, serial);
         SDL_LockMutex(live->mutex);
         if (SDL_AtomicGet(&live->tune_serial) == serial) {
             /* More data than any playlist holds means that the server sends the video itself. */
@@ -1052,7 +1052,7 @@ static int logo_thread(void *context) {
         snprintf(source, sizeof(source), "%s/.download", cache);
         SDL_Surface *surface = logo_load(target);
         if (!surface) {
-            Download download = live_fetch(live, request.url, NULL, 4 << 20, 10, source, NULL, 0);
+            Download download = live_fetch(&live->stopping, request.url, NULL, 4 << 20, 10, source, NULL, 0);
             if (download.status == 200 && logo_decode(live, source, target)) surface = logo_load(target);
             unlink(source);
         }

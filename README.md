@@ -8,12 +8,14 @@ FOS TV is an experimental Linux TV operating system, starting with the Raspberry
 
 ## Where things stand
 
-The project is at version **0.7**, an early development milestone. The independent BusyBox-based system now boots on a Raspberry Pi 4 from microSD, with a native launcher and local media playback. The interface is currently in Turkish.
+The project is at version **0.8**, an early development milestone. The independent BusyBox-based system now boots on a Raspberry Pi 4 from microSD, with a native launcher and local media playback. The interface is currently in Turkish.
 
 Here is what I have running on the Pi so far.
 
 - A full-screen launcher with a tab bar, a featured film, app shortcuts and rows of cards, driven by a keyboard or remote.
-- A film page built from local and USB videos, with pictures decoded by a separate low-priority process.
+- A film archive built from local, USB and network videos, with posters, summaries, search, and series sorted into seasons and episodes.
+- Subtitles from the file or beside it, a choice of sound language, subtitle size and timing, and automatic start of the next episode.
+- Shared folders of a computer or NAS (SMB), with a user name and password when needed.
 - Playback that resumes where it stopped, with a "continue watching" row on the home screen.
 - Live TV from M3U lists, with groups, search, favourites, logos, a programme guide and automatic reconnection.
 - A complete settings section: network, Bluetooth, sound, display, general, storage, system and power.
@@ -25,13 +27,22 @@ Here is what I have running on the Pi so far.
 - A local file browser and video playback with pause and seek controls.
 - A native remote display that sends frames directly from FOS over VNC through an SSH tunnel.
 - Physical HDMI output, USB keyboard navigation and safe power controls.
+- Support for the TV's own remote over HDMI-CEC. It has been tested against a simulated TV only.
 - Persistent volume, automatic network time synchronization, read-only USB media mounting and authenticated remote runtime updates.
 
 The headless display uses a shared framebuffer. The renderer and the remote display server are separate processes, which means I can restart the shell after changing the code without closing the Mac's live connection.
 
 <table>
   <tr>
-    <td><img src="docs/screenshots/fos-0.5-films.png" alt="Film page with cards for local videos"><br><sub>Films, shown with generated test clips</sub></td>
+    <td><img src="docs/screenshots/fos-0.8-films.png" alt="Film page with rows of posters"><br><sub>Films, shown with made-up titles and drawn posters</sub></td>
+    <td><img src="docs/screenshots/fos-0.8-film.png" alt="Details of a film"><br><sub>Details of a film</sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/fos-0.8-series.png" alt="Episodes of a series"><br><sub>Episodes of a series</sub></td>
+    <td><img src="docs/screenshots/fos-0.8-subtitles.png" alt="Subtitle and sound language settings over a film"><br><sub>Subtitle and sound language</sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/fos-0.8-share.png" alt="Window for adding a shared network folder"><br><sub>Adding a shared folder</sub></td>
     <td><img src="docs/screenshots/fos-0.6-wifi.png" alt="Wi-Fi settings on FOS TV"><br><sub>Wi-Fi settings, shown with made-up networks</sub></td>
   </tr>
   <tr>
@@ -126,7 +137,7 @@ The script opens macOS Screen Sharing through an SSH tunnel. The native VNC serv
 | Escape | Back |
 | Home | Home screen |
 | Left/right during playback | Seek by 10 seconds |
-| Up/down during playback | Volume |
+| Up/down during playback | Subtitles, sound language and volume |
 | M | Mute/unmute |
 | Up/down or Page Up/Page Down on a live channel | Next/previous channel |
 | Left/right on a live channel | Volume |
@@ -135,6 +146,16 @@ The script opens macOS Screen Sharing through an SSH tunnel. The native VNC serv
 | Right on a channel in the list | Favourite and programme guide |
 
 Put local videos or music in `~/fos-media`, or set `FOS_MEDIA_DIR` to use a different directory.
+
+### Film archive
+
+FOS reads the title, year, season and episode from file names such as `Sintel (2010).mkv` or `Series Name S01E02.mkv`. It then looks up a poster and a summary, first in Turkish and then in English. Films come from Wikipedia and series from TVmaze, and neither needs an account or a key. **This sends the titles found in your file names to those sites.** Switch it off under *Ayarlar > Genel > Film Bilgilerini İnternetten Al*. A wrong match can be corrected on the film's page with *Adı Düzelt*.
+
+The result is kept in a hidden `.nfo` file and picture beside the video, so it is looked up only once. If the folder cannot be written, as with USB drives and network folders, which are mounted read-only, the result stays in the cache of the device. Your own `.nfo` files and `-poster.jpg` pictures are never changed and always win.
+
+Subtitles inside the video (SRT, ASS) and files beside it (`Film.tr.srt`) are supported, including older Turkish encodings. Picture subtitles (PGS, VobSub) are not shown.
+
+Shared folders are added under *Ayarlar > Depolama > Ağ Klasörü Ekle*, with the address of the computer, the folder and, if needed, a user name and password. The password is stored on the data partition, readable by the system only. SMB 2 or later is required.
 
 ### Live TV
 
@@ -162,11 +183,11 @@ The resulting image is `/path/to/output/images/sdcard.img`. A separate media-ena
 
 ## Next on the list
 
-- Verify the 0.7 interface and live TV on a physical HDMI display. It has been tested on the Pi through the remote display so far.
+- Verify the 0.8 interface, films and live TV on a physical HDMI display. It has been tested on the Pi through the remote display so far.
 - Measure complete cold-boot time from power-on and validate physical HDMI audio and CEC key reception.
 - Verify Wi-Fi association and Bluetooth pairing with real networks and devices. Scanning works on the Pi; joining and pairing have only been tested against simulated services.
 - Verify actual USB hotplug.
-- Add a film archive with online metadata, subtitles and network shares.
+- Add a music library and control from a phone.
 - Refine storage, recovery, update, and application isolation.
 
 FOS is still in development. The focus right now is getting the fundamentals right on the Pi before expanding to more hardware.

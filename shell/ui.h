@@ -9,7 +9,8 @@
 #define NAV_BOTTOM 76
 #define GRID_COLUMNS 6
 #define POSTER_W 184
-#define POSTER_H 124
+#define POSTER_H 276
+#define VIDEO_H 104
 #define POSTER_STEP 197
 #define WIDE_W 280
 #define WIDE_H 106
@@ -61,6 +62,17 @@ static const Shortcut shortcuts[] = {
 #define SHORTCUT_COUNT ((int)(sizeof(shortcuts) / sizeof(shortcuts[0])))
 
 static void draw_settings(Shell *shell);
+static void film_layout(Shell *shell);
+static int film_target(const Shell *shell, int index);
+static void film_facts(Shell *shell, int index, char *value, size_t size);
+static void film_episode(const ArchiveFile *file, char *value, size_t size);
+static void film_card(Shell *shell, int file, bool whole, float x, float y, int w, int h, float focus, bool wide);
+static void film_poster(Shell *shell, int index, float x, float y, int w, int h, float focus, bool caption);
+static void film_scene(Shell *shell);
+static void draw_detail(Shell *shell);
+static void draw_subtitles(Shell *shell, bool raised);
+static void draw_panel(Shell *shell);
+static void draw_next(Shell *shell);
 static float item_scroll_target(const Shell *shell);
 static void draw_tv(Shell *shell);
 static void draw_live(Shell *shell);
@@ -203,34 +215,21 @@ static bool is_library_page(int page) {
 static void layout(Shell *shell) {
     shell->row_count = 0;
     add_row(shell, ROW_NAV, PAGE_COUNT, 20, 42, 0);
-    int films = shell->film_count;
+    int films = shell->film.recent_count;
     switch (shell->page) {
         case PAGE_HOME: {
             add_row(shell, ROW_HERO, 2, 246, 44, 0);
             add_row(shell, ROW_APPS, SHORTCUT_COUNT, 352, TILE_H, 0);
             int y = 490;
-            if (shell->continue_count) {
-                add_row(shell, ROW_CONTINUE, shell->continue_count, y, WIDE_H, 0);
+            if (shell->film.continue_count) {
+                add_row(shell, ROW_CONTINUE, shell->film.continue_count, y, WIDE_H, 0);
                 y += WIDE_H + 62;
             }
-            if (films) add_row(shell, ROW_RECENT, films > 12 ? 12 : films, y, WIDE_H, 0);
+            if (films) add_row(shell, ROW_RECENT, films, y, WIDE_H, 0);
             else add_row(shell, ROW_EMPTY, 1, y, WIDE_H, 0);
             break;
         }
-        case PAGE_FILMS:
-            if (!films) {
-                add_row(shell, ROW_EMPTY, 1, 352, WIDE_H, 0);
-                break;
-            }
-            add_row(shell, ROW_HERO, 1, 246, 44, 0);
-            int y = 384;
-            if (films > GRID_COLUMNS) {
-                add_row(shell, ROW_RECENT, films > 12 ? 12 : films, y, POSTER_H, 0);
-                y += POSTER_H + 72;
-            }
-            for (int first = 0; first < films; first += GRID_COLUMNS, y += POSTER_H + 18)
-                add_row(shell, ROW_GRID, films - first > GRID_COLUMNS ? GRID_COLUMNS : films - first, y, POSTER_H, first);
-            break;
+        case PAGE_FILMS: film_layout(shell); break;
         case PAGE_MUSIC:
         case PAGE_FILES:
             add_row(shell, ROW_LIST, 1, FILE_TOP, 0, 0);
@@ -255,15 +254,11 @@ static float scroll_target(const Shell *shell) {
     return bottom > UI_HEIGHT ? (float)(bottom - UI_HEIGHT) : 0;
 }
 
-static int card_step(const Shell *shell) {
-    return shell->page == PAGE_FILMS ? POSTER_STEP : WIDE_STEP;
-}
-
 static float slide_target(const Shell *shell, RowKind kind) {
     for (int i = 0; i < shell->row_count; ++i) {
         if (shell->rows[i].kind != kind) continue;
-        int visible = PAGE_W / card_step(shell), past = shell->columns[i] - visible + 1;
-        return past > 0 ? (float)(past * card_step(shell)) : 0;
+        int visible = PAGE_W / WIDE_STEP, past = shell->columns[i] - visible + 1;
+        return past > 0 ? (float)(past * WIDE_STEP) : 0;
     }
     return 0;
 }
@@ -356,51 +351,6 @@ static void progress(Shell *shell, float x, float y, int width, double ratio) {
     fill(shell->renderer, (int)x, (int)y, (int)(width * ratio), 3, white);
 }
 
-static void film_card(Shell *shell, int index, float x, float y, int w, int h, float focus, bool wide) {
-    if (y > UI_HEIGHT + 30 || y + h < 0 || x > UI_WIDTH + 30 || x + w < -30) return;
-    Film *film = &shell->films[index];
-    float grow = 0.045f * focus;
-    SDL_FRect target = {x - w * grow / 2, y - h * grow / 2, w * (1 + grow), h * (1 + grow)};
-    if (focus > 0.01f)
-        art_shape(&shell->art, SPRITE_GLOW, x, y, w, h, 14, glow_color, glow_color, grow, focus);
-    SDL_Texture **card = &film->cards[wide];
-    if (!*card && film->picture) *card = art_picture(&shell->art, film->picture, w, h, 14);
-    if (*card) {
-        SDL_RenderCopyF(shell->renderer, *card, NULL, &target);
-    } else {
-        static const SDL_Color shades[][2] = {
-            {{96, 62, 44, 255}, {32, 24, 24, 255}}, {{48, 62, 92, 255}, {22, 24, 34, 255}},
-            {{82, 44, 60, 255}, {30, 20, 28, 255}}, {{44, 78, 76, 255}, {20, 28, 30, 255}},
-        };
-        const SDL_Color *shade = shades[film->item.key % 4];
-        art_shape(&shell->art, SPRITE_PANEL, x, y, w, h, 14, shade[0], shade[1], grow, 1);
-        art_icon(&shell->art, ICON_FILM, x + w - 46, y + 14, 30, white, 0.4f);
-    }
-    if (focus > 0.01f)
-        art_shape(&shell->art, SPRITE_RING, x, y, w, h, 14, white, white, grow, focus);
-
-    const ResumePoint *resume = resume_find(&shell->resume, film->item.key);
-    char detail[64] = "";
-    if (resume) {
-        char span[32];
-        format_span(resume->duration - resume->position, span, sizeof(span));
-        snprintf(detail, sizeof(detail), "%s kaldı", span);
-    } else if (film->item.duration > 0) {
-        format_span(film->item.duration, detail, sizeof(detail));
-    }
-    int room = wide ? w - 76 : w - 28;
-    if (wide) {
-        text(shell, FONT_BODY, film->item.title, x + 15, y + h - (resume ? 49 : 40), 0, room, white, 1);
-        text(shell, FONT_SMALL, detail, x + 15, y + h - (resume ? 27 : 18), 0, room, soft, 1);
-        art_shape(&shell->art, SPRITE_PANEL, x + w - 49, y + h - 49, 36, 36, 18,
-                  (SDL_Color){20, 20, 24, 190}, (SDL_Color){20, 20, 24, 190}, 0, 1);
-        art_icon(&shell->art, ICON_PLAY, x + w - 40, y + h - 40, 18, white, 1);
-    } else {
-        text(shell, FONT_SMALL, film->item.title, x + 14, y + h - (resume ? 24 : 18), 0, room, white, 1);
-    }
-    if (resume) progress(shell, x + 15, y + h - 12, room, resume->position / resume->duration);
-}
-
 static void clock_text(const Shell *shell, char *value, size_t size) {
     time_text(shell, time(NULL), value, size);
 }
@@ -456,8 +406,10 @@ static void draw_nav(Shell *shell) {
 
 /* Home and films */
 
+/* The video that was left open last, or a file of the newest film. */
 static int featured_film(const Shell *shell) {
-    return shell->continue_count ? shell->continued[0] : 0;
+    const FilmUi *film = &shell->film;
+    return film->continue_count ? film->continued[0] : film_target(shell, film->recent[0]);
 }
 
 static void draw_hero(Shell *shell, int row, float alpha) {
@@ -466,18 +418,39 @@ static void draw_hero(Shell *shell, int row, float alpha) {
     const char *eyebrow, *title, *first, *second = NULL;
     char detail[128] = "";
     Icon first_icon = ICON_PLAY, second_icon = ICON_FILM;
-    if (shell->film_count) {
-        const Film *film = &shell->films[featured_film(shell)];
-        const ResumePoint *resume = resume_find(&shell->resume, film->item.key);
+    const FilmUi *film = &shell->film;
+    const char *third = NULL;
+    if (shell->page == PAGE_FILMS && film->search[0]) {
+        char found[100];
+        snprintf(found, sizeof(found), "“%s”", film->search);
+        text(shell, FONT_SMALL, "ARAMA SONUÇLARI", PAGE_X + 3, y + 118, 0, 0, soft, alpha);
+        text(shell, FONT_HERO, found, PAGE_X, y + 164, 0, 900, white, alpha);
+        if (film->grid_count) snprintf(detail, sizeof(detail), "%d sonuç", film->grid_count);
+        else snprintf(detail, sizeof(detail), "Sonuç bulunamadı. Adın bir bölümünü yazmayı dene.");
+        text(shell, FONT_BODY, detail, PAGE_X + 3, y + 214, 0, 900, soft, alpha);
+        float x = PAGE_X;
+        x += button(shell, ICON_SEARCH, "Yeniden Ara", x, y + 246, focus_of(shell, row, 0), alpha) + 14;
+        button(shell, ICON_RESTART, "Aramayı Kapat", x, y + 246, focus_of(shell, row, 1), alpha);
+        return;
+    }
+    if (film->recent_count) {
+        const ArchiveFile *file = &film->data->files[featured_film(shell)];
+        const ResumePoint *resume = resume_find(&shell->resume, file->key);
         eyebrow = resume ? "KALDIĞIN YERDEN" : "SON EKLENEN";
-        title = film->item.title;
+        title = film->data->works[file->work].name;
         first = resume ? "Devam Et" : "Hemen İzle";
-        if (shell->page == PAGE_HOME) second = "Tüm Filmler";
-        char span[32] = "";
-        if (film->item.duration > 0) format_span(film->item.duration, span, sizeof(span));
-        const char *quality = film->item.width >= 3000 ? "4K" : film->item.width >= 1800 ? "Full HD" :
-                              film->item.width >= 1200 ? "HD" : "";
-        snprintf(detail, sizeof(detail), "%s%s%s", quality, quality[0] && span[0] ? "  ·  " : "", span);
+        second = shell->page == PAGE_HOME ? "Tüm Filmler" : "Ayrıntılar";
+        if (shell->page == PAGE_FILMS) {
+            second_icon = ICON_INFO;
+            third = "Ara";
+        }
+        film_facts(shell, file->work, detail, sizeof(detail));
+        if (file->episode) {
+            char episode[60], facts[128];
+            film_episode(file, episode, sizeof(episode));
+            snprintf(facts, sizeof(facts), "%s", detail);
+            snprintf(detail, sizeof(detail), "%s  ·  %.60s", episode, facts);
+        }
     } else {
         time_t now = time(NULL);
         struct tm *local = localtime(&now);
@@ -496,13 +469,18 @@ static void draw_hero(Shell *shell, int row, float alpha) {
     text(shell, FONT_BODY, detail, PAGE_X + 3, y + 214, 0, 620, soft, alpha);
     float x = PAGE_X;
     x += button(shell, first_icon, first, x, y + 246, focus_of(shell, row, 0), alpha) + 14;
-    if (second) button(shell, second_icon, second, x, y + 246, focus_of(shell, row, 1), alpha);
+    if (second) x += button(shell, second_icon, second, x, y + 246, focus_of(shell, row, 1), alpha) + 14;
+    if (third) button(shell, ICON_SEARCH, third, x, y + 246, focus_of(shell, row, 2), alpha);
 }
 
 static void draw_scenic(Shell *shell) {
     float hero = 1 - shell->scroll.value / 70;
     bool films_page = shell->page == PAGE_FILMS;
-    if (films_page && !shell->film_count) {
+    if (films_page && shell->film.open) {
+        draw_detail(shell);
+        return;
+    }
+    if (films_page && !shell->film.grid_count && !shell->film.search[0]) {
         text(shell, FONT_HERO, "Filmler", PAGE_X - 2, 164, 0, 0, white, 1);
         text(shell, FONT_BODY, "Videoların burada toplanacak.", PAGE_X + 3, 214, 0, 0, soft, 1);
     }
@@ -536,25 +514,30 @@ static void draw_scenic(Shell *shell) {
                 SDL_Color color = focus > 0.5f ? ink : white;
                 panel(shell, PAGE_X, y, PAGE_W, WIDE_H, 18, focus, 0.008f, 1);
                 art_icon(&shell->art, ICON_DISK, PAGE_X + 32, y + 33, 40, color, 1);
-                text(shell, FONT_HEAD, shell->catalog_ready ? "USB belleğini tak, filmlerin burada görünsün" :
+                text(shell, FONT_HEAD, shell->film.ready ? "USB belleğini tak, filmlerin burada görünsün" :
                      "Medya taranıyor", PAGE_X + 100, y + 40, 0, 0, color, 1);
                 text(shell, FONT_SMALL, "Eklediğin videolar küçük resimleriyle otomatik olarak listelenir.",
                      PAGE_X + 100, y + 68, 0, 0, focus > 0.5f ? (SDL_Color){80, 80, 88, 255} : muted, 1);
             } else {
-                bool grid = row->kind == ROW_GRID, wide = !films_page;
-                float slide = row->kind == ROW_CONTINUE ? shell->continue_x.value : grid ? 0 : shell->recent_x.value;
+                const FilmUi *film = &shell->film;
+                bool wall = row->kind == ROW_POSTERS || row->kind == ROW_GRID;
+                if (wall && (y > UI_HEIGHT + 40 || y + row->height < 0)) continue;
+                float slide = row->kind == ROW_CONTINUE ? shell->continue_x.value : wall ? 0 : shell->recent_x.value;
                 if (row->kind == ROW_CONTINUE) heading(shell, ICON_CLOCK, "Kaldığın yerden devam et", y - 24);
-                else if (!grid) heading(shell, ICON_BOLT, "Son eklenenler", y - 24);
-                else if (!row->first) heading(shell, ICON_FILM, "Tüm videolar", y - 24);
-                int step = card_step(shell);
+                else if (!wall) heading(shell, ICON_BOLT, "Son eklenenler", y - 24);
+                else if (row->first == 0 && film->series) heading(shell, ICON_TV, "Diziler", y - 24);
+                else if (row->first == film->series && film->films) heading(shell, ICON_FILM, "Filmler", y - 24);
+                else if (row->first == film->series + film->films) heading(shell, ICON_PLAY, "Videolar", y - 24);
                 for (int order = 0; order <= row->count; ++order) {
                     /* Draw the focused card after the others. */
                     int i = order < row->count ? order : shell->columns[r];
                     if (order < row->count && r == shell->row && i == shell->columns[r]) continue;
                     if (order == row->count && r != shell->row) continue;
-                    int film = row->kind == ROW_CONTINUE ? shell->continued[i] : grid ? shell->sorted[row->first + i] : i;
-                    film_card(shell, film, PAGE_X + (float)step * i - slide, y, wide ? WIDE_W : POSTER_W,
-                              wide ? WIDE_H : POSTER_H, focus_of(shell, r, i), wide);
+                    float x = PAGE_X + (float)(wall ? POSTER_STEP : WIDE_STEP) * i - slide, focus = focus_of(shell, r, i);
+                    if (row->kind == ROW_POSTERS) film_poster(shell, film->grid[row->first + i], x, y, POSTER_W, POSTER_H, focus, true);
+                    else if (wall) film_card(shell, film->data->works[film->grid[row->first + i]].first, true, x, y, POSTER_W, VIDEO_H, focus, false);
+                    else if (row->kind == ROW_CONTINUE) film_card(shell, film->continued[i], false, x, y, WIDE_W, WIDE_H, focus, true);
+                    else film_card(shell, film->data->works[film->recent[i]].first, true, x, y, WIDE_W, WIDE_H, focus, true);
                 }
             }
         }
@@ -638,6 +621,8 @@ static void draw_player(Shell *shell) {
         draw_live(shell);
         return;
     }
+    draw_subtitles(shell, player->paused || SDL_GetTicks64() < shell->player_controls_until);
+    if (shell->film.panel) shell->player_controls_until = SDL_GetTicks64() + 1000;
     bool controls = player->direct || player->failed || player->paused || player->finished || !player->texture ||
                     SDL_GetTicks64() < shell->player_controls_until;
     if (!controls) return;
@@ -668,12 +653,15 @@ static void draw_player(Shell *shell) {
     text(shell, FONT_BODY, value, UI_WIDTH / 2.0f, 650, 0.5f, 0, soft, 1);
     const char *state = player->failed ? "Hata" : player->finished ? "Tamamlandı" : player->paused ? "Duraklatıldı" : "Oynatılıyor";
     text(shell, FONT_BODY, state, PAGE_RIGHT, 650, 1, 0, soft, 1);
-    text(shell, FONT_SMALL, "Enter  Oynat/Duraklat     ← →  10 sn     ↑ ↓  Ses     Esc  Geri", PAGE_X, 688, 0, 0, muted, 1);
+    text(shell, FONT_SMALL, "Enter  Oynat/Duraklat     ← →  10 sn     ↑ ↓  Altyazı ve Ses     Esc  Geri", PAGE_X, 688, 0, 0, muted, 1);
     if (player->silent) text(shell, FONT_SMALL, "Sanal ekran · Ses kapalı", PAGE_RIGHT, 688, 1, 0, muted, 1);
+    if (player->finished) draw_next(shell);
+    if (shell->film.panel) draw_panel(shell);
 }
 
 static void draw_page(Shell *shell) {
-    art_backdrop(&shell->art, 0, shell->dim.value, 1);
+    if (shell->page == PAGE_FILMS && shell->film.open) film_scene(shell);
+    else art_backdrop(&shell->art, 0, shell->dim.value, 1);
     bool scrolled = shell->scroll.value > 0.5f;
     if (scrolled) SDL_RenderSetClipRect(shell->renderer, &(SDL_Rect){0, NAV_BOTTOM, UI_WIDTH, UI_HEIGHT - NAV_BOTTOM});
     if (shell->page == PAGE_HOME || shell->page == PAGE_FILMS) draw_scenic(shell);

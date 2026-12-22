@@ -18,28 +18,6 @@ static int tv_section_count(const Shell *shell) {
     return TV_SECTION_GROUPS + (shell->tv.list ? shell->tv.list->group_count : 0);
 }
 
-/* Text without case and Turkish marks, so the plain screen keyboard finds every name. */
-static void tv_fold(const char *value, char *output, size_t size) {
-    static const struct { const char *from; char to; } marks[] = {
-        {"ç", 'c'}, {"Ç", 'c'}, {"ğ", 'g'}, {"Ğ", 'g'}, {"ı", 'i'}, {"İ", 'i'},
-        {"ö", 'o'}, {"Ö", 'o'}, {"ş", 's'}, {"Ş", 's'}, {"ü", 'u'}, {"Ü", 'u'},
-    };
-    size_t used = 0;
-    while (*value && used + 1 < size) {
-        char c = (char)tolower((unsigned char)*value);
-        int width = 1;
-        for (int i = 0; (*value & 0x80) && i < COUNT_OF(marks); ++i)
-            if (strncmp(value, marks[i].from, 2) == 0) {
-                c = marks[i].to;
-                width = 2;
-                break;
-            }
-        output[used++] = c;
-        value += width;
-    }
-    output[used] = '\0';
-}
-
 /* Favourites */
 
 static bool tv_favorite(const Shell *shell, uint64_t key) {
@@ -90,14 +68,14 @@ static void tv_filter(Shell *shell, uint64_t keep) {
     const LiveList *list = tv->list;
     char wanted[128], name[256];
     tv->shown_count = 0;
-    tv_fold(tv->search, wanted, sizeof(wanted));
+    text_fold(tv->search, wanted, sizeof(wanted));
     int selected = 0;
     for (int i = 0; list && tv->shown && i < list->count; ++i) {
         const Channel *channel = &list->channels[i];
         bool match = tv->section == TV_SECTION_ALL;
         if (tv->section == TV_SECTION_FAVORITES) match = tv_favorite(shell, channel->key);
         else if (tv->section == TV_SECTION_SEARCH) {
-            if (wanted[0]) tv_fold(channel->name, name, sizeof(name));
+            if (wanted[0]) text_fold(channel->name, name, sizeof(name));
             match = wanted[0] && strstr(name, wanted);
         } else if (tv->section >= TV_SECTION_GROUPS) match = channel->group_index == tv->section - TV_SECTION_GROUPS;
         if (!match) continue;
@@ -517,7 +495,7 @@ static void tv_play(Shell *shell, int position) {
     shell->playing_key = 0;
     shell->resume_at = 0;
     SDL_AtomicSet(&shell->live.playing, 1);
-    SDL_AtomicSet(&shell->catalog.paused, 1);
+    SDL_AtomicSet(&shell->films.paused, 1);
     tv_switch(shell, position, 0);
 }
 

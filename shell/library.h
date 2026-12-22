@@ -10,7 +10,8 @@
 #include <strings.h>
 #include <sys/stat.h>
 
-#define LIBRARY_LIMIT 256
+#define LIBRARY_LIMIT 1024
+#define LIBRARY_SHARES "Ağ Klasörleri"
 
 typedef enum { LIBRARY_ALL, LIBRARY_VIDEO, LIBRARY_AUDIO } LibraryFilter;
 
@@ -53,15 +54,30 @@ static int library_compare(const void *left, const void *right) {
     return strcasecmp(a->name, b->name);
 }
 
-static unsigned long library_generation(void) {
+/* Counters that change with USB drives and with folders on the network. */
+static const char *library_media_generation(void) {
     const char *path = getenv("FOS_MEDIA_GENERATION");
-    if (!path || !*path) path = "/run/fos/media-generation";
+    return path && *path ? path : "/run/fos/media-generation";
+}
+
+static bool library_share_generation(char *path, size_t size) {
+    return snprintf(path, size, "%s.shares", library_media_generation()) < (int)size;
+}
+
+static unsigned long library_counter(const char *path) {
     FILE *file = fopen(path, "r");
     unsigned long generation = 0;
     if (file) {
         if (fscanf(file, "%lu", &generation) != 1) generation = 0;
         fclose(file);
     }
+    return generation;
+}
+
+static unsigned long library_generation(void) {
+    char shares[PATH_MAX];
+    unsigned long generation = library_counter(library_media_generation());
+    if (library_share_generation(shares, sizeof(shares))) generation += library_counter(shares) * 1000003ul;
     return generation;
 }
 
