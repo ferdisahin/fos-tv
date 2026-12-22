@@ -22,6 +22,9 @@ typedef struct {
     bool active;   /* The TV shows this input. */
     __u16 physical;
     __u8 logical;
+    SDL_atomic_t answered; /* 1 if the TV accepts messages, -1 if it refuses them. */
+    Uint64 asked_at;
+    int heard;
 } CecInput;
 
 static SDL_Keycode cec_key(unsigned int command) {
@@ -150,7 +153,26 @@ static void cec_address(CecInput *input, __u16 physical, unsigned int mask) {
     input->physical = physical;
     if (!mask || physical == CEC_PHYS_ADDR_INVALID) return;
     for (__u8 i = 0; i < 15; ++i) if (mask & (1u << i)) input->logical = i;
-    if (input->announce) cec_announce(input);
+    input->asked_at = 0;
+}
+
+/* Ask the TV who it is, until it answers. Many TVs refuse everything while HDMI-CEC is switched off in their menu. */
+static void cec_ask(CecInput *input) {
+    Uint64 now = SDL_GetTicks64();
+    if (!input->logical || (input->asked_at && now - input->asked_at < (SDL_AtomicGet(&input->answered) > 0 ? 60000 : 5000))) return;
+    struct cec_msg question = {.len = 2};
+    question.msg[0] = (__u8)(input->logical << 4 | CEC_LOG_ADDR_TV);
+    question.msg[1] = CEC_MSG_GIVE_DEVICE_VENDOR_ID;
+    ioctl(input->fd, CEC_TRANSMIT, &question);
+    input->asked_at = now ? now : 1;
+}
+
+/* The result of a message to the TV. */
+static void cec_sent(CecInput *input, const struct cec_msg *message) {
+    if ((message->msg[0] & 15) != CEC_LOG_ADDR_TV || message->len < 2) return;
+    int answered = message->tx_status & CEC_TX_STATUS_OK ? 1 : -1;
+    if (SDL_AtomicSet(&input->answered, answered) != answered) fprintf(stderr, "FOS_CEC_TV answers=%s\n", answered > 0 ? "yes" : "no");
+    if (answered > 0 && input->announce) cec_announce(input);
 }
 
 static int cec_thread(void *context) {
@@ -160,6 +182,7 @@ static int cec_thread(void *context) {
         int result = poll(&descriptor, 1, 250);
         if (result < 0 && errno == EINTR) continue;
         if (result < 0 || (descriptor.revents & (POLLERR | POLLHUP | POLLNVAL))) break;
+        cec_ask(input);
         if (result == 0) continue;
         if (descriptor.revents & POLLPRI) {
             struct cec_event event;
@@ -175,7 +198,12 @@ static int cec_thread(void *context) {
         for (int i = 0; i < 16; ++i) {
             struct cec_msg message = {0}, answer;
             if (ioctl(input->fd, CEC_RECEIVE, &message) != 0) break;
+            if (message.tx_status) cec_sent(input, &message);
             if (!(message.rx_status & CEC_RX_STATUS_OK)) continue;
+            if (message.len > 1 && input->heard < 200) {
+                ++input->heard;
+                fprintf(stderr, "FOS_CEC_HEARD %02x %02x %02x\n", message.msg[0], message.msg[1], message.len > 2 ? message.msg[2] : 0);
+            }
             if (cec_answer(input, &message, &answer) && ioctl(input->fd, CEC_TRANSMIT, &answer) != 0)
                 fprintf(stderr, "FOS_CEC_ANSWER_FAILED %s\n", strerror(errno));
             if (message.len < 3 ||
@@ -245,6 +273,8 @@ static bool cec_start(CecInput *input, const char *path) {
     input->announce = true;
     input->active = false;
     input->physical = physical;
+    input->logical = 0;
+    SDL_AtomicSet(&input->answered, 0);
     SDL_AtomicSet(&input->stopping, 0);
     input->thread = SDL_CreateThread(cec_thread, "fos-cec", input);
     if (!input->thread) goto fail;

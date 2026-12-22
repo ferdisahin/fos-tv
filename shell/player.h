@@ -79,10 +79,16 @@ typedef struct {
     int volume;
     bool muted;
     Uint64 last_query;
+    bool ticked;     /* Only the position changed. */
+    double last_moment;
+    double pace;     /* Seconds between two pictures. */
+    int skipped;
+    double upload_ms;
 #ifdef FOS_HAVE_GSTREAMER
     GstElement *pipeline;
     GstElement *sink;
     GstElement *text_sink;
+    GstSample *arrived; /* A picture that is due now. */
     GstBus *bus;
 #endif
 } Player;
@@ -96,6 +102,10 @@ static char player_stream_agent[256];
 
 static void player_stop(Player *player) {
 #ifdef FOS_HAVE_GSTREAMER
+    if (player->frames > 0)
+        fprintf(stderr, "FOS_PLAYBACK pictures=%d skipped=%d fps=%.3f size=%dx%d upload_ms=%.1f\n", player->frames, player->skipped,
+                player->pace > 0 ? 1 / player->pace : 0, player->width, player->height, player->upload_ms / player->frames);
+    if (player->arrived) gst_sample_unref(player->arrived);
     if (player->pipeline) gst_element_set_state(player->pipeline, GST_STATE_NULL);
     if (player->bus) gst_object_unref(player->bus);
     if (player->sink) gst_object_unref(player->sink);
@@ -668,6 +678,7 @@ static bool player_sample(Player *player, SDL_Renderer *renderer, GstSample *sam
     int par_n = GST_VIDEO_INFO_PAR_N(&info), par_d = GST_VIDEO_INFO_PAR_D(&info);
     player->aspect = (double)width / height * (par_n > 0 && par_d > 0 ? (double)par_n / par_d : 1.0);
     bool ok = false;
+    Uint64 begin = SDL_GetPerformanceCounter();
     if (player->texture && format == GST_VIDEO_FORMAT_NV12) {
         ok = SDL_UpdateNVTexture(player->texture, NULL,
             GST_VIDEO_FRAME_PLANE_DATA(&frame, 0), GST_VIDEO_FRAME_PLANE_STRIDE(&frame, 0),
@@ -679,15 +690,38 @@ static bool player_sample(Player *player, SDL_Renderer *renderer, GstSample *sam
             GST_VIDEO_FRAME_PLANE_DATA(&frame, 2), GST_VIDEO_FRAME_PLANE_STRIDE(&frame, 2)) == 0;
     }
     gst_video_frame_unmap(&frame);
+    player->upload_ms += (double)(SDL_GetPerformanceCounter() - begin) * 1000.0 / SDL_GetPerformanceFrequency();
     const GstSegment *segment = gst_sample_get_segment(sample);
     if (segment && segment->format == GST_FORMAT_TIME && GST_BUFFER_PTS_IS_VALID(buffer)) {
         GstClockTime moment = gst_segment_to_stream_time(segment, GST_FORMAT_TIME, GST_BUFFER_PTS(buffer));
         if (GST_CLOCK_TIME_IS_VALID(moment)) player->clock = (double)moment / GST_SECOND;
+        /* Count the pictures that came too late to be shown. */
+        double step = player->clock - player->last_moment;
+        if (step > 0.004 && step < 1) {
+            if (player->pace <= 0 || step < player->pace * 0.9) player->pace = step;
+            else if (step < player->pace * 1.1) player->pace += (step - player->pace) * 0.05;
+            else player->skipped += (int)(step / player->pace + 0.5) - 1;
+        }
+        player->last_moment = player->clock;
     }
     if (ok) ++player->frames;
     return ok;
 }
 #endif
+
+/* Sleep until the next picture is due, so that it is shown at once. Returns false when there is nothing to wait for. */
+static bool player_wait(Player *player, int milliseconds) {
+#ifdef FOS_HAVE_GSTREAMER
+    if (!player->active || player->failed || player->paused || player->direct || player->buffering || !player->sink || !player->frames) return false;
+    if (player->arrived) return true;
+    player->arrived = gst_app_sink_try_pull_sample(GST_APP_SINK(player->sink), (GstClockTime)milliseconds * GST_MSECOND);
+    return player->arrived || !gst_app_sink_is_eos(GST_APP_SINK(player->sink));
+#else
+    (void)player;
+    (void)milliseconds;
+    return false;
+#endif
+}
 
 static bool player_poll(Player *player, SDL_Renderer *renderer) {
     if (!player->active || player->failed) return false;
@@ -761,9 +795,10 @@ static bool player_poll(Player *player, SDL_Renderer *renderer) {
     }
 
     if (!player->failed && player->sink && !player->direct) {
-        GstSample *sample = player->paused && player->seeking ?
+        GstSample *sample = player->arrived ? player->arrived : player->paused && player->seeking ?
             gst_app_sink_try_pull_preroll(GST_APP_SINK(player->sink), 0) :
             gst_app_sink_try_pull_sample(GST_APP_SINK(player->sink), 0);
+        player->arrived = NULL;
         if (sample) {
             if (!player->decoder[0]) player_refresh_decoder(player);
             changed = player_sample(player, renderer, sample) || changed;
@@ -802,7 +837,7 @@ static bool player_poll(Player *player, SDL_Renderer *renderer) {
         if (gst_element_query_duration(player->pipeline, GST_FORMAT_TIME, &value) && value >= 0)
             player->duration = (double)value / GST_SECOND;
         player->last_query = now;
-        changed = changed || previous_position != player->position || previous_duration != player->duration;
+        player->ticked = previous_position != player->position || previous_duration != player->duration;
     }
     return changed;
 #else

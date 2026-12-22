@@ -68,6 +68,12 @@ remote_allowed() {
     [ -f /var/lib/fos/dev/enabled ] && [ -s /var/lib/fos/dev/vnc.pass ]
 }
 
+start_server() {
+    if [ -n "$server" ] && kill -0 "$server" 2>/dev/null; then return 0; fi
+    /usr/bin/fos-remote-server 5902 /var/lib/fos/dev/vnc.pass >> /run/fos-remote.log 2>&1 &
+    server=$!
+}
+
 while :; do
     connected=
     for status in /sys/class/drm/card*-HDMI-A-*/status; do
@@ -78,16 +84,14 @@ while :; do
     done
     active_mode=
     if remote_allowed && { [ "$mode" = remote ] || { [ "$mode" = auto ] && [ -z "$connected" ]; }; }; then
-        if [ -z "$server" ] || ! kill -0 "$server" 2>/dev/null; then
-            /usr/bin/fos-remote-server 5902 /var/lib/fos/dev/vnc.pass >> /run/fos-remote.log 2>&1 &
-            server=$!
-        fi
+        start_server
         active_mode=remote
         log FOS_DISPLAY_REMOTE
         /usr/bin/fos-shell --remote >> "$shell_log" 2>&1 &
         child=$!
     elif [ -n "$connected" ] && [ "$mode" != remote ]; then
-        if [ -n "$server" ]; then kill "$server" 2>/dev/null || true; server=; fi
+        # The remote display shows a copy of the TV.
+        if remote_allowed; then start_server; export FOS_MIRROR=1; else unset FOS_MIRROR; fi
         active_mode=hdmi
         connector=$(basename "$(dirname "$connected")")
         card=${connector%%-*}
@@ -116,6 +120,15 @@ while :; do
             boot_recorded=1
         fi
         if [ "$active_mode" = hdmi ] && [ "$(cat "$connected" 2>/dev/null || true)" != connected ]; then
+            # A TV drops the connection for a moment when it changes its input or turns on.
+            for n in 1 2 3 4 5; do
+                sleep 1
+                [ "$(cat "$connected" 2>/dev/null || true)" != connected ] || break
+            done
+            if [ "$(cat "$connected" 2>/dev/null || true)" = connected ]; then
+                log FOS_HDMI_RETURNED
+                continue
+            fi
             log FOS_HDMI_DISCONNECTED
             stop_child
             disconnected=1
@@ -131,6 +144,8 @@ while :; do
         if [ -n "$server" ] && ! kill -0 "$server" 2>/dev/null; then
             log FOS_REMOTE_SERVER_EXIT
             server=
+            # Never interrupt the TV for the remote display.
+            if [ "$active_mode" = hdmi ]; then continue; fi
             stop_child
             break
         fi

@@ -25,9 +25,11 @@ Here is what I have running on the Pi so far.
 - Automatic, light, and standard performance modes with persistent settings.
 - Real system, memory, temperature, network, and storage information.
 - A local file browser and video playback with pause and seek controls.
-- A native remote display that sends frames directly from FOS over VNC through an SSH tunnel.
+- A native remote display that sends frames directly from FOS over VNC through an SSH tunnel. With a TV connected it shows a copy of the TV.
 - Physical HDMI output, USB keyboard navigation and safe power controls.
-- Support for the TV's own remote over HDMI-CEC. It has been tested against a simulated TV only.
+- Support for the TV's own remote over HDMI-CEC. It has been tested against a simulated TV only; the first real TV refused all messages. *Ayarlar > Görüntü* shows whether the TV answers.
+- Output at 1080 lines and 60 Hz on a TV, with pictures shown at the moment they are due.
+- Sounds for keys in the menus, which can be switched off.
 - Persistent volume, automatic network time synchronization, read-only USB media mounting and authenticated remote runtime updates.
 
 The headless display uses a shared framebuffer. The renderer and the remote display server are separate processes, which means I can restart the shell after changing the code without closing the Mac's live connection.
@@ -100,7 +102,7 @@ sudo apt-get install build-essential pkg-config \
   libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
   gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
   gstreamer1.0-plugins-bad gstreamer1.0-libav gstreamer1.0-alsa \
-  glib-networking ca-certificates zlib1g-dev libvncserver-dev libdbus-1-dev
+  glib-networking ca-certificates zlib1g-dev libvncserver-dev libdbus-1-dev libasound2-dev
 
 make
 make test
@@ -183,7 +185,7 @@ The resulting image is `/path/to/output/images/sdcard.img`. A separate media-ena
 
 ## Next on the list
 
-- Verify the 0.8 interface, films and live TV on a physical HDMI display. It has been tested on the Pi through the remote display so far.
+- Verify live TV on a physical HDMI display. The interface and films run on a 4K TV.
 - Measure complete cold-boot time from power-on and validate physical HDMI audio and CEC key reception.
 - Verify Wi-Fi association and Bluetooth pairing with real networks and devices. Scanning works on the Pi; joining and pairing have only been tested against simulated services.
 - Verify actual USB hotplug.

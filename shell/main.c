@@ -17,6 +17,7 @@
 #include "player.h"
 #include "remote_client.h"
 #include "cec_input.h"
+#include "sounds.h"
 #include "art.h"
 #include "catalog.h"
 #include "wifi.h"
@@ -199,6 +200,7 @@ typedef struct {
     int backdrop;
     int clock12;
     int resume;
+    int sounds; /* Play a sound for keys in the menus. */
     int web; /* Look up films on the web. */
     int zone;
     char name[48];
@@ -256,6 +258,7 @@ typedef struct {
     SDL_Renderer *renderer;
     RemoteDisplay remote;
     CecInput cec;
+    Sounds sounds;
     TTF_Font *fonts[FONT_COUNT];
     TTF_Font *fallbacks[FONT_COUNT];
     SDL_RendererInfo info;
@@ -411,11 +414,7 @@ static bool handle_key(Shell *shell, SDL_Keycode key);
 #include "live_ui.h"
 #include "film_ui.h"
 
-static void draw(Shell *shell, const char *snapshot) {
-    Uint64 begin = SDL_GetPerformanceCounter();
-    SDL_Renderer *renderer = shell->renderer;
-    if (shell->page == PAGE_SETTINGS && !shell->player.active) settings_build(shell);
-    motion_step(shell, !shell->animating || shell->lite || shell->self_test);
+static void draw_screen(Shell *shell) {
     if (shell->saver) draw_saver(shell);
     else if (shell->player.active) draw_player(shell);
     else draw_page(shell);
@@ -423,6 +422,38 @@ static void draw(Shell *shell, const char *snapshot) {
         if (shell->dialog.kind) draw_dialog(shell);
         draw_notice(shell);
     }
+}
+
+static bool mirror_due(Shell *shell) {
+    RemoteDisplay *remote = &shell->remote;
+    /* Reading the picture back takes time, so leave more room for a film. */
+    return remote->pending && remote_watched(remote) && SDL_GetTicks64() - remote->copied_at >= (shell->player.active ? 200 : 66);
+}
+
+/* Draw the picture of the TV once more at the size of the remote display. */
+static void mirror_draw(Shell *shell) {
+    RemoteDisplay *remote = &shell->remote;
+    SDL_Surface *surface = remote->surface;
+    Uint64 begin = SDL_GetTicks64();
+    if (!remote->copy) remote->copy = SDL_CreateTexture(shell->renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, UI_WIDTH, UI_HEIGHT);
+    remote->pending = false;
+    remote->copied_at = begin;
+    if (!remote->copy || SDL_SetRenderTarget(shell->renderer, remote->copy) != 0) return;
+    draw_screen(shell);
+    bool read = SDL_RenderReadPixels(shell->renderer, NULL, surface->format->format, surface->pixels, surface->pitch) == 0;
+    SDL_SetRenderTarget(shell->renderer, NULL);
+    if (read) remote_publish(remote);
+    static bool reported;
+    if (!reported) fprintf(stderr, "FOS_MIRROR copied=%s ms=%llu\n", read ? "yes" : "no", (unsigned long long)(SDL_GetTicks64() - begin));
+    reported = true;
+}
+
+static void draw(Shell *shell, const char *snapshot) {
+    Uint64 begin = SDL_GetPerformanceCounter();
+    SDL_Renderer *renderer = shell->renderer;
+    if (shell->page == PAGE_SETTINGS && !shell->player.active) settings_build(shell);
+    motion_step(shell, !shell->animating || shell->lite || shell->self_test);
+    draw_screen(shell);
 
     if (snapshot) {
         SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, UI_WIDTH, UI_HEIGHT, 32, SDL_PIXELFORMAT_ARGB8888);
@@ -433,7 +464,8 @@ static void draw(Shell *shell, const char *snapshot) {
         }
     }
     SDL_RenderPresent(renderer);
-    remote_publish(&shell->remote);
+    if (shell->remote.mirror) shell->remote.pending = true;
+    else remote_publish(&shell->remote);
     shell->last_frame_ms = (double)(SDL_GetPerformanceCounter() - begin) * 1000.0 / SDL_GetPerformanceFrequency();
     if (shell->animating && !shell->player.active && shell->preference == PERFORMANCE_AUTO) {
         if (shell->last_frame_ms > 30.0) ++shell->slow_frames;
@@ -496,6 +528,7 @@ static void playback_stop(Shell *shell) {
 
 /* Choose the audio output. Returns true if there is none. */
 static bool playback_silent(Shell *shell) {
+    sounds_hold(&shell->sounds, true);
     const char *virtual_display = SDL_getenv("FOS_FORCE_SOFTWARE");
     const BluetoothDevice *speaker = active_speaker(shell);
     if (speaker) {
@@ -504,6 +537,20 @@ static bool playback_silent(Shell *shell) {
     }
     player_audio_device[0] = '\0';
     return shell->remote.enabled || (virtual_display && strcmp(virtual_display, "1") == 0);
+}
+
+/* What the key did, as a sound. */
+static SoundKind key_sound(SDL_Keycode key, bool changed) {
+    if (is_enter(key)) return changed ? SOUND_SELECT : SOUND_EDGE;
+    if (key == SDLK_ESCAPE || key == SDLK_BACKSPACE) return changed ? SOUND_BACK : SOUND_EDGE;
+    if (key == SDLK_LEFT || key == SDLK_RIGHT || key == SDLK_UP || key == SDLK_DOWN || key == SDLK_PAGEUP || key == SDLK_PAGEDOWN || key == SDLK_TAB)
+        return changed ? SOUND_MOVE : SOUND_EDGE;
+    return key == SDLK_HOME && changed ? SOUND_BACK : SOUND_NONE;
+}
+
+static bool controls_visible(Shell *shell) {
+    Player *player = &shell->player;
+    return player->direct || player->failed || player->paused || player->finished || !player->texture || SDL_GetTicks64() < shell->player_controls_until;
 }
 
 static void playback_start(Shell *shell, const char *path, const char *title, bool video, uint64_t key) {
@@ -714,6 +761,15 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
     return true;
 }
 
+/* The 1080-line mode with the highest rate up to 60 pictures per second. */
+static bool display_smooth(SDL_DisplayMode *best) {
+    SDL_DisplayMode mode;
+    best->refresh_rate = 0;
+    for (int i = 0; i < SDL_GetNumDisplayModes(0); ++i)
+        if (SDL_GetDisplayMode(0, i, &mode) == 0 && mode.w == 1920 && mode.h == 1080 && mode.refresh_rate <= 60 && mode.refresh_rate > best->refresh_rate) *best = mode;
+    return best->refresh_rate >= 50;
+}
+
 static int init(Shell *shell, bool self_test, bool remote_mode) {
     shell->remote.frame_fd = shell->remote.input_fd = shell->remote.lock_fd = -1;
     shell->cec.fd = -1;
@@ -743,8 +799,17 @@ static int init(Shell *shell, bool self_test, bool remote_mode) {
         shell->renderer = SDL_CreateSoftwareRenderer(shell->remote.surface);
     } else {
         Uint32 flags = self_test ? SDL_WINDOW_HIDDEN : SDL_WINDOW_FULLSCREEN_DESKTOP;
-        shell->window = SDL_CreateWindow("FOS TV", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, UI_WIDTH, UI_HEIGHT, flags);
+        /* 4K runs at 30 pictures per second here, which makes films and menus uneven. */
+        SDL_DisplayMode wanted;
+        const char *driver = SDL_GetCurrentVideoDriver();
+        bool smooth = !self_test && driver && strcmp(driver, "KMSDRM") == 0 && display_smooth(&wanted);
+        if (smooth) flags = SDL_WINDOW_FULLSCREEN;
+        shell->window = SDL_CreateWindow("FOS TV", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, smooth ? wanted.w : UI_WIDTH, smooth ? wanted.h : UI_HEIGHT, flags);
         if (!shell->window) return 1;
+        if (smooth) {
+            if (SDL_SetWindowDisplayMode(shell->window, &wanted) != 0) fprintf(stderr, "FOS_DISPLAY_MODE %s\n", SDL_GetError());
+            fprintf(stderr, "FOS_DISPLAY_MODE %dx%d %d Hz\n", wanted.w, wanted.h, wanted.refresh_rate);
+        }
         const char *force_software = SDL_getenv("FOS_FORCE_SOFTWARE");
         if (self_test || (force_software && strcmp(force_software, "1") == 0)) {
             shell->renderer = SDL_CreateRenderer(shell->window, -1, SDL_RENDERER_SOFTWARE);
@@ -767,16 +832,25 @@ static int init(Shell *shell, bool self_test, bool remote_mode) {
     apply_profile(shell);
     SDL_RenderSetLogicalSize(shell->renderer, UI_WIDTH, UI_HEIGHT);
     if (!shell->remote.enabled) SDL_ShowCursor(SDL_DISABLE);
+    const char *mirror = getenv("FOS_MIRROR");
+    if (!self_test && !remote_mode && mirror && strcmp(mirror, "1") == 0) {
+        if (remote_open(&shell->remote)) {
+            shell->remote.enabled = false; /* The TV stays the display. */
+            shell->remote.mirror = true;
+        } else fprintf(stderr, "FOS_MIRROR_UNAVAILABLE\n");
+    }
     if (!self_test && !remote_mode) {
         const char *cec_device = getenv("FOS_CEC_DEVICE");
         if (cec_device && *cec_device && !cec_start(&shell->cec, cec_device))
             fprintf(stderr, "FOS_CEC_UNAVAILABLE device=%s\n", cec_device);
+        sounds_start(&shell->sounds, getenv("FOS_ALSA_DEVICE"));
     }
     return 0;
 }
 
 static void cleanup(Shell *shell) {
     cec_stop(&shell->cec);
+    sounds_stop(&shell->sounds);
     shares_close(&shell->shares);
     live_stop(&shell->live);
     tv_free(shell);
@@ -792,6 +866,7 @@ static void cleanup(Shell *shell) {
         if (shell->fallbacks[i]) TTF_CloseFont(shell->fallbacks[i]);
     }
     art_close(&shell->art);
+    if (shell->remote.copy) SDL_DestroyTexture(shell->remote.copy);
     if (shell->renderer) SDL_DestroyRenderer(shell->renderer);
     if (shell->window) SDL_DestroyWindow(shell->window);
     remote_close(&shell->remote);
@@ -1122,12 +1197,21 @@ int main(int argc, char **argv) {
             if (playing) step = shell.player.failed ? 1000 : shell.player.paused ? 250 : shell.tv.playing && !shell.tv.steady ? 40 :
                                       shell.last_frame_ms < 11.0 ? 12 - (int)shell.last_frame_ms : 1;
             if (wait > step) wait = step;
-            if (shell.remote.enabled) {
+            bool waited = false;
+            if (playing && wait > 0) {
+                /* Wait for the next picture instead of a timer. Otherwise it is shown at uneven moments. */
+                received = SDL_PollEvent(&event) != 0 || ((shell.remote.enabled || shell.remote.mirror) && remote_wait(&shell.remote, &event, 0));
+                waited = !received && player_wait(&shell.player, wait > 15 ? wait : 15);
+            }
+            if (received || waited) {
+            } else if (shell.remote.enabled) {
                 received = SDL_PollEvent(&event) != 0;
                 if (!received) received = remote_wait(&shell.remote, &event, wait);
                 if (!received) received = SDL_PollEvent(&event) != 0;
             } else {
-                received = SDL_WaitEventTimeout(&event, wait);
+                if (shell.remote.mirror) received = remote_wait(&shell.remote, &event, 0);
+                if (remote_watched(&shell.remote) && wait > 40) wait = 40; /* Also listen for the keys of the viewer. */
+                if (!received) received = SDL_WaitEventTimeout(&event, wait);
             }
             if (tv_sync(&shell) && shell.page == PAGE_TV) redraw = true;
             if (services_sync(&shell)) redraw = shell.page == PAGE_SETTINGS || shell.notice[0] || shell.dialog.kind;
@@ -1135,7 +1219,7 @@ int main(int argc, char **argv) {
                 shell.notice[0] = '\0';
                 redraw = true;
             }
-            if (received || playing || shell.animating || redraw) break;
+            if (received || playing || shell.animating || redraw || mirror_due(&shell)) break;
             if (shares_tick(&shell.shares)) {
                 share_form_follow(&shell);
                 if (shell.page == PAGE_SETTINGS) redraw = true;
@@ -1164,7 +1248,10 @@ int main(int argc, char **argv) {
                     shell.saver = false;
                     redraw = true;
                 } else if (event.type == SDL_KEYDOWN) {
-                    redraw = handle_key(&shell, event.key.keysym.sym) || redraw;
+                    bool menus = !shell.player.active, changed = handle_key(&shell, event.key.keysym.sym);
+                    if (menus && !shell.player.active && shell.options.sounds && !shell.muted)
+                        sounds_play(&shell.sounds, key_sound(event.key.keysym.sym, changed), shell.volume);
+                    redraw = changed || redraw;
                 } else if (shell.dialog.kind == DIALOG_KEYBOARD) {
                     keyboard_type(&shell.dialog, event.text.text);
                     /* After typing on a real keyboard, Enter confirms. */
@@ -1179,10 +1266,14 @@ int main(int argc, char **argv) {
             else if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_EXPOSED) redraw = true;
         }
         if (shell.player.active) {
+            shell.player.ticked = false;
             redraw = player_poll(&shell.player, shell.renderer) || redraw;
+            /* The position is only worth a picture while it is on the screen. */
+            redraw = redraw || (shell.player.ticked && controls_visible(&shell));
             redraw = playback_tick(&shell) || redraw;
             redraw = tv_tick(&shell) || redraw;
         }
+        if (playing && !shell.player.active) sounds_hold(&shell.sounds, false);
         Uint64 now = SDL_GetTicks64();
         if (saver_due(&shell)) {
             shell.saver = true;
@@ -1219,6 +1310,7 @@ int main(int argc, char **argv) {
             if (previous != shell.lite || online != (shell.system.interface_name[0] != '\0')) redraw = true;
         }
         if (shell.running && (redraw || (shell.animating && !shell.player.active))) draw(&shell, NULL);
+        if (shell.running && mirror_due(&shell)) mirror_draw(&shell);
     }
     if (shell.player.active) note_position(&shell);
     int result = shell.power_request;

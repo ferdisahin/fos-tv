@@ -16,7 +16,7 @@ enum {
     SET_SAVER, SET_BACKDROP, SET_PERFORMANCE, SET_NAME, SET_ZONE, SET_CLOCK, SET_RESUME, SET_CLEAR_HISTORY,
     SET_CLEAR_PICTURES, SET_RESET, SET_SLEEP, SET_POWEROFF, SET_RESTART, SET_SECRET, SET_PAIRING,
     SET_LIVE_SEARCH, SET_LIVE_CHANNEL, SET_LIVE_VIEW, SET_LIVE_LISTS, SET_LIVE_SOURCE, SET_LIVE_FILE, SET_LIVE_ADDRESS, SET_LIVE_GUIDE,
-    SET_FILM_SEARCH, SET_FILM_NAME, SET_SHARE_ADDRESS, SET_SHARE_FOLDER, SET_SHARE_USER, SET_SHARE_PASSWORD, SET_SHARE, SET_SHARE_FORM, SET_WEB
+    SET_FILM_SEARCH, SET_FILM_NAME, SET_SHARE_ADDRESS, SET_SHARE_FOLDER, SET_SHARE_USER, SET_SHARE_PASSWORD, SET_SHARE, SET_SHARE_FORM, SET_WEB, SET_SOUNDS
 };
 
 static const SDL_Color quiet_ink = {88, 88, 96, 255};
@@ -63,6 +63,7 @@ static void options_load(Shell *shell) {
     options->clock12 = settings_number("clock12", 0, 0, 1);
     options->resume = settings_number("resume_row", 1, 0, 1);
     options->web = settings_number("film_web", 1, 0, 1);
+    options->sounds = settings_number("key_sounds", 1, 0, 1);
     options->zone = settings_number("zone", -1, 0, COUNT_OF(zones) - 1);
     if (!settings_text("device_name", options->name, sizeof(options->name)))
         snprintf(options->name, sizeof(options->name), "FOS TV");
@@ -209,6 +210,7 @@ static void build_sound(Shell *shell) {
     snprintf(value, sizeof(value), "%%%d", shell->volume);
     item_add(shell, ITEM_SLIDER, SET_VOLUME, ICON_SPEAKER, "Ses Düzeyi", value)->level = shell->volume;
     item_add(shell, ITEM_TOGGLE, SET_MUTE, ICON_SPEAKER, "Sessiz", NULL)->on = shell->muted;
+    item_add(shell, ITEM_TOGGLE, SET_SOUNDS, ICON_KEYBOARD, "Tuş Sesleri", NULL)->on = shell->options.sounds;
     const char *output = "Televizyon (HDMI)";
     bool waiting = shell->options.speaker[0] && !active_speaker(shell);
     for (int i = 0; i < shell->bluetooth_view.count; ++i)
@@ -245,6 +247,11 @@ static void build_display(Shell *shell) {
     snprintf(value, sizeof(value), "%d × %d", width, height);
     item_add(shell, ITEM_INFO, 0, ICON_DISPLAY, "Çözünürlük", value);
     item_add(shell, ITEM_INFO, 0, ICON_TV, "Çıkış", shell->remote.enabled ? "Uzak ekran" : display_driver(shell));
+    if (shell->cec.fd >= 0) {
+        bool heard = SDL_AtomicGet(&shell->cec.answered) > 0;
+        item_add(shell, ITEM_INFO, 0, ICON_TV, "TV Kumandası (HDMI-CEC)", heard ? "Bağlı" : "TV yanıt vermiyor");
+        if (!heard) item_add(shell, ITEM_NOTE, 0, 0, "Televizyonun ayarlarından HDMI-CEC özelliğini aç. Adı markaya göre değişir: T-Link, Anynet+, Simplink…", NULL);
+    }
 }
 
 static void build_general(Shell *shell) {
@@ -742,6 +749,10 @@ static void item_activate(Shell *shell, const Item *item) {
             option_save(shell, "resume_row", options->resume);
             refresh_continued(shell);
             break;
+        case SET_SOUNDS:
+            options->sounds = !options->sounds;
+            option_save(shell, "key_sounds", options->sounds);
+            break;
         case SET_WEB:
             options->web = !options->web;
             option_save(shell, "film_web", options->web);
@@ -783,7 +794,7 @@ static void item_activate(Shell *shell, const Item *item) {
 
 static void settings_reset(Shell *shell) {
     static const char *names[] = {"performance", "volume", "screensaver", "backdrop", "clock12", "resume_row", "zone", "device_name", "audio_output",
-                                  "film_web", "sound_language", "subtitle_language", "subtitle_size"};
+                                  "film_web", "key_sounds", "sound_language", "subtitle_language", "subtitle_size"};
     char directory[PATH_MAX], path[PATH_MAX];
     if (!settings_directory(directory, sizeof(directory), false)) return;
     for (int i = 0; i < COUNT_OF(names); ++i)

@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "remote_protocol.h"
 
 typedef struct {
@@ -168,7 +169,18 @@ int main(int argc, char **argv) {
     }
     if (running) printf("FOS_REMOTE_READY 127.0.0.1:%ld %dx%d\n", port, FOS_REMOTE_WIDTH, FOS_REMOTE_HEIGHT);
     fflush(stdout);
+    struct sockaddr_un shell = {.sun_family = AF_UNIX};
+    snprintf(shell.sun_path, sizeof(shell.sun_path), "%s", server.paths.input);
+    time_t reported = 0;
     while (running && rfbIsActive(screen)) {
+        /* Tell the shell that somebody is watching. */
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        if (screen->clientHead && now.tv_sec != reported) {
+            const uint32_t viewer = 0;
+            sendto(server.input_fd, &viewer, sizeof(viewer), MSG_DONTWAIT, (struct sockaddr *)&shell, sizeof(shell));
+            reported = now.tv_sec;
+        }
         update_frame(&server, screen);
         rfbProcessEvents(screen, 16000);
     }

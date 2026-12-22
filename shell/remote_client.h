@@ -14,8 +14,20 @@ typedef struct {
     int lock_fd;
     bool owns_input;
     bool enabled;
+    /* On a TV the same picture is copied for a viewer, and only while one is connected. */
+    bool mirror;
+    bool pending;
+    Uint64 viewer_at;
+    Uint64 copied_at;
+    SDL_Texture *copy;
     bool typing; /* Deliver characters as text instead of shortcuts. */
 } RemoteDisplay;
+
+#define REMOTE_VIEWER_MS 3000 /* The server reports a viewer every second. */
+
+static bool remote_watched(const RemoteDisplay *remote) {
+    return remote->mirror && remote->viewer_at && SDL_GetTicks64() - remote->viewer_at < REMOTE_VIEWER_MS;
+}
 
 static void remote_close(RemoteDisplay *remote) {
     if (remote->surface) SDL_FreeSurface(remote->surface);
@@ -27,7 +39,7 @@ static void remote_close(RemoteDisplay *remote) {
     remote->surface = NULL;
     remote->frame = NULL;
     remote->input_fd = remote->frame_fd = remote->lock_fd = -1;
-    remote->enabled = remote->owns_input = false;
+    remote->enabled = remote->owns_input = remote->mirror = false;
 }
 
 static bool remote_open(RemoteDisplay *remote) {
@@ -75,7 +87,7 @@ fail:
 }
 
 static void remote_publish(RemoteDisplay *remote) {
-    if (!remote->enabled || flock(remote->frame_fd, LOCK_EX) != 0) return;
+    if ((!remote->enabled && !remote->mirror) || flock(remote->frame_fd, LOCK_EX) != 0) return;
     if (SDL_MUSTLOCK(remote->surface) && SDL_LockSurface(remote->surface) != 0) {
         flock(remote->frame_fd, LOCK_UN);
         return;
@@ -117,6 +129,11 @@ static bool remote_wait(RemoteDisplay *remote, SDL_Event *event, int timeout) {
     uint32_t keysym;
     ssize_t length = recv(remote->input_fd, &keysym, sizeof(keysym), 0);
     if (length != sizeof(keysym)) return false;
+    if (keysym == 0) {
+        if (remote->mirror && !remote_watched(remote)) remote->pending = true;
+        remote->viewer_at = SDL_GetTicks64();
+        return false;
+    }
     if (remote->typing && keysym >= 0x20 && keysym < 0x7f) {
         memset(event, 0, sizeof(*event));
         event->type = SDL_TEXTINPUT;
