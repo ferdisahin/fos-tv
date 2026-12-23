@@ -136,10 +136,7 @@ static void draw_setup(Shell *shell) {
         about = T("USB belleğini takabilir, bilgisayarındaki bir klasörü de ekleyebilirsin.");
     }
     art_backdrop(&shell->art, 0, 0.45f, 1);
-    art_icon(&shell->art, ICON_PLAY, SETUP_X - 4, 70, 40, amber, 1);
-    float x = SETUP_X + 44;
-    x += text(shell, FONT_TITLE, "fos", x, 90, 0, 0, white, 1);
-    text(shell, FONT_CLOCK, "TV", x + 8, 92, 0, 0, soft, 1);
+    draw_brand(shell, SETUP_X, 92, 52);
 
     /* Long titles take two lines. */
     int lines = text_width(shell, FONT_TITLE, title) > SETUP_W ? 2 : 1;

@@ -523,7 +523,7 @@ static void draw_settings(Shell *shell) {
     /* The German word is too long for the large letters. */
     const char *title = T("Ayarlar");
     text(shell, text_width(shell, FONT_HERO, title) > SIDE_X - PAGE_X - 24 ? FONT_TITLE : FONT_HERO, title, PAGE_X - 2, 142, 0, 0, white, 1);
-    text(shell, FONT_BODY, shell->options.name, PAGE_X + 3, 192, 0, 270, soft, 1);
+    if (strcmp(shell->options.name, "FOS TV") != 0) text(shell, FONT_BODY, shell->options.name, PAGE_X + 3, 192, 0, 270, soft, 1);
     float marker = shell->list_y.value;
     bool focused = shell->row > 0 && !shell->item_focus;
     if (focused) panel(shell, PAGE_X, marker, 276, 46, 14, 1, 0, 1);

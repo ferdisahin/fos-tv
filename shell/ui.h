@@ -468,6 +468,21 @@ static void clock_text(const Shell *shell, char *value, size_t size) {
     time_text(shell, time(NULL), value, size);
 }
 
+/* The name of the system, the same on every page: a sunrise plate with a play sign, then the two words. Returns its width. */
+static float draw_brand(Shell *shell, float x, float middle, float size) {
+    static const SDL_Color top = {255, 190, 92, 255}, bottom = {238, 84, 58, 255}, shine = {255, 255, 255, 70};
+    bool large = size > 40;
+    int plate = (int)size, radius = (int)(size * 0.3f);
+    float y = middle - size / 2, left = x;
+    art_shape(&shell->art, SPRITE_PANEL, x, y, plate, plate, radius, top, bottom, 0, 1);
+    art_shape(&shell->art, SPRITE_RING, x, y, plate, plate, radius, shine, shine, 0, 0.35f);
+    art_icon(&shell->art, ICON_PLAY, x + size * 0.21f, y + size * 0.2f, (int)(size * 0.6f), white, 1);
+    x += size + size * 0.32f;
+    x += text(shell, large ? FONT_HERO : FONT_LABEL, "fos", x, middle - 1, 0, 0, white, 1) + size * 0.2f;
+    x += text(shell, large ? FONT_TITLE : FONT_CLOCK, "TV", x, middle + (large ? 5.5f : 0.5f), 0, 0, (SDL_Color){255, 176, 96, 255}, 1);
+    return x - left;
+}
+
 /* Navigation bar */
 
 static void draw_nav(Shell *shell) {
@@ -479,10 +494,10 @@ static void draw_nav(Shell *shell) {
     if (shell->page == PAGE_FILMS && shell->film.open) {
         /* A film has the screen for itself. */
         art_icon(art, ICON_BACK, PAGE_X - 6, 29, 24, white, 1);
-        text(shell, FONT_LABEL, "fos", PAGE_X + 30, 40, 0, 0, white, 1);
+        draw_brand(shell, PAGE_X + 34, 41, 32);
         return;
     }
-    text(shell, FONT_LABEL, "fos", x, 40, 0, 0, white, 1);
+    draw_brand(shell, x, 41, 32);
     float focus = shell->row == 0 ? shell->old_row == 0 ? 1 : shell->focus_ease : shell->old_row == 0 ? 1 - shell->focus_ease : 0;
     int here = tab_of(shell->page), count = TAB_COUNT + listening(shell), current = shell->row == 0 ? shell->columns[0] : here;
     if (focus > 0.01f) {
