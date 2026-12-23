@@ -54,14 +54,14 @@ The headless display uses a shared framebuffer. The renderer and the remote disp
 <table>
   <tr>
     <td><img src="docs/screenshots/fos-0.9.5-film.png" alt="Page of a film with its cast"><br><sub>A film with its cast, shown with made-up names and drawn pictures</sub></td>
-    <td><img src="docs/screenshots/fos-0.9.6-store.png" alt="The page of apps with the store"><br><sub>Apps and the store</sub></td>
+    <td><img src="docs/screenshots/fos-0.9.7-store.png" alt="The page of apps with the store"><br><sub>Apps and the store</sub></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/fos-0.9.7-browser.png" alt="Start page of the browser with favourites"><br><sub>The browser, with a few favourites</sub></td>
-    <td><img src="docs/screenshots/fos-0.9.7-page.png" alt="A web page with a frame around the chosen film"><br><sub>Moving through a page, shown with a made-up site</sub></td>
+    <td><img src="docs/screenshots/fos-0.9.7-browser.png" alt="Start page of the browser with favourites"><br><sub>Start page of the browser</sub></td>
+    <td><img src="docs/screenshots/fos-0.9.7-page.png" alt="A web page with a frame around the chosen film"><br><sub>Moving through a page with the arrow keys</sub></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/fos-0.9.5-radio.png" alt="Rows of radio stations"><br><sub>Radio, shown with made-up stations</sub></td>
+    <td><img src="docs/screenshots/fos-0.9.7-radio.png" alt="Rows of radio stations"><br><sub>Radio</sub></td>
     <td><img src="docs/screenshots/fos-0.8-subtitles.png" alt="Subtitle and sound language settings over a film"><br><sub>Subtitle and sound language</sub></td>
   </tr>
   <tr>
@@ -69,8 +69,8 @@ The headless display uses a shared framebuffer. The renderer and the remote disp
     <td><img src="docs/screenshots/fos-0.9.7-wifi.png" alt="Wi-Fi settings on FOS TV"><br><sub>Wi-Fi settings, shown with made-up networks</sub></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/fos-0.7-live.png" alt="Channel list of FOS TV"><br><sub>Live TV, shown with made-up channels</sub></td>
-    <td><img src="docs/screenshots/fos-0.7-guide.png" alt="Programme information over a live channel"><br><sub>Programme information, shown with a test pattern</sub></td>
+    <td><img src="docs/screenshots/fos-0.9.7-live.png" alt="A live channel with its bar"><br><sub>Live TV</sub></td>
+    <td><img src="docs/screenshots/fos-0.9.7-radio-playing.png" alt="A radio station with the song it plays"><br><sub>A station with the song it plays</sub></td>
   </tr>
   <tr>
     <td><img src="docs/screenshots/fos-0.9.7-keyboard.png" alt="On-screen keyboard for a Wi-Fi password"><br><sub>On-screen keyboard</sub></td>
@@ -86,7 +86,7 @@ The headless display uses a shared framebuffer. The renderer and the remote disp
 
 ![A local H.264 test video playing in FOS TV](docs/screenshots/fos-0.5-playback.png)
 
-The screenshots come from the native FOS application running in its ARM64 build container.
+The pictures of the store, the radio, live TV, the browser and the system settings come from a Raspberry Pi 4. The others still come from the same application in its ARM64 build container, with made-up films, networks and devices.
 
 ## Fast on modest hardware
 
