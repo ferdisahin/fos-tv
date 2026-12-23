@@ -637,6 +637,29 @@ static const char *keyboard_layers[3][4] = {
     {"1234567890", "!\"#$%&'()*", "+,/:;<=>?[", "\\]^`{|}~@_"},
 };
 
+/* The row below them, for the fields that take more than plain letters. */
+static const char *keyboard_letters[3][KEYBOARD_COLUMNS] = {
+    {"ç", "ğ", "ı", "ö", "ş", "ü", "ä", "ß", "é", "ñ"},
+    {"Ç", "Ğ", "İ", "Ö", "Ş", "Ü", "Ä", "ẞ", "É", "Ñ"},
+    {"€", "£", "¥", "§", "°", "·", "…", "–", "«", "»"},
+};
+
+/* Wi-Fi passwords, codes and addresses of lists and computers are plain. */
+static bool keyboard_plain(const Dialog *dialog) {
+    return dialog->id == SET_SECRET || dialog->id == SET_PAIRING || dialog->id == SET_LIVE_ADDRESS || dialog->id == SET_LIVE_GUIDE ||
+           dialog->id == SET_SHARE_ADDRESS;
+}
+
+/* The rows of letters. The wide keys come after them. */
+static int keyboard_rows(const Dialog *dialog) {
+    return keyboard_plain(dialog) ? 4 : 5;
+}
+
+static void keyboard_label(const Dialog *dialog, int row, int column, char label[8]) {
+    if (row == 4) snprintf(label, 8, "%s", keyboard_letters[dialog->layer][column]);
+    else snprintf(label, 8, "%c", keyboard_layers[dialog->layer][row][column]);
+}
+
 static const char *keyboard_action(const Dialog *dialog, int action) {
     switch (action) {
         case 0: return dialog->layer == 1 ? "abc" : "ABC";
@@ -657,29 +680,32 @@ static void draw_dialog(Shell *shell) {
     static const SDL_Color sheet_top = {38, 38, 46, 255}, sheet_bottom = {26, 26, 32, 255};
     fill(shell->renderer, 0, 0, UI_WIDTH, UI_HEIGHT, (SDL_Color){0, 0, 0, 168});
     if (dialog->kind == DIALOG_KEYBOARD) {
-        const float x = 188, y = 118;
-        art_shape(&shell->art, SPRITE_PANEL, x, y, 904, 494, 24, sheet_top, sheet_bottom, 0, 1);
+        const int rows = keyboard_rows(dialog);
+        const float x = 188, y = rows > 4 ? 82 : 118;
+        art_shape(&shell->art, SPRITE_PANEL, x, y, 904, 246 + 62.0f * rows, 24, sheet_top, sheet_bottom, 0, 1);
         text(shell, FONT_CLOCK, dialog->title, x + 34, y + 38, 0, 836, white, 1);
         text(shell, FONT_SMALL, dialog->text, x + 34, y + 68, 0, 836, soft, 1);
         art_shape(&shell->art, SPRITE_PANEL, x + 32, y + 90, 840, 52, 12, (SDL_Color){14, 14, 18, 255}, (SDL_Color){14, 14, 18, 255}, 0, 1);
         char shown[sizeof(dialog->input) * 3 + 4] = "";
         size_t length = strlen(dialog->input), first = length > 58 ? length - 58 : 0;
-        if (dialog->secret && !dialog->reveal) for (size_t i = first; i < length; ++i) strcat(shown, "•");
+        while (first && ((unsigned char)dialog->input[first] & 0xc0) == 0x80) ++first; /* Not in the middle of a letter. */
+        if (dialog->secret && !dialog->reveal) for (size_t i = first; i < length; ++i) strcat(shown, ((unsigned char)dialog->input[i] & 0xc0) == 0x80 ? "" : "•");
         else snprintf(shown, sizeof(shown), "%s", dialog->input + first);
         float width = text(shell, FONT_BODY, shown, x + 50, y + 116, 0, 0, white, 1);
         fill(shell->renderer, (int)(x + 52 + width), (int)y + 104, 2, 24, amber);
-        for (int row = 0; row < 4; ++row)
+        for (int row = 0; row < rows; ++row)
             for (int column = 0; column < KEYBOARD_COLUMNS; ++column) {
                 float kx = x + 32 + 84.0f * column, ky = y + 160 + 62.0f * row;
                 bool current = dialog->row == row && dialog->column == column;
-                char label[2] = {keyboard_layers[dialog->layer][row][column], '\0'};
+                char label[8];
+                keyboard_label(dialog, row, column, label);
                 panel(shell, kx + 2, ky, 80, 54, 12, current ? 1 : 0, 0, 1);
                 text(shell, FONT_HEAD, label, kx + 42, ky + 27, 0.5f, 0, current ? ink : white, 1);
             }
         bool complete = (int)strlen(dialog->input) >= dialog->minimum;
         for (int i = 0; i < KEYBOARD_ACTIONS; ++i) {
-            float kx = x + 32 + 140.0f * i, ky = y + 416;
-            bool current = dialog->row == 4 && dialog->column == i;
+            float kx = x + 32 + 140.0f * i, ky = y + 168 + 62.0f * rows;
+            bool current = dialog->row == rows && dialog->column == i;
             panel(shell, kx + 2, ky, 136, 54, 12, current ? 1 : 0, 0, 1);
             text(shell, FONT_BODY, keyboard_action(dialog, i), kx + 70, ky + 27, 0.5f, 0,
                  current ? ink : i == 5 ? (complete ? amber : muted) : white, 1);
@@ -1097,9 +1123,17 @@ static void keyboard_accept(Shell *shell) {
 
 static void keyboard_type(Dialog *dialog, const char *value) {
     size_t length = strlen(dialog->input);
-    bool web = dialog->id == SET_WEB_ADDRESS || dialog->id == SET_WEB_FIELD;
-    for (; *value; ++value)
-        if (((*value >= 32 && *value < 127) || ((unsigned char)*value >= 128 && web)) && (int)length < dialog->limit) dialog->input[length++] = *value;
+    while (*value) {
+        /* A letter can have several bytes. It goes in whole or not at all. */
+        size_t size = 1;
+        while (((unsigned char)value[size] & 0xc0) == 0x80) ++size;
+        bool plain = *value >= 32 && *value < 127, letter = (unsigned char)*value >= 0xc2;
+        if ((plain || (letter && size > 1 && !keyboard_plain(dialog))) && (int)(length + size) <= dialog->limit) {
+            memcpy(dialog->input + length, value, size);
+            length += size;
+        }
+        value += size;
+    }
     dialog->input[length] = '\0';
 }
 
@@ -1114,17 +1148,18 @@ static bool keyboard_key(Shell *shell, SDL_Keycode key) {
     Dialog *dialog = &shell->dialog;
     if (key == SDLK_BACKSPACE) keyboard_erase(dialog);
     else if (key == SDLK_UP || key == SDLK_DOWN) {
-        int row = (dialog->row + (key == SDLK_UP ? 4 : 1)) % 5;
+        int last = keyboard_rows(dialog), row = (dialog->row + (key == SDLK_UP ? last : 1)) % (last + 1);
         /* Six wide keys below ten narrow ones: keep the finger roughly in place. */
-        if (row == 4 && dialog->row != 4) dialog->column = dialog->column * KEYBOARD_ACTIONS / KEYBOARD_COLUMNS;
-        else if (row != 4 && dialog->row == 4) dialog->column = (dialog->column * 2 + 1) * KEYBOARD_COLUMNS / (KEYBOARD_ACTIONS * 2);
+        if (row == last && dialog->row != last) dialog->column = dialog->column * KEYBOARD_ACTIONS / KEYBOARD_COLUMNS;
+        else if (row != last && dialog->row == last) dialog->column = (dialog->column * 2 + 1) * KEYBOARD_COLUMNS / (KEYBOARD_ACTIONS * 2);
         dialog->row = row;
     } else if (key == SDLK_LEFT || key == SDLK_RIGHT) {
-        int columns = dialog->row == 4 ? KEYBOARD_ACTIONS : KEYBOARD_COLUMNS;
+        int columns = dialog->row == keyboard_rows(dialog) ? KEYBOARD_ACTIONS : KEYBOARD_COLUMNS;
         dialog->column = (dialog->column + (key == SDLK_LEFT ? columns - 1 : 1)) % columns;
     } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER) {
-        if (dialog->row < 4) {
-            const char typed[2] = {keyboard_layers[dialog->layer][dialog->row][dialog->column], '\0'};
+        if (dialog->row < keyboard_rows(dialog)) {
+            char typed[8];
+            keyboard_label(dialog, dialog->row, dialog->column, typed);
             keyboard_type(dialog, typed);
         } else switch (dialog->column) {
             case 0: dialog->layer = dialog->layer == 1 ? 0 : 1; break;

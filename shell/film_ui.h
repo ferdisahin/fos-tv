@@ -827,10 +827,8 @@ static bool film_activate(Shell *shell) {
         dialog->minimum = 1;
         dialog->limit = 100;
         dialog->subject = work->key;
-        /* The screen keyboard writes plain letters. */
         if (work->year) snprintf(dialog->input, sizeof(dialog->input), "%.90s %d", work->name, work->year);
         else snprintf(dialog->input, sizeof(dialog->input), "%.90s", work->name);
-        for (const char *c = work->name; *c; ++c) if (*c & 0x80) dialog->input[0] = '\0';
     }
     return true;
 }
@@ -1360,9 +1358,7 @@ static bool share_form_key(Shell *shell, SDL_Keycode key) {
         Dialog *dialog = dialog_open(shell, DIALOG_KEYBOARD, keyboards[field], titles[field], notes[field]);
         dialog->limit = limit;
         dialog->secret = field == 3;
-        bool plain = true;
-        for (const char *c = value; *c; ++c) plain = plain && !(*c & 0x80);
-        if (plain) snprintf(dialog->input, sizeof(dialog->input), "%s", value);
+        snprintf(dialog->input, sizeof(dialog->input), "%s", value);
     } else return false;
     return true;
 }

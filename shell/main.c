@@ -511,6 +511,7 @@ typedef struct {
     uint64_t playing_key;
     char playing_path[PATH_MAX];
     double resume_at;
+    int seek_wait; /* Seconds the viewer went on before the film had opened. */
     Uint64 resume_saved_at;
 
     int page;
@@ -975,7 +976,16 @@ static void playback_start(Shell *shell, const char *path, const char *title, bo
     const ResumePoint *point = video && shell->options.resume ? resume_find(&shell->resume, key) : NULL;
     shell->playing_key = video ? key : 0;
     shell->resume_at = point ? point->position : 0;
+    shell->seek_wait = 0;
     shell->resume_saved_at = SDL_GetTicks64();
+}
+
+/* Go on or back. Until the film has opened the wish is kept. */
+static bool playback_seek(Shell *shell, int seconds) {
+    if (!shell->playing_key || shell->player.failed || (shell->player.frames > 0 && !shell->resume_at && !shell->seek_wait))
+        return player_seek(&shell->player, seconds);
+    shell->seek_wait += seconds;
+    return true;
 }
 
 /* Jump to the saved position as soon as the stream can seek, and save progress now and then. */
@@ -983,10 +993,11 @@ static bool playback_tick(Shell *shell) {
     Player *player = &shell->player;
     if (player->failed || !shell->playing_key) return false;
     bool redraw = film_tick(shell);
-    if (shell->resume_at > 0 && player->frames > 0 && player->duration > 0) {
+    if ((shell->resume_at > 0 || shell->seek_wait) && player->frames > 0 && player->duration > 0) {
         double offset = shell->resume_at - player->position;
-        if (offset > 1 && shell->resume_at < player->duration * 0.95) player_seek(player, (int)offset);
-        shell->resume_at = 0;
+        if (offset <= 1 || shell->resume_at >= player->duration * 0.95) offset = 0;
+        if (offset > 0 || shell->seek_wait) player_seek(player, (int)offset + shell->seek_wait);
+        shell->resume_at = shell->seek_wait = 0;
     }
     if (SDL_GetTicks64() - shell->resume_saved_at >= 30000) note_position(shell);
     return redraw;
@@ -1169,10 +1180,10 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
         } else if (key == SDLK_PAUSE) {
             if (!shell->player.paused) player_toggle(&shell->player);
         } else if (is_enter(key)) player_toggle(&shell->player);
-        else if (key == SDLK_LEFT) player_seek(&shell->player, -10);
-        else if (key == SDLK_RIGHT) player_seek(&shell->player, 10);
-        else if (key == SDLK_AUDIOREWIND) player_seek(&shell->player, -30);
-        else if (key == SDLK_AUDIOFASTFORWARD) player_seek(&shell->player, 30);
+        else if (key == SDLK_LEFT) playback_seek(shell, -10);
+        else if (key == SDLK_RIGHT) playback_seek(shell, 10);
+        else if (key == SDLK_AUDIOREWIND) playback_seek(shell, -30);
+        else if (key == SDLK_AUDIOFASTFORWARD) playback_seek(shell, 30);
         else if (key == SDLK_AUDIONEXT && film_next(shell) >= 0) {
             note_position(shell);
             film_play(shell, film_next(shell), false);
@@ -1623,11 +1634,38 @@ static int core_test(Shell *shell) {
     handle_key(shell, SDLK_UP);
     handle_key(shell, SDLK_UP);
     handle_key(shell, SDLK_LEFT);
-    if (keyboard->row != 4 || keyboard->column != 5) result = test_failed(__LINE__);
+    if (keyboard->row != 5 || keyboard->column != 5) result = test_failed(__LINE__);
     handle_key(shell, SDLK_RETURN);
     if (shell->dialog.kind || strcmp(shell->options.name, "qa") != 0) result = test_failed(__LINE__);
     settings_reset(shell);
     if (strcmp(shell->options.name, "FOS TV") != 0 || shell->preference != PERFORMANCE_AUTO) result = test_failed(__LINE__);
+    /* Letters of other languages: a row of their own, whole or not at all, and not where only plain ones work. */
+    keyboard = dialog_open(shell, DIALOG_KEYBOARD, SET_FILM_SEARCH, "Test", "");
+    keyboard->limit = 5;
+    for (int i = 0; i < 3; ++i) handle_key(shell, SDLK_DOWN);
+    handle_key(shell, SDLK_RETURN);
+    handle_key(shell, SDLK_RIGHT);
+    handle_key(shell, SDLK_RETURN);
+    draw(shell, NULL);
+    keyboard_type(keyboard, "\xc4\u0131\u015f\xff");
+    if (keyboard->row != 4 || strcmp(keyboard->input, "çğ") != 0) result = test_failed(__LINE__);
+    keyboard_type(keyboard, "ab");
+    if (strcmp(keyboard->input, "\u00e7\u011fa") != 0) result = test_failed(__LINE__);
+    handle_key(shell, SDLK_BACKSPACE);
+    handle_key(shell, SDLK_BACKSPACE);
+    if (strcmp(keyboard->input, "ç") != 0) result = test_failed(__LINE__);
+    keyboard = dialog_open(shell, DIALOG_KEYBOARD, SET_SECRET, "Test", "");
+    keyboard->limit = 64;
+    keyboard_type(keyboard, "a\u015f" "b");
+    for (int i = 0; i < 3; ++i) handle_key(shell, SDLK_DOWN);
+    draw(shell, NULL);
+    if (keyboard->row != 4 || keyboard_rows(keyboard) != 4 || strcmp(keyboard->input, "ab") != 0) result = test_failed(__LINE__);
+    dialog_close(shell);
+    /* A wish to go on is kept until the film has opened. */
+    shell->playing_key = 1;
+    if (!playback_seek(shell, 10) || !playback_seek(shell, 30) || !playback_seek(shell, -10) || shell->seek_wait != 30) result = test_failed(__LINE__);
+    shell->playing_key = 0;
+    shell->seek_wait = 0;
     settings_save(PERFORMANCE_AUTO); /* Listed as a file further down. */
     shell->saver = true;
     draw(shell, NULL);
@@ -1919,7 +1957,7 @@ int main(int argc, char **argv) {
                 } else if (shell.dialog.kind == DIALOG_KEYBOARD) {
                     keyboard_type(&shell.dialog, event.text.text);
                     /* After typing on a real keyboard, Enter confirms. */
-                    shell.dialog.row = 4;
+                    shell.dialog.row = keyboard_rows(&shell.dialog);
                     shell.dialog.column = KEYBOARD_ACTIONS - 1;
                     redraw = true;
                 } else if (shell.dialog.kind == DIALOG_FORM) {

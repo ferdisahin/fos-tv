@@ -46,6 +46,7 @@ typedef struct {
     bool failed;
     bool silent;
     bool seeking;
+    Uint64 seek_at;
     bool software_only;
     bool hardware_candidates;
     bool hardware_decoder;
@@ -721,6 +722,7 @@ static bool player_seek(Player *player, int seconds) {
                                  (gint64)(target * GST_SECOND))) return false;
     player->position = player->clock = target;
     player->seeking = true;
+    player->seek_at = SDL_GetTicks64();
     player->finished = false;
     return true;
 #else
@@ -1054,7 +1056,9 @@ static bool player_poll(Player *player, SDL_Renderer *renderer) {
             player->has_video = pictures > 0;
         }
         double previous_position = player->position, previous_duration = player->duration;
-        if (gst_element_query_position(player->pipeline, GST_FORMAT_TIME, &value) && value >= 0)
+        /* Until the picture of the new place is there the pipeline may still tell the old one. */
+        bool arriving = player->seeking && player->frames > 0 && !player->direct && now - player->seek_at < 1500;
+        if (!arriving && gst_element_query_position(player->pipeline, GST_FORMAT_TIME, &value) && value >= 0)
             player->position = (double)value / GST_SECOND;
         if (player->direct) player->clock = player->position;
         if (gst_element_query_duration(player->pipeline, GST_FORMAT_TIME, &value) && value >= 0)
