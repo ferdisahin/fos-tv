@@ -13,7 +13,7 @@ The project is at version **0.9.7**, an early development milestone. The indepen
 Here is what I have running on the Pi so far.
 
 - A home screen that belongs to the picture: a film fills the screen, the apps sit on one glass shelf, and the page bar only appears when the focus goes up to it. Rows of posters follow below.
-- Apps from a store. They are separate programs that run without rights, and can be switched off, updated or removed. The first three are Radio, TMDB and OpenSubtitles.
+- Apps from a store. They are separate programs that run without rights, and can be switched off, updated or removed. There are four so far: Browser, Radio, TMDB and OpenSubtitles.
 - A web browser for the remote control, as an app: films from web pages fill the screen with one key, and pop-up windows stay closed.
 - Internet radio and music that keep playing while you move through the menus.
 - A page for each film with its director, cast and similar titles from your library.
@@ -57,26 +57,32 @@ The headless display uses a shared framebuffer. The renderer and the remote disp
     <td><img src="docs/screenshots/fos-0.9.6-store.png" alt="The page of apps with the store"><br><sub>Apps and the store</sub></td>
   </tr>
   <tr>
+    <td><img src="docs/screenshots/fos-0.9.7-browser.png" alt="Start page of the browser with favourites"><br><sub>The browser, with a few favourites</sub></td>
+    <td><img src="docs/screenshots/fos-0.9.7-page.png" alt="A web page with a frame around the chosen film"><br><sub>Moving through a page, shown with a made-up site</sub></td>
+  </tr>
+  <tr>
     <td><img src="docs/screenshots/fos-0.9.5-radio.png" alt="Rows of radio stations"><br><sub>Radio, shown with made-up stations</sub></td>
     <td><img src="docs/screenshots/fos-0.8-subtitles.png" alt="Subtitle and sound language settings over a film"><br><sub>Subtitle and sound language</sub></td>
   </tr>
   <tr>
     <td><img src="docs/screenshots/fos-0.8-share.png" alt="Window for adding a shared network folder"><br><sub>Adding a shared folder</sub></td>
-    <td><img src="docs/screenshots/fos-0.6-wifi.png" alt="Wi-Fi settings on FOS TV"><br><sub>Wi-Fi settings, shown with made-up networks</sub></td>
+    <td><img src="docs/screenshots/fos-0.9.7-wifi.png" alt="Wi-Fi settings on FOS TV"><br><sub>Wi-Fi settings, shown with made-up networks</sub></td>
   </tr>
   <tr>
     <td><img src="docs/screenshots/fos-0.7-live.png" alt="Channel list of FOS TV"><br><sub>Live TV, shown with made-up channels</sub></td>
     <td><img src="docs/screenshots/fos-0.7-guide.png" alt="Programme information over a live channel"><br><sub>Programme information, shown with a test pattern</sub></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/fos-0.6-keyboard.png" alt="On-screen keyboard for a Wi-Fi password"><br><sub>On-screen keyboard</sub></td>
-    <td><img src="docs/screenshots/fos-0.9.6-bluetooth.png" alt="Bluetooth settings on FOS TV"><br><sub>Bluetooth settings, shown with made-up devices</sub></td>
+    <td><img src="docs/screenshots/fos-0.9.7-keyboard.png" alt="On-screen keyboard for a Wi-Fi password"><br><sub>On-screen keyboard</sub></td>
+    <td><img src="docs/screenshots/fos-0.9.7-bluetooth.png" alt="Bluetooth settings on FOS TV"><br><sub>Bluetooth settings, shown with made-up devices</sub></td>
   </tr>
   <tr>
     <td><img src="docs/screenshots/fos-0.9.6-remote.png" alt="Pairing a remote at the first start"><br><sub>First start: pairing the remote</sub></td>
     <td><img src="docs/screenshots/fos-0.9.2-setup.png" alt="Choosing a network during the first setup"><br><sub>First setup, with made-up networks</sub></td>
   </tr>
 </table>
+
+![The settings of FOS TV](docs/screenshots/fos-0.9.7-settings.png)
 
 ![A local H.264 test video playing in FOS TV](docs/screenshots/fos-0.5-playback.png)
 
