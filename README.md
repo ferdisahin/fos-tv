@@ -4,7 +4,7 @@ I started FOS because I wanted a TV system that could run on inexpensive hardwar
 
 FOS TV is an experimental Linux TV operating system, starting with the Raspberry Pi 4. The shell is written in C with SDL2, and GStreamer handles media playback.
 
-![FOS TV home screen with made-up films](docs/screenshots/fos-0.9.6-home.png)
+![FOS TV home screen with the film Sintel](docs/screenshots/fos-0.9.7-home.png)
 
 ## Where things stand
 
@@ -53,7 +53,7 @@ The headless display uses a shared framebuffer. The renderer and the remote disp
 
 <table>
   <tr>
-    <td><img src="docs/screenshots/fos-0.9.5-film.png" alt="Page of a film with its cast"><br><sub>A film with its cast, shown with made-up names and drawn pictures</sub></td>
+    <td><img src="docs/screenshots/fos-0.9.7-film.png" alt="Page of the film Sintel with its cast"><br><sub>A film with its director and cast</sub></td>
     <td><img src="docs/screenshots/fos-0.9.7-store.png" alt="The page of apps with the store"><br><sub>Apps and the store</sub></td>
   </tr>
   <tr>
@@ -62,10 +62,10 @@ The headless display uses a shared framebuffer. The renderer and the remote disp
   </tr>
   <tr>
     <td><img src="docs/screenshots/fos-0.9.7-radio.png" alt="Rows of radio stations"><br><sub>Radio</sub></td>
-    <td><img src="docs/screenshots/fos-0.8-subtitles.png" alt="Subtitle and sound language settings over a film"><br><sub>Subtitle and sound language</sub></td>
+    <td><img src="docs/screenshots/fos-0.9.7-subtitles.png" alt="Subtitle and sound language settings over a film"><br><sub>Subtitle and sound language</sub></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/fos-0.8-share.png" alt="Window for adding a shared network folder"><br><sub>Adding a shared folder</sub></td>
+    <td><img src="docs/screenshots/fos-0.9.7-library.png" alt="The library with posters of films"><br><sub>The library</sub></td>
     <td><img src="docs/screenshots/fos-0.9.7-wifi.png" alt="Wi-Fi settings on FOS TV"><br><sub>Wi-Fi settings, shown with made-up networks</sub></td>
   </tr>
   <tr>
@@ -84,9 +84,13 @@ The headless display uses a shared framebuffer. The renderer and the remote disp
 
 ![The settings of FOS TV](docs/screenshots/fos-0.9.7-settings.png)
 
-![A local H.264 test video playing in FOS TV](docs/screenshots/fos-0.5-playback.png)
+![The film Sintel playing in FOS TV](docs/screenshots/fos-0.9.7-playback.png)
 
-The pictures of the store, the radio, live TV, the browser and the system settings come from a Raspberry Pi 4. The others still come from the same application in its ARM64 build container, with made-up films, networks and devices.
+![Newly added films below the apps](docs/screenshots/fos-0.9.7-films.png)
+
+The pictures come from FOS TV on a Raspberry Pi 4. Only the pages for Wi-Fi, Bluetooth and the first setup were taken in its ARM64 build container with made-up networks and devices, so that no real ones are published.
+
+The films are open films of the Blender Foundation under [CC BY](https://creativecommons.org/licenses/by/3.0/): *Sintel* (© Blender Foundation, [durian.blender.org](https://durian.blender.org)), *Big Buck Bunny* ([peach.blender.org](https://peach.blender.org)), *Elephants Dream* ([orange.blender.org](https://orange.blender.org)), *Tears of Steel* ([mango.blender.org](https://mango.blender.org)) and *Cosmos Laundromat* ([gooseberry.blender.org](https://gooseberry.blender.org)).
 
 ## Fast on modest hardware
 
