@@ -13,7 +13,7 @@ writable=0
 
 allowed() {
     case "$1" in
-        usr/bin/fos-shell|usr/bin/fos-remote-server|usr/bin/fos-session|usr/bin/fos-network|usr/bin/fos-udhcpc|usr/bin/fos-sshd|usr/bin/fos-coldplug|usr/bin/fos-input-init|usr/bin/fos-provision|usr/bin/fos-storage|usr/bin/fos-partition|usr/bin/fos-recovery|usr/bin/fos-clock|usr/bin/fos-chronyd|usr/bin/fos-usb-media|usr/bin/fos-blkid|usr/bin/fos-wifi|usr/bin/fos-bluetooth|usr/lib/firmware/brcm/BCM4345C0.hcd|etc/ssl/certs/ca-certificates.crt|etc/inittab|etc/init.d/rcS) return 0 ;;
+        usr/bin/fos-update|usr/bin/fos-shell|usr/bin/fos-remote-server|usr/bin/fos-session|usr/bin/fos-network|usr/bin/fos-udhcpc|usr/bin/fos-sshd|usr/bin/fos-coldplug|usr/bin/fos-input-init|usr/bin/fos-provision|usr/bin/fos-storage|usr/bin/fos-partition|usr/bin/fos-recovery|usr/bin/fos-clock|usr/bin/fos-chronyd|usr/bin/fos-usb-media|usr/bin/fos-blkid|usr/bin/fos-wifi|usr/bin/fos-bluetooth|usr/lib/firmware/brcm/BCM4345C0.hcd|etc/ssl/certs/ca-certificates.crt|etc/inittab|etc/init.d/rcS) return 0 ;;
         usr/lib/fos/bluetooth/*)
             name=${1#usr/lib/fos/bluetooth/}
             case "$name" in ''|.*|*[!a-zA-Z0-9_.-]*) return 1 ;; *) return 0 ;; esac

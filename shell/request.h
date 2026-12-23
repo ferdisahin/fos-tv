@@ -12,6 +12,9 @@
 static GCancellable *request_cancel;
 #endif
 
+/* Counts the bytes of a long download for the thread that set it. */
+static _Thread_local SDL_atomic_t *request_received;
+
 /* Before the first thread that sends requests. */
 static void request_open(void) {
 #ifdef FOS_HAVE_GSTREAMER
@@ -146,6 +149,7 @@ static Download request_once(const char *method, const char *url, const char *he
             break;
         }
         used += (size_t)count;
+        if (request_received) SDL_AtomicSet(request_received, (int)used);
         data[used] = '\0';
         if (!start) {
             char *end = strstr(data, "\r\n\r\n");

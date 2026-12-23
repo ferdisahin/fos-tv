@@ -40,7 +40,7 @@ state=/run/fos/usb
 generation=/run/fos/media-generation
 log=/run/fos/usb.log
 [ ! -L "$media" ] || exit 1
-mkdir -p "$media" "$state"
+mkdir -p "$media" "$state/eject" "$state/labels"
 chmod 755 "$media"
 chown 0:0 "$media"
 counter=0
@@ -58,9 +58,38 @@ mounted() {
     awk -v target="$1" '$5 == target {found=1} END {exit !found}' "$mountinfo"
 }
 
+disk_of() {
+    node=$(readlink -f "$sysfs/class/block/$1")
+    [ ! -r "$node/partition" ] || node=$(dirname "$node")
+    printf '%s\n' "$node"
+}
+
+# The interface asks with a file named after one partition. All partitions of the drive are released.
+# The marker keeps them released until the drive is unplugged.
+eject() {
+    drive=$(disk_of "$1")
+    for name in $candidates; do
+        [ "$(disk_of "$name")" = "$drive" ] || continue
+        touch "$state/$name"
+        target=$media/$name
+        if mounted "$target"; then
+            umount "$target" 2>/dev/null || { sleep 1; umount "$target" 2>/dev/null; } || umount -l "$target" || { rm -f "$state/$name"; continue; }
+            printf 'FOS_USB_EJECTED %s\n' "$name" >> "$log"
+        fi
+        rmdir "$target" 2>/dev/null || true
+    done
+    notify
+}
+
 notify
 while :; do
     candidates=$(scan)
+    for request in "$state/eject/"*; do
+        [ -f "$request" ] || continue
+        rm -f "$request"
+        name=${request##*/}
+        ! printf '%s\n' "$candidates" | grep -Fxq "$name" || eject "$name"
+    done
     for target in "$media/"*; do
         [ -d "$target" ] && [ ! -L "$target" ] || continue
         name=${target##*/}
@@ -71,7 +100,7 @@ while :; do
                 notify
             fi
             rmdir "$target" 2>/dev/null || true
-            rm -f "$state/$name"
+            rm -f "$state/$name" "$state/labels/$name"
         fi
     done
     for marker in "$state/"*; do
@@ -94,6 +123,7 @@ while :; do
             *) touch "$state/$name"; continue ;;
         esac
         mkdir -p "$target"
+        /usr/bin/fos-blkid -p -o value -s LABEL "$device" > "$state/labels/$name" 2>/dev/null || true
         if mount -t "$type" -o "$options" "$device" "$target"; then
             printf 'FOS_USB_MOUNTED %s %s\n' "$name" "$type" >> "$log"
             notify

@@ -4,16 +4,20 @@ I started FOS because I wanted a TV system that could run on inexpensive hardwar
 
 FOS TV is an experimental Linux TV operating system, starting with the Raspberry Pi 4. The shell is written in C with SDL2, and GStreamer handles media playback.
 
-![FOS TV home screen running on a Raspberry Pi 4](docs/screenshots/fos-0.9.1-home.png)
+![FOS TV home screen with made-up films](docs/screenshots/fos-0.9.4-home.png)
 
 ## Where things stand
 
-The project is at version **0.9.3**, an early development milestone. The independent BusyBox-based system now boots on a Raspberry Pi 4 from microSD, with a native launcher and local media playback. The interface is available in Turkish, English, German and Chinese.
+The project is at version **0.9.4**, an early development milestone. The independent BusyBox-based system now boots on a Raspberry Pi 4 from microSD, with a native launcher and local media playback. The interface is available in Turkish, English, German and Chinese.
 
 Here is what I have running on the Pi so far.
 
 - A full-screen launcher with a tab bar, app shortcuts and rows of cards, driven by a keyboard or remote.
 - A first setup on the screen: language, internet, time zone and a last page, all with a remote. It can be opened again from the settings.
+- Rows of posters for new and unfinished films. The background changes to a picture of the film or series under the focus.
+- Updates from the settings, with a checked download and an automatic return to the last version when the new one does not run.
+- A choice of display mode, and a free edge for TVs that cut off the picture.
+- USB drives shown with their own names, a message when they come and go, and a safe way to remove them.
 - Add-ons that can be switched off or removed: details and posters from TMDB, and subtitles from OpenSubtitles.
 - Film summaries in the language of the interface, where Wikipedia has them, and otherwise in English or Turkish.
 - A sliding film area on the home screen: a large frame of the film, its poster, year, length, genre and summary, with buttons to watch it or read more.
@@ -67,11 +71,14 @@ The headless display uses a shared framebuffer. The renderer and the remote disp
     <td><img src="docs/screenshots/fos-0.9.2-setup.png" alt="Choosing a network during the first setup"><br><sub>First setup, with made-up networks</sub></td>
     <td><img src="docs/screenshots/fos-0.9.3-addons.png" alt="The add-ons page of the settings"><br><sub>Add-ons</sub></td>
   </tr>
+  <tr>
+    <td colspan="2"><img src="docs/screenshots/fos-0.9.4-rows.png" alt="A row of posters on the home screen"><br><sub>New films, with made-up titles and drawn posters</sub></td>
+  </tr>
 </table>
 
 ![A local H.264 test video playing in FOS TV](docs/screenshots/fos-0.5-playback.png)
 
-The home screen was captured from the native FOS application on the Raspberry Pi, with made-up films. The other screenshots come from the same application running in its ARM64 build container.
+The screenshots come from the native FOS application running in its ARM64 build container.
 
 ## Fast on modest hardware
 
@@ -217,6 +224,12 @@ A ready image for the Raspberry Pi 4 is on the [releases page](https://github.co
 
 The image contains no accounts with passwords, networks or keys. SSH and the remote display stay off until you supply your own key, as described in `fos/README.txt` on the boot partition.
 
+## Update
+
+From version 0.9.4 on, *Ayarlar > Sistem > Güncellemeleri Denetle* looks for a newer [release](https://github.com/ferdisahin/fos-tv/releases) and installs it. FOS only looks when you ask. The download comes from GitHub over HTTPS and must match the SHA-256 that GitHub lists for it; packages are not signed separately. If the new version ends three times in a row soon after it starts, the last one returns by itself. *Önceki Sürüme Dön* does the same by hand. Settings and files are kept. Older versions need the image.
+
+For a release `v<version>`, attach the package that `tools/make-update.sh` makes from a staging directory. It must contain every runtime file that changed since 0.9.4.
+
 ## Build an image
 
 The experimental boot image procedure is documented in [platform/boot-dev](platform/boot-dev/README.md). It requires your own developer public key and a private VNC password file. Generic releases will not contain these credentials.
@@ -234,9 +247,7 @@ The resulting image is `/path/to/output/images/sdcard.img`. A separate media-ena
 - Check HDR colours and live TV by eye on a physical TV.
 - Measure complete cold-boot time from power-on and validate physical HDMI audio and CEC key reception.
 - Verify Wi-Fi association and Bluetooth pairing with real networks and devices. Scanning works on the Pi; joining and pairing have only been tested against simulated services.
-- Update from the settings.
-- Offer a choice of resolution and picture size.
-- Verify actual USB hotplug.
+- Verify USB drives by hand on the Pi. Mounting and removal have only been tested with a disk image.
 - Then add a music library and control from a phone.
 - Refine storage, recovery and application isolation.
 

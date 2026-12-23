@@ -10,6 +10,8 @@
 #define HERO_LINES 3
 #define HERO_SECONDS 9
 #define HERO_GRACE_MS 450
+#define SEEK_REST_MS 300
+#define SEEK_KEEP_MS 1600
 
 /* Pick the slides: what was left open first, then new works that have something to tell. */
 static void hero_collect(Shell *shell) {
@@ -57,11 +59,13 @@ static int hero_work(const Shell *shell) {
     return film->slides[late ? film->slide_old : film->slide];
 }
 
+static int focused_work(const Shell *shell);
+
 /* Whether it is time for the next slide. */
 static bool hero_due(const Shell *shell) {
     const FilmUi *film = &shell->film;
     if (shell->page != PAGE_HOME || shell->setup || film->slide_count < 2 || shell->player.active || shell->saver || shell->dialog.kind ||
-        shell->lite || shell->self_test || shell->animating || scroll_target(shell) > 0) return false;
+        shell->lite || shell->self_test || shell->animating || scroll_target(shell) > 0 || focused_work(shell) >= 0) return false;
     /* Wait a little for a picture that is still being made. */
     const ArchiveFile *next = &film->data->files[film->data->works[film->slides[(film->slide + 1) % film->slide_count]].first];
     Uint64 now = SDL_GetTicks64(), patience = HERO_SECONDS * 1000;
@@ -92,41 +96,90 @@ static bool hero_pictured(const PictureSlot *slot) {
     return slot && (slot->surface || slot->cards[0]);
 }
 
+/* The work under the focus, or -1. */
+static int focused_work(const Shell *shell) {
+    const FilmUi *film = &shell->film;
+    if (!film->data || shell->row >= shell->row_count || (shell->page != PAGE_HOME && shell->page != PAGE_FILMS) || film->open) return -1;
+    const Row *row = &shell->rows[shell->row];
+    int column = shell->columns[shell->row];
+    if (column >= row->count) return -1;
+    if (row->kind == ROW_CONTINUE) return film->data->files[film->continued[column]].work;
+    if (row->kind == ROW_RECENT) return film->recent[column];
+    if (row->kind == ROW_POSTERS || row->kind == ROW_GRID) return film->grid[row->first + column];
+    return -1;
+}
+
+enum { SEEK_WAITS, SEEK_ASKED, SEEK_ENDED };
+
+static bool backdrop_waits(const Shell *shell) {
+    return (shell->page == PAGE_HOME || shell->page == PAGE_FILMS) && !shell->player.active && !shell->setup && shell->film.seek_step != SEEK_ENDED;
+}
+
+/* Whether the background has to be looked at again although no key was pressed. */
+static bool backdrop_due(const Shell *shell) {
+    const FilmUi *film = &shell->film;
+    return backdrop_waits(shell) && SDL_GetTicks64() - film->seek_since >= (film->seek_step == SEEK_WAITS ? SEEK_REST_MS : SEEK_KEEP_MS);
+}
+
 /* Before a frame is drawn: choose the picture behind the page, and note when it changes. */
 static void hero_update(Shell *shell) {
     FilmUi *film = &shell->film;
-    if (shell->page != PAGE_HOME || shell->player.active || shell->setup) return;
-    int wanted = -1;
-    if (film->slide_count) {
-        PictureSlot *slot = hero_picture(shell, film->slides[film->slide]);
-        if (hero_pictured(slot)) wanted = film->slides[film->slide];
-        /* Have the neighbours ready before they are needed. */
-        if (!shell->animating && film->slide_count > 1) {
-            hero_picture(shell, film->slides[(film->slide + 1) % film->slide_count]);
-            hero_picture(shell, film->slides[(film->slide + film->slide_count - 1) % film->slide_count]);
-        }
+    if (shell->player.active || shell->setup) return;
+    if (shell->page != PAGE_FILMS) film->lead_key = 0;
+    if ((shell->page != PAGE_HOME && shell->page != PAGE_FILMS) || film->open) return;
+    Uint64 now = SDL_GetTicks64();
+    int work = focused_work(shell);
+    bool browsing = work >= 0;
+    if (browsing && shell->page == PAGE_FILMS && film->lead_key != film->data->works[work].key) {
+        film->lead_key = film->data->works[work].key;
+        film->lead_changed = now;
+        if (!shell->animating) motion_start(shell);
     }
-    uint64_t key = wanted < 0 ? 0 : film->data->works[wanted].key;
+    if (!browsing && shell->page == PAGE_HOME && film->slide_count) work = film->slides[film->slide];
+    if (!browsing && shell->page == PAGE_FILMS && film->recent_count && !film->search[0]) work = film->data->files[featured_film(shell)].work;
+    uint64_t key = work < 0 ? 0 : film->data->works[work].key;
+    if (key != film->seek_key) {
+        film->seek_key = key;
+        film->seek_since = now;
+        film->seek_step = SEEK_WAITS;
+    }
+    if (key) {
+        /* Making a picture takes seconds, so ask for it only when the focus rests. */
+        const ArchiveFile *file = &film->data->files[film->data->works[work].first];
+        bool ready = false;
+        for (int i = 0; i < FILM_SLOTS && !ready; ++i)
+            ready = film->slots[i].used && film->slots[i].kind == PICTURE_SCENE && film->slots[i].key == file->key && hero_pictured(&film->slots[i]);
+        PictureSlot *slot = ready || !browsing || shell->self_test || now - film->seek_since >= SEEK_REST_MS ? hero_picture(shell, work) : NULL;
+        if (slot && film->seek_step == SEEK_WAITS) film->seek_step = SEEK_ASKED;
+        if (hero_pictured(slot)) film->seek_step = SEEK_ENDED;
+        else {
+            bool failed = slot && slot->done;
+            if (failed || now - film->seek_since >= SEEK_KEEP_MS) film->seek_step = SEEK_ENDED;
+            /* The last picture stays for a moment instead of a short look at the wallpaper. */
+            else if (film->back_key) return;
+            key = 0;
+        }
+    } else film->seek_step = SEEK_ENDED;
+    /* Have the neighbours ready before they are needed. */
+    if (shell->page == PAGE_HOME && !browsing && !shell->animating && film->slide_count > 1) {
+        hero_picture(shell, film->slides[(film->slide + 1) % film->slide_count]);
+        hero_picture(shell, film->slides[(film->slide + film->slide_count - 1) % film->slide_count]);
+    }
     if (key == film->back_key) return;
     film->back_old = film->back_key;
     film->back_key = key;
-    film->back_changed = SDL_GetTicks64();
+    film->back_changed = now;
     if (!shell->animating) motion_start(shell);
 }
 
 static void hero_layer(Shell *shell, uint64_t key, int top, float dim, float alpha) {
-    FilmUi *film = &shell->film;
-    for (int i = 0; key && i < film->slide_count; ++i) {
-        if (film->data->works[film->slides[i]].key != key) continue;
-        PictureSlot *slot = hero_picture(shell, film->slides[i]);
-        if (!hero_pictured(slot)) break;
-        art_layer(&shell->art, slot->cards[0], slot->surface, top, dim, alpha);
-        return;
-    }
-    art_backdrop(&shell->art, top, dim, alpha);
+    int work = work_find(&shell->film, key);
+    PictureSlot *slot = work >= 0 ? hero_picture(shell, work) : NULL;
+    if (hero_pictured(slot)) art_layer(&shell->art, slot->cards[0], slot->surface, top, dim, alpha);
+    else art_backdrop(&shell->art, top, dim, alpha);
 }
 
-/* The background of the home page. */
+/* The background of the home page and of the wall of films. */
 static void hero_backdrop(Shell *shell, int top, float alpha) {
     const FilmUi *film = &shell->film;
     float dim = shell->dim.value;

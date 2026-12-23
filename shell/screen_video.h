@@ -50,6 +50,7 @@ typedef struct {
     int layer_visible;
     uint32_t metadata;
     drmModeModeInfo usual; /* The mode of the menus. */
+    bool margins;          /* The driver can leave the edge of the TV free. */
     bool matched;          /* The TV runs at the pace of a film. */
     /* Showing a picture waits for the TV, up to 42 ms at 24 Hz, so a thread does it. */
     SDL_Thread *thread;
@@ -201,6 +202,31 @@ static bool screen_connected(void) {
     return connected;
 }
 
+/* Leave the edge free on TVs that cut it off, in percent on each side. The display hardware scales every layer. */
+static bool screen_margin(int percent) {
+    ScreenVideo *screen = &screen_video;
+    if (!screen->ready) return false;
+    static const char *const names[] = {"left margin", "right margin", "top margin", "bottom margin"};
+    bool ok = true;
+    for (int i = 0; i < 4; ++i) {
+        int size = (i < 2 ? screen->width : screen->height) * percent / 100;
+        ok = screen_property(screen->connector, DRM_MODE_OBJECT_CONNECTOR, names[i], NULL, (uint64_t)(size > 100 ? 100 : size)) && ok;
+    }
+    return ok;
+}
+
+static bool screen_has_property(uint32_t object, uint32_t type, const char *name) {
+    drmModeObjectProperties *all = drmModeObjectGetProperties(screen_video.fd, object, type);
+    bool found = false;
+    for (uint32_t i = 0; all && i < all->count_props && !found; ++i) {
+        drmModePropertyRes *property = drmModeGetProperty(screen_video.fd, all->props[i]);
+        found = property && strcmp(property->name, name) == 0;
+        drmModeFreeProperty(property);
+    }
+    drmModeFreeObjectProperties(all);
+    return found;
+}
+
 static double screen_mode_rate(const drmModeModeInfo *mode) {
     return mode->htotal && mode->vtotal ? mode->clock * 1000.0 / ((double)mode->htotal * mode->vtotal) : 0;
 }
@@ -300,6 +326,7 @@ static bool screen_video_open(SDL_Window *window) {
     if (screen->ready) {
         screen_property(screen->planes[0], DRM_MODE_OBJECT_PLANE, "zpos", NULL, 1);
         screen_property(screen->planes[1], DRM_MODE_OBJECT_PLANE, "zpos", NULL, 2);
+        screen->margins = screen_has_property(screen->connector, DRM_MODE_OBJECT_CONNECTOR, "left margin");
         screen->hdr10 = screen_tv_hdr10();
         /* A shell that was stopped during a film may have left the TV in HDR mode. */
         screen->transfer = -1;

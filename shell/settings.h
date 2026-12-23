@@ -18,7 +18,8 @@ enum {
     SET_LIVE_SEARCH, SET_LIVE_CHANNEL, SET_LIVE_VIEW, SET_LIVE_LISTS, SET_LIVE_SOURCE, SET_LIVE_FILE, SET_LIVE_ADDRESS, SET_LIVE_GUIDE,
     SET_FILM_SEARCH, SET_FILM_NAME, SET_SHARE_ADDRESS, SET_SHARE_FOLDER, SET_SHARE_USER, SET_SHARE_PASSWORD, SET_SHARE, SET_SHARE_FORM, SET_WEB, SET_SOUNDS, SET_MATCH,
     SET_TMDB, SET_TMDB_KEY, SET_TMDB_REMOVE, SET_TMDB_ADD, SET_SUBTITLES, SET_SUBTITLES_USER, SET_SUBTITLES_PASSWORD, SET_SUBTITLES_REMOVE, SET_SUBTITLES_ADD,
-    SET_SUBTITLE_WAIT, SET_SUBTITLE_PICK
+    SET_SUBTITLE_WAIT, SET_SUBTITLE_PICK,
+    SET_USB, SET_DISPLAY, SET_DISPLAY_KEEP, SET_MARGIN, SET_UPDATE, SET_UPDATE_BACK
 };
 
 static const SDL_Color quiet_ink = {88, 88, 96, 255};
@@ -62,6 +63,13 @@ static void addon_activate(Shell *shell, int id);
 static void addon_accept(Shell *shell, const Dialog *done);
 static void addon_typed(Shell *shell, int id, const char *typed);
 static void subtitle_cancel(Shell *shell);
+static void build_usb(Shell *shell);
+static void build_screen(Shell *shell);
+static void build_updates(Shell *shell);
+static void margin_apply(const Shell *shell);
+static bool device_sync(Shell *shell);
+static void device_activate(Shell *shell, const Item *item);
+static void device_accept(Shell *shell, const Dialog *done);
 
 static void language_apply(Shell *shell, int language) {
     SDL_AtomicSet(&language_now, language);
@@ -82,6 +90,7 @@ static void options_load(Shell *shell) {
     options->web = settings_number("film_web", 1, 0, 1);
     options->sounds = settings_number("key_sounds", 1, 0, 1);
     options->match = settings_number("match_rate", 0, 0, 1);
+    options->margin = settings_number("screen_margin", 0, 0, MARGIN_LIMIT);
 #ifdef FOS_HAVE_GSTREAMER
     player_match = options->match;
 #endif
@@ -263,6 +272,7 @@ static void build_display(Shell *shell) {
     char value[128];
     int width = 0, height = 0;
     item_add(shell, ITEM_SECTION, 0, 0, T("Görüntü"), NULL);
+    build_screen(shell);
     minutes_label(shell->options.saver, value, sizeof(value));
     item_add(shell, ITEM_ACTION, SET_SAVER, ICON_MOON, T("Ekran Koruyucu"), value);
     item_add(shell, ITEM_ACTION, SET_BACKDROP, ICON_DISPLAY, T("Arka Plan"), T(backdrops[shell->options.backdrop]));
@@ -347,7 +357,7 @@ static void storage_item(Shell *shell, Icon icon, const char *title, const char 
 }
 
 static void build_storage(Shell *shell) {
-    char root[PATH_MAX], line[1024], device[256], mount[512], value[64];
+    char root[PATH_MAX], value[64];
     library_root(root, sizeof(root));
     item_add(shell, ITEM_SECTION, 0, 0, T("Bu Cihaz"), NULL);
     storage_item(shell, ICON_DISK, T("Veri Alanı"), root);
@@ -361,17 +371,7 @@ static void build_storage(Shell *shell) {
     }
     if (shell->shares.count < SHARE_LIMIT) item_add(shell, ITEM_ACTION, SET_SHARE_ADDRESS, ICON_FOLDER, T("Ağ Klasörü Ekle"), NULL);
     item_add(shell, ITEM_NOTE, 0, 0, T("Bilgisayar veya NAS üzerindeki paylaşılan klasörler. Yalnızca okunur."), NULL);
-    item_add(shell, ITEM_SECTION, 0, 0, T("USB Bellekler"), NULL);
-    int before = shell->item_count;
-    FILE *file = fopen("/proc/mounts", "r");
-    size_t length = strlen(root);
-    while (file && fgets(line, sizeof(line), file)) {
-        if (sscanf(line, "%255s %511s", device, mount) != 2 || strncmp(mount, root, length) != 0 ||
-            strncmp(mount + length, "/USB/", 5) != 0) continue;
-        storage_item(shell, ICON_DISK, mount + length + 5, mount);
-    }
-    if (file) fclose(file);
-    if (shell->item_count == before) item_add(shell, ITEM_NOTE, 0, 0, T("Takılı USB bellek yok."), NULL);
+    build_usb(shell);
 }
 
 static void build_system(Shell *shell) {
@@ -391,6 +391,7 @@ static void build_system(Shell *shell) {
     item_add(shell, ITEM_INFO, 0, ICON_CLOCK, T("Çalışma Süresi"), value);
     item_add(shell, ITEM_INFO, 0, ICON_GEAR, T("Linux Çekirdeği"), info->kernel);
     item_add(shell, ITEM_INFO, 0, ICON_GAUGE, T("Grafik Motoru"), shell->info.name ? shell->info.name : T("Bilinmiyor"));
+    build_updates(shell);
 }
 
 static void build_power(Shell *shell) {
@@ -859,14 +860,15 @@ static void item_activate(Shell *shell, const Item *item) {
             dialog_confirm(shell, SET_RESTART, T("Cihaz yeniden başlatılsın mı?"), "", T("Yeniden Başlat"));
             break;
         default:
-            if (item->id >= SET_TMDB) addon_activate(shell, item->id);
+            if (item->id >= SET_USB) device_activate(shell, item);
+            else if (item->id >= SET_TMDB) addon_activate(shell, item->id);
             break;
     }
 }
 
 static void settings_reset(Shell *shell) {
     static const char *names[] = {"performance", "volume", "screensaver", "backdrop", "clock12", "resume_row", "zone", "device_name", "audio_output",
-                                  "film_web", "key_sounds", "match_rate", "sound_language", "subtitle_language", "subtitle_size"};
+                                  "film_web", "key_sounds", "match_rate", "screen_margin", "display_mode", "sound_language", "subtitle_language", "subtitle_size"};
     char directory[PATH_MAX], path[PATH_MAX];
     if (!settings_directory(directory, sizeof(directory), false)) return;
     for (int i = 0; i < COUNT_OF(names); ++i)
@@ -877,6 +879,7 @@ static void settings_reset(Shell *shell) {
     options_load(shell);
     shell->options.speaker[0] = '\0';
     SDL_AtomicSet(&shell->films.web, shell->options.web);
+    margin_apply(shell);
     shell->film.size = 1;
     shell->preference = PERFORMANCE_AUTO;
     shell->volume = 100;
@@ -973,7 +976,8 @@ static void dialog_accept(Shell *shell) {
             shell->running = false;
             break;
         default:
-            if (done.id >= SET_TMDB) addon_accept(shell, &done);
+            if (done.id >= SET_USB) device_accept(shell, &done);
+            else if (done.id >= SET_TMDB) addon_accept(shell, &done);
             else if (done.id >= SET_FILM_SEARCH) film_accept(shell, &done);
             else tv_accept(shell, &done);
             break;
@@ -1117,6 +1121,15 @@ static bool handle_settings(Shell *shell, SDL_Keycode key) {
         return false;
     }
     if (item.kind == ITEM_SLIDER && (key == SDLK_LEFT || key == SDLK_RIGHT)) {
+        if (item.id == SET_MARGIN) {
+            int margin = SDL_clamp(shell->options.margin + (key == SDLK_LEFT ? -1 : 1), 0, MARGIN_LIMIT);
+            if (margin == shell->options.margin) return false;
+            shell->options.margin = margin;
+            option_save(shell, "screen_margin", margin);
+            margin_apply(shell);
+            settings_build(shell);
+            return true;
+        }
         shell->volume += key == SDLK_LEFT ? -5 : 5;
         shell->volume = shell->volume < 0 ? 0 : shell->volume > 100 ? 100 : shell->volume;
         shell->muted = false;
@@ -1134,6 +1147,7 @@ static bool addons_sync(Shell *shell);
 
 static bool services_sync(Shell *shell) {
     bool changed = addons_sync(shell);
+    changed = device_sync(shell) || changed;
     int version = SDL_AtomicGet(&shell->wifi.version);
     if (version != shell->wifi_version) {
         static WifiView next;

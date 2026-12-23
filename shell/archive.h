@@ -20,7 +20,7 @@
 #define TMDB_KEY 400
 #define FRAME_CACHE 160
 #define POSTER_CACHE 240
-#define SCENE_CACHE 24
+#define SCENE_CACHE 36
 
 typedef enum { WORK_FILM, WORK_SERIES, WORK_VIDEO } WorkKind;
 

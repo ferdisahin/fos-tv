@@ -1,3 +1,4 @@
+#define _GNU_SOURCE /* For posix_spawn in a session of its own. */
 #include <SDL.h>
 #include <SDL_ttf.h>
 #include <SDL_syswm.h>
@@ -10,7 +11,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
-#define FOS_VERSION "0.9.3"
+#define FOS_VERSION "0.9.4"
 
 #include "languages.h"
 #include "system.h"
@@ -28,6 +29,7 @@
 #include "archive.h"
 #include "subtitles.h"
 #include "opensubtitles.h"
+#include "update.h"
 #include "shares.h"
 
 #define UI_WIDTH 1280
@@ -41,6 +43,7 @@
 #define ROW_LIMIT 1400
 #define FILM_SLOTS 72
 #define HERO_SLIDES 6
+#define SCENE_SLOTS 12
 #define FILM_SEASONS 80
 #define SUBTITLE_LINES 5
 #define SIDE_X 372
@@ -50,6 +53,9 @@
 #define TV_FAVORITES 500
 #define FOS_EXIT_POWEROFF 70
 #define FOS_EXIT_REBOOT 71
+#define FOS_EXIT_DISPLAY 72 /* fos-session starts the shell again. */
+#define USB_LIMIT 8
+#define MARGIN_LIMIT 5
 
 typedef enum { FONT_HERO, FONT_TITLE, FONT_CLOCK, FONT_HEAD, FONT_BODY, FONT_SMALL, FONT_COUNT } FontRole;
 typedef enum { PAGE_HOME, PAGE_FILMS, PAGE_MUSIC, PAGE_TV, PAGE_FILES, PAGE_SETTINGS, PAGE_COUNT } Page;
@@ -106,6 +112,12 @@ typedef struct {
     uint64_t back_old;
     Uint64 back_changed;
     float back_ease;
+    uint64_t seek_key; /* The work whose picture should be behind the page. */
+    Uint64 seek_since;
+    int seek_step;
+    uint64_t lead_key; /* The last poster that had the focus, for the top of the film page. */
+    Uint64 lead_changed;
+    float lead_ease;
     char search[72];
     WatchedList watched;
     PictureSlot slots[FILM_SLOTS];
@@ -210,6 +222,11 @@ typedef struct {
     uint64_t subject;
 } Dialog;
 
+typedef struct {
+    char name[32]; /* The device, as sda1. */
+    char title[64];
+} UsbDrive;
+
 /* The window for a folder on the network. It stays open until the folder is connected. */
 typedef struct {
     Share share;
@@ -229,6 +246,7 @@ typedef struct {
     int backdrop;
     int clock12;
     int resume;
+    int margin; /* Free edge of the TV in percent. */
     int match; /* Run the TV at the pace of the film. */
     int sounds; /* Play a sound for keys in the menus. */
     int web; /* Look up films on the web. */
@@ -316,6 +334,17 @@ typedef struct {
     Addons addons;
     int addons_version;
     int tmdb_state;
+    Updates updates;
+    int updates_version, updates_received;
+    UsbDrive usb[USB_LIMIT];
+    int usb_count;
+    bool usb_known;
+    unsigned long usb_generation;
+    Uint64 usb_looked;
+    char usb_leaving[32]; /* The drive that is being released. */
+    Uint64 usb_leaving_since;
+    char display_trial[16]; /* A mode that waits for a yes. */
+    Uint64 display_until;
     Shares shares;
     ShareForm share_form;
     ResumeList resume;
@@ -323,6 +352,7 @@ typedef struct {
     Player player;
     Uint64 player_controls_until;
     uint64_t playing_key;
+    char playing_path[PATH_MAX];
     double resume_at;
     Uint64 resume_saved_at;
 
@@ -463,6 +493,7 @@ static bool handle_key(Shell *shell, SDL_Keycode key);
 #include "live_ui.h"
 #include "film_ui.h"
 #include "addons_ui.h"
+#include "device_ui.h"
 #include "hero.h"
 #include "setup.h"
 
@@ -474,6 +505,7 @@ static void draw_screen(Shell *shell) {
     else if (shell->setup) draw_setup(shell);
     else draw_page(shell);
     if (!shell->saver) {
+        if (!shell->player.active && !shell->setup) draw_edges(shell);
         if (shell->dialog.kind) draw_dialog(shell);
         draw_notice(shell);
     }
@@ -679,6 +711,7 @@ static void playback_start(Shell *shell, const char *path, const char *title, bo
     bool silent = playback_silent(shell);
     SDL_AtomicSet(&shell->films.paused, 1);
     film_begin(shell, path);
+    snprintf(shell->playing_path, sizeof(shell->playing_path), "%s", path);
     shell->player.active = true;
     snprintf(shell->player.title, sizeof(shell->player.title), "%.255s", title);
     shell->player_controls_until = SDL_GetTicks64() + 4000;
@@ -949,7 +982,7 @@ static int init(Shell *shell, bool self_test, bool remote_mode) {
         /* 4K runs at 30 pictures per second here, which makes films and menus uneven. */
         SDL_DisplayMode wanted;
         const char *driver = SDL_GetCurrentVideoDriver();
-        bool smooth = !self_test && driver && strcmp(driver, "KMSDRM") == 0 && display_smooth(&wanted);
+        bool smooth = !self_test && driver && strcmp(driver, "KMSDRM") == 0 && (display_wanted(shell, &wanted) || display_smooth(&wanted));
         if (smooth) flags = SDL_WINDOW_FULLSCREEN;
         shell->window = SDL_CreateWindow("FOS TV", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, smooth ? wanted.w : UI_WIDTH, smooth ? wanted.h : UI_HEIGHT, flags);
         if (!shell->window) return 1;
@@ -1013,6 +1046,7 @@ static void cleanup(Shell *shell) {
     player_stop(&shell->player);
     request_close();
     addons_stop(&shell->addons);
+    updates_stop(&shell->updates);
     films_stop(&shell->films);
     film_free(shell);
     for (int i = 0; i < TEXT_CACHE_SIZE; ++i)
@@ -1085,6 +1119,7 @@ static bool language_test(void) {
 }
 #include "film_test.h"
 #include "addons_test.h"
+#include "device_test.h"
 
 static int core_test(Shell *shell) {
     char directory[] = "/tmp/fos-core-test-XXXXXX";
@@ -1163,6 +1198,7 @@ static int core_test(Shell *shell) {
 
     if (language_test()) result = test_failed(__LINE__);
     if (addons_test(shell)) result = test_failed(__LINE__);
+    if (device_test()) result = test_failed(__LINE__);
     /* Page order and focus: up to the bar, across to the settings, down into them. */
     if (shell->page != PAGE_HOME || shell->row != 1) result = test_failed(__LINE__);
     handle_key(shell, SDLK_UP);
@@ -1198,6 +1234,13 @@ static int core_test(Shell *shell) {
     /* A choice from a list, and typing on the screen keyboard. */
     settings_tab_open(shell, 3);
     handle_key(shell, SDLK_RIGHT);
+    /* The edge of the TV: a slider with a stop at both ends. */
+    for (int i = 0; i < MARGIN_LIMIT + 2; ++i) handle_key(shell, SDLK_RIGHT);
+    if (shell->options.margin != MARGIN_LIMIT || settings_number("screen_margin", 0, 0, 9) != MARGIN_LIMIT) result = test_failed(__LINE__);
+    draw(shell, NULL);
+    for (int i = 0; i < MARGIN_LIMIT; ++i) handle_key(shell, SDLK_LEFT);
+    if (shell->options.margin != 0 || !shell->item_focus) result = test_failed(__LINE__);
+    handle_key(shell, SDLK_DOWN);
     handle_key(shell, SDLK_DOWN);
     handle_key(shell, SDLK_DOWN);
     handle_key(shell, SDLK_RETURN);
@@ -1382,6 +1425,9 @@ int main(int argc, char **argv) {
     if (!films_start(&shell.films)) fprintf(stderr, "FOS_ARCHIVE_UNAVAILABLE\n");
     if (!addons_start(&shell.addons, &shell.films)) fprintf(stderr, "FOS_ADDONS_UNAVAILABLE\n");
     addons_apply(&shell);
+    if (!updates_start(&shell.updates)) fprintf(stderr, "FOS_UPDATES_UNAVAILABLE\n");
+    margin_apply(&shell);
+    update_report(&shell);
     if (shell.options.tmdb == ADDON_ON && shell.options.tmdb_key[0]) addons_check(&shell.addons);
     shares_open(&shell.shares);
     tv_favorites_load(&shell);
@@ -1391,6 +1437,7 @@ int main(int argc, char **argv) {
     if (!wifi_start(&shell.wifi)) fprintf(stderr, "FOS_WIFI_UNAVAILABLE\n");
     if (!bluetooth_start(&shell.bluetooth, shell.options.speaker)) fprintf(stderr, "FOS_BLUETOOTH_UNAVAILABLE\n");
     if (setup_wanted()) setup_open(&shell);
+    else display_trial_open(&shell);
     shell.last_input = SDL_GetTicks64();
     shell.running = true;
     while (shell.running) {
@@ -1411,7 +1458,7 @@ int main(int argc, char **argv) {
             /* The catalogue thread reports through a counter, which costs nothing to check. */
             int step = SDL_AtomicGet(&shell.films.working) ? 100 : 1000;
             if (shell.animating) step = shell.last_frame_ms < 15.0 ? 16 - (int)shell.last_frame_ms : 1;
-            if (step > 100 && shell.page == PAGE_TV) step = 100;
+            if (step > 100 && (shell.page == PAGE_TV || backdrop_waits(&shell))) step = 100;
             if (step > 150 && (shell.page == PAGE_SETTINGS || shell.setup || shell.notice[0])) step = 150;
             if (playing) step = shell.player.failed ? 1000 : shell.player.paused ? 250 : shell.tv.playing && !shell.tv.steady ? 40 :
                                       shell.last_frame_ms < 11.0 ? 12 - (int)shell.last_frame_ms : 1;
@@ -1448,6 +1495,10 @@ int main(int argc, char **argv) {
                 break;
             }
             if (saver_due(&shell) || shell.sleep_at) break;
+            if (backdrop_due(&shell)) {
+                redraw = true;
+                break;
+            }
             if (hero_due(&shell)) {
                 hero_turn(&shell, 1, true);
                 redraw = true;

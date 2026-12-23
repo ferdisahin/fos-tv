@@ -12,9 +12,7 @@
 #define POSTER_H 276
 #define VIDEO_H 104
 #define POSTER_STEP 197
-#define WIDE_W 280
 #define WIDE_H 106
-#define WIDE_STEP 296
 #define TILE_W 132
 #define TILE_H 76
 #define TILE_STEP 148
@@ -70,8 +68,9 @@ static void film_layout(Shell *shell);
 static int film_target(const Shell *shell, int index);
 static void film_facts(Shell *shell, int index, char *value, size_t size);
 static void film_episode(const ArchiveFile *file, char *value, size_t size);
-static void film_card(Shell *shell, int file, bool whole, float x, float y, int w, int h, float focus, bool wide);
-static void film_poster(Shell *shell, int index, float x, float y, int w, int h, float focus, bool caption);
+static void film_card(Shell *shell, int file, float x, float y, int w, int h, float focus);
+static void film_poster(Shell *shell, int index, int file, float x, float y, int w, int h, float focus, int captions);
+static void usb_title(const char *name, char *title, size_t size);
 static void film_scene(Shell *shell);
 static void draw_detail(Shell *shell);
 static void draw_subtitles(Shell *shell, bool raised);
@@ -243,10 +242,10 @@ static void layout(Shell *shell) {
             add_row(shell, ROW_APPS, SHORTCUT_COUNT, 352 + more, TILE_H, 0);
             int y = 490 + more;
             if (shell->film.continue_count) {
-                add_row(shell, ROW_CONTINUE, shell->film.continue_count, y, WIDE_H, 0);
-                y += WIDE_H + 62;
+                add_row(shell, ROW_CONTINUE, shell->film.continue_count, y, POSTER_H + 48, 0);
+                y += POSTER_H + 48 + 66;
             }
-            if (films) add_row(shell, ROW_RECENT, films, y, WIDE_H, 0);
+            if (films) add_row(shell, ROW_RECENT, films, y, POSTER_H + 48, 0);
             else add_row(shell, ROW_EMPTY, 1, y, WIDE_H, 0);
             break;
         }
@@ -278,8 +277,8 @@ static float scroll_target(const Shell *shell) {
 static float slide_target(const Shell *shell, RowKind kind) {
     for (int i = 0; i < shell->row_count; ++i) {
         if (shell->rows[i].kind != kind) continue;
-        int visible = PAGE_W / WIDE_STEP, past = shell->columns[i] - visible + 1;
-        return past > 0 ? (float)(past * WIDE_STEP) : 0;
+        int visible = PAGE_W / POSTER_STEP, past = shell->columns[i] - visible + 1;
+        return past > 0 ? (float)(past * POSTER_STEP) : 0;
     }
     return 0;
 }
@@ -335,7 +334,8 @@ static void motion_step(Shell *shell, bool jump) {
     FilmUi *film = &shell->film;
     film->slide_ease = jump ? 1.0f : fminf(1, (float)(now - film->slide_changed) / HERO_TURN_MS);
     film->back_ease = jump ? 1.0f : fminf(1, (float)(now - film->back_changed) / HERO_SCENE_MS);
-    shell->animating = moving || shell->focus_ease < 1 || shell->page_ease < 1 || film->slide_ease < 1 || film->back_ease < 1;
+    film->lead_ease = jump ? 1.0f : fminf(1, 0.15f + (float)(now - film->lead_changed) / 260.0f);
+    shell->animating = moving || film->lead_ease < 1 || shell->focus_ease < 1 || shell->page_ease < 1 || film->slide_ease < 1 || film->back_ease < 1;
 }
 
 static float focus_of(const Shell *shell, int row, int column) {
@@ -431,8 +431,15 @@ static void draw_nav(Shell *shell) {
 /* Home and films */
 
 /* The video that was left open last, or a file of the newest film. */
+static int work_find(const FilmUi *film, uint64_t key) {
+    for (int i = 0; key && film->data && i < film->data->work_count; ++i) if (film->data->works[i].key == key) return i;
+    return -1;
+}
+
 static int featured_film(const Shell *shell) {
     const FilmUi *film = &shell->film;
+    int lead = shell->page == PAGE_FILMS ? work_find(film, film->lead_key) : -1;
+    if (lead >= 0) return film_target(shell, lead);
     return film->continue_count ? film->continued[0] : film_target(shell, film->recent[0]);
 }
 
@@ -460,7 +467,10 @@ static void draw_hero(Shell *shell, int row, float alpha) {
     if (film->recent_count) {
         const ArchiveFile *file = &film->data->files[featured_film(shell)];
         const ResumePoint *resume = resume_find(&shell->resume, file->key);
-        eyebrow = resume ? T("KALDIĞIN YERDEN") : T("SON EKLENEN");
+        bool lead = shell->page == PAGE_FILMS && film->lead_key && file->work != film->recent[0];
+        WorkKind kind = film->data->works[file->work].kind;
+        eyebrow = resume ? T("KALDIĞIN YERDEN") : !lead ? T("SON EKLENEN") : kind == WORK_SERIES ? T("DİZİ") : kind == WORK_FILM ? T("FİLM") : T("VİDEO");
+        if (shell->page == PAGE_FILMS) alpha *= film->lead_ease;
         title = film->data->works[file->work].name;
         first = resume ? T("Devam Et") : T("Hemen İzle");
         second = shell->page == PAGE_HOME ? "Tüm Filmler" : T("Ayrıntılar");
@@ -558,11 +568,11 @@ static void draw_scenic(Shell *shell) {
                     int i = order < row->count ? order : shell->columns[r];
                     if (order < row->count && r == shell->row && i == shell->columns[r]) continue;
                     if (order == row->count && r != shell->row) continue;
-                    float x = PAGE_X + (float)(wall ? POSTER_STEP : WIDE_STEP) * i - slide, focus = focus_of(shell, r, i);
-                    if (row->kind == ROW_POSTERS) film_poster(shell, film->grid[row->first + i], x, y, POSTER_W, POSTER_H, focus, true);
-                    else if (wall) film_card(shell, film->data->works[film->grid[row->first + i]].first, true, x, y, POSTER_W, VIDEO_H, focus, false);
-                    else if (row->kind == ROW_CONTINUE) film_card(shell, film->continued[i], false, x, y, WIDE_W, WIDE_H, focus, true);
-                    else film_card(shell, film->data->works[film->recent[i]].first, true, x, y, WIDE_W, WIDE_H, focus, true);
+                    float x = PAGE_X + (float)POSTER_STEP * i - slide, focus = focus_of(shell, r, i);
+                    if (row->kind == ROW_POSTERS) film_poster(shell, film->grid[row->first + i], -1, x, y, POSTER_W, POSTER_H, focus, 1);
+                    else if (wall) film_card(shell, film->data->works[film->grid[row->first + i]].first, x, y, POSTER_W, VIDEO_H, focus);
+                    else if (row->kind == ROW_CONTINUE) film_poster(shell, film->data->files[film->continued[i]].work, film->continued[i], x, y, POSTER_W, POSTER_H, focus, 2);
+                    else film_poster(shell, film->recent[i], -1, x, y, POSTER_W, POSTER_H, focus, 2);
                 }
             }
         }
@@ -580,6 +590,14 @@ static void draw_library(Shell *shell) {
     size_t shares = strlen(LIBRARY_SHARES);
     if (strncmp(inside, "/" LIBRARY_SHARES, shares + 1) == 0) {
         snprintf(place, sizeof(place), "/%s%s", T(LIBRARY_SHARES), inside + 1 + shares);
+        inside = place;
+    }
+    if (strncmp(inside, "/USB/", 5) == 0) {
+        char drive[64], name[64];
+        size_t length = strcspn(inside + 5, "/");
+        snprintf(name, sizeof(name), "%.*s", (int)SDL_min(length, sizeof(name) - 1), inside + 5);
+        usb_title(name, drive, sizeof(drive));
+        snprintf(place, sizeof(place), "/USB/%s%.3900s", drive, inside + 5 + length);
         inside = place;
     }
     text(shell, FONT_BODY, *inside == '/' ? inside + 1 : music ? T("Cihazındaki tüm parçalar") : T("Cihazındaki tüm dosyalar"),
@@ -617,7 +635,9 @@ static void draw_library(Shell *shell) {
         Icon icon = item->directory ? ICON_FOLDER : library_matches(item->name, LIBRARY_VIDEO) ? ICON_FILM :
                     library_matches(item->name, LIBRARY_AUDIO) ? ICON_NOTE : ICON_FILE;
         art_icon(&shell->art, icon, PAGE_X + 20, y + 14, 24, color, 1);
-        text(shell, FONT_BODY, strcmp(item->name, LIBRARY_SHARES) == 0 ? T(LIBRARY_SHARES) : item->name, PAGE_X + 62, y + 26, 0, 900, color, 1);
+        char drive[64] = "";
+        if (strcmp(inside, "/USB") == 0) usb_title(item->name, drive, sizeof(drive));
+        text(shell, FONT_BODY, drive[0] ? drive : strcmp(item->name, LIBRARY_SHARES) == 0 ? T(LIBRARY_SHARES) : item->name, PAGE_X + 62, y + 26, 0, 900, color, 1);
         char size[48];
         if (item->directory) snprintf(size, sizeof(size), T("Klasör"));
         else snprintf(size, sizeof(size), "%.1f MB", item->size / 1e6);
@@ -692,7 +712,7 @@ static void draw_player(Shell *shell) {
 
 static void draw_page(Shell *shell) {
     if (shell->page == PAGE_FILMS && shell->film.open) film_scene(shell);
-    else if (shell->page == PAGE_HOME) hero_backdrop(shell, 0, 1);
+    else if (shell->page == PAGE_HOME || shell->page == PAGE_FILMS) hero_backdrop(shell, 0, 1);
     else art_backdrop(&shell->art, 0, shell->dim.value, 1);
     bool scrolled = shell->scroll.value > 0.5f;
     if (scrolled) SDL_RenderSetClipRect(shell->renderer, &(SDL_Rect){0, NAV_BOTTOM, UI_WIDTH, UI_HEIGHT - NAV_BOTTOM});
@@ -703,7 +723,7 @@ static void draw_page(Shell *shell) {
     if (scrolled) SDL_RenderSetClipRect(shell->renderer, NULL);
     /* Fade new pages in by laying the backdrop over them. */
     if (shell->page_ease < 1) {
-        if (shell->page == PAGE_HOME) hero_backdrop(shell, NAV_BOTTOM, 1 - shell->page_ease);
+        if (shell->page == PAGE_HOME || (shell->page == PAGE_FILMS && !shell->film.open)) hero_backdrop(shell, NAV_BOTTOM, 1 - shell->page_ease);
         else art_backdrop(&shell->art, NAV_BOTTOM, shell->dim.value, 1 - shell->page_ease);
     }
     draw_nav(shell);

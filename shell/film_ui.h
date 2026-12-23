@@ -29,6 +29,18 @@ static PictureSlot *film_picture(Shell *shell, uint64_t key, int kind, const cha
         if (item->used && item->key == key && item->kind == kind) slot = item;
         else if (item->used < oldest->used) oldest = item;
     }
+    if (!slot && kind == PICTURE_SCENE) {
+        /* These are large, so only the last few stay in memory. */
+        PictureSlot *last = NULL;
+        int scenes = 0;
+        for (int i = 0; i < FILM_SLOTS; ++i) {
+            PictureSlot *item = &film->slots[i];
+            if (!item->used || item->kind != kind) continue;
+            ++scenes;
+            if (!last || item->used < last->used) last = item;
+        }
+        if (scenes >= SCENE_SLOTS) oldest = last;
+    }
     Uint64 now = SDL_GetTicks64();
     if (!slot) {
         slot = oldest;
@@ -381,7 +393,7 @@ static void film_plate(Shell *shell, uint64_t key, Icon icon, float x, float y, 
 }
 
 /* A wide card with a frame of the video. A work shows its name, a file also where it was left. */
-static void film_card(Shell *shell, int file, bool whole, float x, float y, int w, int h, float focus, bool wide) {
+static void film_card(Shell *shell, int file, float x, float y, int w, int h, float focus) {
     if (y > UI_HEIGHT + 30 || y + h < 0 || x > UI_WIDTH + 30 || x + w < -30) return;
     const ArchiveFile *item = &shell->film.data->files[file];
     const Work *work = &shell->film.data->works[item->work];
@@ -394,28 +406,14 @@ static void film_card(Shell *shell, int file, bool whole, float x, float y, int 
     else film_plate(shell, item->key, work->kind == WORK_SERIES ? ICON_TV : ICON_FILM, x, y, w, h, grow);
     if (focus > 0.01f) art_shape(&shell->art, SPRITE_RING, x, y, w, h, 14, white, white, grow, focus);
 
-    const ResumePoint *resume = whole && work->count > 1 ? NULL : resume_find(&shell->resume, item->key);
-    char detail[96] = "", span[32];
-    if (resume) {
-        format_span(resume->duration - resume->position, span, sizeof(span));
-        if (item->episode) snprintf(detail, sizeof(detail), T("S%d B%d  ·  %s kaldı"), item->season, item->episode, span);
-        else snprintf(detail, sizeof(detail), T("%s kaldı"), span);
-    } else if (whole && work->kind == WORK_SERIES) snprintf(detail, sizeof(detail), T("%d bölüm"), work->count);
-    else if (slot && slot->header.duration > 0) format_span(slot->header.duration, detail, sizeof(detail));
-    int room = wide ? w - 76 : w - 28;
-    if (wide) {
-        text(shell, FONT_BODY, work->name, x + 15, y + h - (resume ? 49 : 40), 0, room, white, 1);
-        text(shell, FONT_SMALL, detail, x + 15, y + h - (resume ? 27 : 18), 0, room, soft, 1);
-        if (!whole) {
-            art_shape(&shell->art, SPRITE_PANEL, x + w - 49, y + h - 49, 36, 36, 18, (SDL_Color){20, 20, 24, 190}, (SDL_Color){20, 20, 24, 190}, 0, 1);
-            art_icon(&shell->art, ICON_PLAY, x + w - 40, y + h - 40, 18, white, 1);
-        }
-    } else text(shell, FONT_SMALL, work->name, x + 14, y + h - (resume ? 24 : 18), 0, room, white, 1);
-    if (resume) progress(shell, x + 15, y + h - 12, room, resume->position / resume->duration);
+    const ResumePoint *resume = work->count > 1 ? NULL : resume_find(&shell->resume, item->key);
+    text(shell, FONT_SMALL, work->name, x + 14, y + h - (resume ? 24 : 18), 0, w - 28, white, 1);
+    if (resume) progress(shell, x + 15, y + h - 12, w - 28, resume->position / resume->duration);
 }
 
 /* The poster of a work. Without one, a frame of the video carries the name. */
-static void film_poster(Shell *shell, int index, float x, float y, int w, int h, float focus, bool caption) {
+/* With a file, the poster stands for that file and says how much of it is left. */
+static void film_poster(Shell *shell, int index, int file, float x, float y, int w, int h, float focus, int captions) {
     if (y > UI_HEIGHT + 30 || y + h + 30 < 0) return;
     const Work *work = &shell->film.data->works[index];
     float grow = 0.045f * focus;
@@ -429,13 +427,28 @@ static void film_poster(Shell *shell, int index, float x, float y, int w, int h,
     else film_plate(shell, work->key, work->kind == WORK_SERIES ? ICON_TV : ICON_FILM, x, y, w, h, grow);
     if (!card || !poster) paragraph(shell, FONT_BODY, work->name, x + 14, y + h - 64, w - 28, 2, white, 1);
     if (focus > 0.01f) art_shape(&shell->art, SPRITE_RING, x, y, w, h, 14, white, white, grow, focus);
-    const ResumePoint *resume = work->count == 1 ? resume_find(&shell->resume, shell->film.data->files[work->first].key) : NULL;
+    const ArchiveFile *item = &shell->film.data->files[file >= 0 ? file : work->first];
+    const ResumePoint *resume = file >= 0 || work->count == 1 ? resume_find(&shell->resume, item->key) : NULL;
     if (resume) progress(shell, x + 14, y + h - 12, w - 28, resume->position / resume->duration);
     else if (work->count == 1 && watched_find(&shell->film.watched, shell->film.data->files[work->first].key)) {
         art_shape(&shell->art, SPRITE_PANEL, x + w - 38, y + 10, 28, 28, 14, (SDL_Color){20, 20, 24, 200}, (SDL_Color){20, 20, 24, 200}, 0, 1);
         art_icon(&shell->art, ICON_CHECK, x + w - 32, y + 16, 16, amber, 1);
     }
-    if (caption) text(shell, FONT_SMALL, work->name, x + w / 2.0f, y + h + 18 + 6 * focus, 0.5f, w - 4, focus > 0.5f ? white : soft, 1);
+    if (file >= 0 && focus > 0.01f) {
+        /* These start at once, without the page of the film. */
+        art_shape(&shell->art, SPRITE_PANEL, x + w / 2.0f - 27, y + h / 2.0f - 27, 54, 54, 27, (SDL_Color){20, 20, 24, 200}, (SDL_Color){20, 20, 24, 200}, 0, focus);
+        art_icon(&shell->art, ICON_PLAY, x + w / 2.0f - 12, y + h / 2.0f - 13, 26, white, focus);
+    }
+    if (captions) text(shell, FONT_SMALL, work->name, x + w / 2.0f, y + h + 18 + 6 * focus, 0.5f, w - 4, focus > 0.5f ? white : soft, 1);
+    if (captions < 2) return;
+    char detail[96] = "", span[32];
+    if (file >= 0 && resume) {
+        format_span(resume->duration - resume->position, span, sizeof(span));
+        if (item->episode) snprintf(detail, sizeof(detail), T("S%d B%d  ·  %s kaldı"), item->season, item->episode, span);
+        else snprintf(detail, sizeof(detail), T("%s kaldı"), span);
+    } else if (work->kind == WORK_SERIES) snprintf(detail, sizeof(detail), T("%d bölüm"), work->count);
+    else if (work->year) snprintf(detail, sizeof(detail), "%d", work->year);
+    text(shell, FONT_SMALL, detail, x + w / 2.0f, y + h + 39 + 6 * focus, 0.5f, w - 4, muted, 1);
 }
 
 /* A soft, dark picture of the film fills the screen behind its details. */
@@ -544,7 +557,7 @@ static void draw_detail(Shell *shell) {
     const Work *work = &film->data->works[film->work];
     float top = -shell->scroll.value;
     if (top > -470) {
-        film_poster(shell, film->work, PAGE_X, top + 104, DETAIL_POSTER_W, DETAIL_POSTER_H, 0, false);
+        film_poster(shell, film->work, -1, PAGE_X, top + 104, DETAIL_POSTER_W, DETAIL_POSTER_H, 0, 0);
         bool large = text_width(shell, FONT_HERO, work->name) <= 890;
         text(shell, large ? FONT_HERO : FONT_TITLE, work->name, DETAIL_TEXT_X - 2, top + 140, 0, 890, white, 1);
         char facts[300], folded[2][200];

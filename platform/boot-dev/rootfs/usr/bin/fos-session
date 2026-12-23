@@ -21,6 +21,8 @@ bluetooth_audio=/usr/lib/fos/bluetooth/asound.conf
 if [ -r "$bluetooth_audio" ]; then export ALSA_CONFIG_PATH=/usr/share/alsa/alsa.conf:$bluetooth_audio; fi
 session_log=/run/fos/session.log
 shell_log=/run/fos-shell.log
+# Set by an update from the settings, until the new version has run for a while.
+trial=$FOS_SETTINGS_DIR/update_trial
 child=
 server=
 backoff=1
@@ -119,6 +121,7 @@ while :; do
             grep '^FOS_READY ' "$shell_log" | tail -1 > /var/lib/fos/diagnostics/last-boot.log
             boot_recorded=1
         fi
+        if [ -f "$trial" ] && [ "$(($(cut -d. -f1 /proc/uptime)-started))" -ge 30 ]; then rm -f "$trial"; log FOS_UPDATE_KEPT; fi
         if [ "$active_mode" = hdmi ] && [ "$(cat "$connected" 2>/dev/null || true)" != connected ]; then
             # A TV drops the connection for a moment when it changes its input or turns on.
             # The shell stays as it is meanwhile, so that no page and no film is lost.
@@ -149,7 +152,12 @@ while :; do
             log FOS_REMOTE_SERVER_EXIT
             server=
             # Never interrupt the TV for the remote display.
-            if [ "$active_mode" = hdmi ]; then continue; fi
+            if [ "$active_mode" = hdmi ]; then
+                # An update stops the server after this script has started it.
+                sleep 2
+                if remote_allowed; then start_server; fi
+                continue
+            fi
             stop_child
             break
         fi
@@ -173,11 +181,33 @@ while :; do
             if [ "$result" = 70 ]; then poweroff; else reboot; fi
             sleep 5
             ;;
+        72)
+            # The shell starts again with another display mode.
+            log FOS_DISPLAY_CHANGE
+            failures=0
+            backoff=1
+            # Many TVs drop the connection for a moment when the mode changes. Without this wait
+            # the shell would start on the remote display.
+            for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+                [ "$active_mode" = hdmi ] || break
+                sleep 1
+                [ "$(cat "$connected" 2>/dev/null || true)" != connected ] || break
+            done
+            continue
+            ;;
     esac
     ended=$(cut -d. -f1 /proc/uptime)
     if [ "$((ended-started))" -ge 30 ]; then failures=0; backoff=1; fi
     failures=$((failures+1))
     log "FOS_SHELL_EXIT status=$result retry=$failures delay=$backoff"
+    if [ -f "$trial" ] && [ "$failures" -ge 3 ]; then
+        log FOS_UPDATE_REVERTED
+        rm -f "$trial"
+        # It replaces this script too, so it must not end with it.
+        setsid /usr/bin/fos-update rollback > /run/fos/update.log 2>&1 &
+        sleep 15
+        continue
+    fi
     if [ "$failures" -eq 5 ]; then
         log 'FOS_RECOVERY available via fos.recovery=1 in boot cmdline'
         tail -n 30 "$session_log" > /var/lib/fos/diagnostics/last-failure.log 2>/dev/null || true
