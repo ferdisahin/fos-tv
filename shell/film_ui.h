@@ -1,6 +1,10 @@
 #ifndef FOS_FILM_UI_H
 #define FOS_FILM_UI_H
 
+static void intro_wish(Shell *shell, int file);
+static void intro_recent(Shell *shell);
+static bool intro_tick(Shell *shell);
+
 /*
  * Film pages: the poster wall, details of one film or series, search, subtitles and the
  * panel for sound and subtitles during playback. Included by main.c after settings.h.
@@ -323,6 +327,7 @@ static void film_show(Shell *shell) {
         film_similar(film);
     }
     refresh_continued(shell);
+    intro_recent(shell);
 }
 
 /* Take over a new archive and new pictures. Returns true if anything changed. */
@@ -762,6 +767,7 @@ static void film_open(Shell *shell, int index) {
     const Work *work = &film->data->works[index];
     const ArchiveFile *target = &film->data->files[film_target(shell, index)];
     for (int i = 0; work->kind == WORK_SERIES && i < film->season_count; ++i) if (film->seasons[i] == target->season) film->season = film->tab = i;
+    intro_wish(shell, film_target(shell, index));
     page_open(shell, PAGE_FILMS, 1);
     shell->scroll = (Spring){0, 0};
     shell->page_changed = SDL_GetTicks64();
@@ -1155,6 +1161,7 @@ static int film_next(const Shell *shell) {
 /* Continue with the next episode shortly after the end of one. Returns true to redraw. */
 static bool film_tick(Shell *shell) {
     FilmUi *film = &shell->film;
+    bool redraw = intro_tick(shell);
     if (shell->player.tracks_known && !film->decided) {
         /* Languages are announced a little after the first picture. */
         Uint64 now = SDL_GetTicks64();
@@ -1163,10 +1170,10 @@ static bool film_tick(Shell *shell) {
     }
     if (!shell->player.finished) {
         film->next_at = 0;
-        return false;
+        return redraw;
     }
     int next = film_next(shell);
-    if (next < 0) return false;
+    if (next < 0) return redraw;
     Uint64 now = SDL_GetTicks64();
     if (!film->next_at) {
         note_position(shell);

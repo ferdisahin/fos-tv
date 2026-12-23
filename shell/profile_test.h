@@ -25,7 +25,7 @@ static bool profile_test(Shell *shell) {
     names_turn(names, sizeof(names), "radio");
     WHO_CHECK(strcmp(names, "+5") == 0);
 
-    WHO_CHECK(settings_personal("resume") && settings_personal("app.radio.favorites") && !settings_personal("volume") && !settings_personal("app.radio.key") && !settings_personal("app..favorite"));
+    WHO_CHECK(settings_personal("resume") && settings_personal("app.radio.favorites") && settings_personal("app.trakt.account") && settings_personal("app.trakt.queue") && !settings_personal("app.queue") && !settings_personal("volume") && !settings_personal("app.radio.key") && !settings_personal("app..favorite"));
     settings_profile = 2;
     WHO_CHECK(settings_place("resume", path, sizeof(path), false) && strstr(path, "/profiles/2/resume"));
     WHO_CHECK(settings_place("volume", path, sizeof(path), false) && !strstr(path, "profiles"));

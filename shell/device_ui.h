@@ -274,7 +274,9 @@ static void build_updates(Shell *shell) {
         if (state == UPDATE_IMAGE_ONLY) snprintf(value, sizeof(value), T("%s çıktı"), offer.version);
         item_add(shell, ITEM_ACTION, SET_UPDATE, ICON_RESTART, T("Güncellemeleri Denetle"), state == UPDATE_CHECKING ? T("Denetleniyor…") : value);
     }
-    if (notes[state][0]) item_add(shell, ITEM_NOTE, 0, 0, T(notes[state]), NULL);
+    if (notes[state][0] && (state != UPDATE_IDLE || !shell->options.news)) item_add(shell, ITEM_NOTE, 0, 0, T(notes[state]), NULL);
+    item_add(shell, ITEM_TOGGLE, SET_NEWS, ICON_CLOCK, T("Yeni Sürümü Haber Ver"), NULL)->on = shell->options.news;
+    if (shell->options.news) item_add(shell, ITEM_NOTE, 0, 0, T("Günde bir kez bakılır. Kurulum yalnızca sen onaylayınca başlar."), NULL);
     if (!busy && settings_text("update_previous", before, sizeof(before)) && strcmp(before, FOS_VERSION) != 0)
         item_add(shell, ITEM_ACTION, SET_UPDATE_BACK, ICON_RESTART, T("Önceki Sürüme Dön"), before);
 }
@@ -294,6 +296,22 @@ static void update_report(Shell *shell) {
     notice(shell, message);
 }
 
+/* Say once that there is a new version, when nobody is busy with something else. */
+static bool update_tell(Shell *shell) {
+    char told[24], message[160];
+    if (!shell->updates_new[0] || !shell->options.news || strcmp(shell->updates_new, shell->updates_told) == 0) return false;
+    if (shell->player.active || shell->dialog.kind || shell->setup || shell->saver || shell->who.open || profile_child || shell->web.open || shell->cast.open ||
+        shell->photo.open || shell->notice[0]) return false;
+    snprintf(shell->updates_told, sizeof(shell->updates_told), "%s", shell->updates_new);
+    if ((settings_text("update_told", told, sizeof(told)) && strcmp(told, shell->updates_new) == 0) ||
+        (shell->page == PAGE_SETTINGS && shell->settings_tab == SETTINGS_TAB_SYSTEM)) return false;
+    settings_save_text("update_told", shell->updates_new);
+    snprintf(message, sizeof(message), T("FOS TV %s çıktı. Ayarlar > Sistem bölümünden kurabilirsin."), shell->updates_new);
+    notice(shell, message);
+    shell->notice_until += 4000;
+    return true;
+}
+
 static bool device_sync(Shell *shell) {
     bool changed = usb_sync(shell);
     changed = display_tick(shell) || changed;
@@ -301,7 +319,13 @@ static bool device_sync(Shell *shell) {
     if (version != shell->updates_version || received != shell->updates_received) changed = true;
     shell->updates_version = version;
     shell->updates_received = received;
-    return changed;
+    if (changed) {
+        SDL_LockMutex(shell->updates.mutex);
+        UpdateState state = shell->updates.state;
+        snprintf(shell->updates_new, sizeof(shell->updates_new), "%s", state == UPDATE_CURRENT || state == UPDATE_IDLE ? "" : shell->updates.offer.version);
+        SDL_UnlockMutex(shell->updates.mutex);
+    }
+    return update_tell(shell) || changed;
 }
 
 static void device_activate(Shell *shell, const Item *item) {

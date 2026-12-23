@@ -20,13 +20,14 @@ enum {
     SET_CLEAR_PICTURES, SET_RESET, SET_SLEEP, SET_POWEROFF, SET_RESTART, SET_SECRET, SET_PAIRING, SET_LANGUAGE, SET_SETUP, SET_SETUP_NEXT,
     SET_PROFILE, SET_PROFILE_ADD, SET_PROFILE_NAME, SET_PROFILE_REMOVE, SET_PIN, SET_KIDS_PLACE,
     SET_LIVE_SEARCH, SET_LIVE_CHANNEL, SET_LIVE_VIEW, SET_LIVE_LISTS, SET_LIVE_SOURCE, SET_LIVE_FILE, SET_LIVE_ADDRESS, SET_LIVE_GUIDE,
-    SET_FILM_SEARCH, SET_FILM_NAME, SET_SHARE_ADDRESS, SET_SHARE_FOLDER, SET_SHARE_USER, SET_SHARE_PASSWORD, SET_SHARE, SET_SHARE_FORM, SET_WEB, SET_SOUNDS, SET_MATCH,
+    SET_FILM_SEARCH, SET_FILM_NAME, SET_SHARE_ADDRESS, SET_SHARE_FOLDER, SET_SHARE_USER, SET_SHARE_PASSWORD, SET_SHARE, SET_SHARE_FORM, SET_WEB, SET_SOUNDS, SET_NEWS, SET_INTRO, SET_SURROUND, SET_MATCH,
     SET_APP_INSTALL, SET_APP_OPEN, SET_APP_ON, SET_APP_FIELD, SET_APP_REMOVE, SET_APP_SEARCH, SET_TILE_MENU, SET_TILE_REMOVE, SET_SUBTITLE_WAIT, SET_SUBTITLE_PICK,
-    SET_WEB_MENU, SET_WEB_ADDRESS, SET_WEB_FIELD, SET_WEB_CHOICE, SET_WEB_CONFIRM, SET_WEB_CLEAR,
+    SET_HISTORY_LINK, SET_HISTORY_LEAVE, SET_WEB_MENU, SET_WEB_ADDRESS, SET_WEB_FIELD, SET_WEB_CHOICE, SET_WEB_CONFIRM, SET_WEB_CLEAR,
     SET_USB, SET_DISPLAY, SET_DISPLAY_KEEP, SET_MARGIN, SET_UPDATE, SET_UPDATE_BACK
 };
 
 static const char *preferences[] = {"Otomatik", "Hafif", "Standart"};
+#define SETTINGS_TAB_SYSTEM 7
 static const char *settings_tabs[SETTINGS_COUNT] = {"Ağ", "Bluetooth", "Ses", "Görüntü", "Genel", "Profiller", "Depolama", "Sistem", "Güç"};
 static const Icon settings_icons[SETTINGS_COUNT] = {
     ICON_WIFI, ICON_BLUETOOTH, ICON_SPEAKER, ICON_DISPLAY, ICON_GEAR, ICON_PERSON, ICON_DISK, ICON_CHIP, ICON_POWER
@@ -77,6 +78,9 @@ static void app_activate(Shell *shell, const Item *item);
 static void app_accept(Shell *shell, const Dialog *done);
 static void app_typed(Shell *shell, int id, const char *typed, uint64_t subject);
 static bool apps_sync(Shell *shell);
+static bool history_sync(Shell *shell);
+static void history_link_close(Shell *shell);
+static void draw_history_code(Shell *shell, float y);
 static void subtitle_cancel(Shell *shell);
 static void build_usb(Shell *shell);
 static void build_screen(Shell *shell);
@@ -109,11 +113,13 @@ static void options_load(Shell *shell) {
     options->sounds = settings_number("key_sounds", 1, 0, 1);
     options->cast = settings_number("cast_always", 1, 0, 1);
     options->phone = settings_number("phone", 1, 0, 1);
+    options->news = settings_number("update_news", 1, 0, 1);
+    options->intro = settings_number("intro_skip", 1, 0, 1);
+    options->surround = settings_number("surround", 0, 0, 1);
     options->match = settings_number("match_rate", 0, 0, 1);
     options->margin = settings_number("screen_margin", 0, 0, MARGIN_LIMIT);
-#ifdef FOS_HAVE_GSTREAMER
+    player_surround = options->surround;
     player_match = options->match;
-#endif
     options->zone = settings_number("zone", -1, 0, COUNT_OF(zones) - 1);
     if (!settings_text("device_name", options->name, sizeof(options->name)))
         snprintf(options->name, sizeof(options->name), "FOS TV");
@@ -268,6 +274,13 @@ static void build_sound(Shell *shell) {
     item_add(shell, ITEM_SLIDER, SET_VOLUME, ICON_SPEAKER, T("Ses Düzeyi"), value)->level = shell->volume;
     item_add(shell, ITEM_TOGGLE, SET_MUTE, ICON_SPEAKER, T("Sessiz"), NULL)->on = shell->muted;
     item_add(shell, ITEM_TOGGLE, SET_SOUNDS, ICON_KEYBOARD, T("Tuş Sesleri"), NULL)->on = shell->options.sounds;
+    SurroundSink sink;
+    bool offered = surround_read(&sink) && sink.dolby >= 6;
+    if (offered || shell->options.surround) {
+        item_add(shell, ITEM_TOGGLE, SET_SURROUND, ICON_SPEAKER, T("Filmlerde 5.1 Ses"), NULL)->on = shell->options.surround;
+        item_add(shell, ITEM_NOTE, 0, 0, offered ? T("TV'ye ARC veya optik kabloyla bağlı bir ses sistemin varsa aç. Ses gelmezse kapat.") :
+                 T("Bağlı TV 5.1 ses aldığını bildirmiyor. Ses gelmezse kapat."), NULL);
+    }
     const char *output = T("Televizyon (HDMI)");
     bool waiting = shell->options.speaker[0] && !active_speaker(shell);
     for (int i = 0; i < shell->bluetooth_view.count; ++i)
@@ -333,6 +346,8 @@ static void build_general(Shell *shell) {
     build_time(shell);
     item_add(shell, ITEM_SECTION, 0, 0, T("İzleme"), NULL);
     item_add(shell, ITEM_TOGGLE, SET_RESUME, ICON_PLAY, T("Kaldığın Yerden Devam Et"), NULL)->on = shell->options.resume;
+    item_add(shell, ITEM_TOGGLE, SET_INTRO, ICON_NEXT, T("Dizilerde İntroyu Atla"), NULL)->on = shell->options.intro;
+    item_add(shell, ITEM_NOTE, 0, 0, T("TV boştayken bölümlerin ortak müziği bulunur. Bölüm oynarken bir düğme çıkar."), NULL);
     item_add(shell, ITEM_TOGGLE, SET_WEB, ICON_FILM, T("Film Bilgilerini İnternetten Al"), NULL)->on = shell->options.web;
     item_add(shell, ITEM_NOTE, 0, 0, SDL_AtomicGet(&shell->films.app_on) ? T("Film ve dizi adları yüklü uygulamada, Vikipedi ve TVmaze sitelerinde aranır.") :
              T("Film ve dizi adları Vikipedi ve TVmaze sitelerinde aranır."), NULL);
@@ -615,6 +630,11 @@ static void draw_settings(Shell *shell) {
             bool covered = focused && fabsf(marker - y) < 27;
             text(shell, FONT_BODY, T(settings_tabs[i]), list + 22, y + ITEM_H / 2.0f, 0, 0, covered ? ink : theme.strong, 1);
             art_icon(&shell->art, ICON_CHEVRON, list + (float)width - 36, y + 20, 14, covered ? quiet_ink : theme.soft, 1);
+            if (i == SETTINGS_TAB_SYSTEM && shell->updates_new[0]) {
+                char value[48];
+                snprintf(value, sizeof(value), T("%s çıktı"), shell->updates_new);
+                text(shell, FONT_SMALL, value, list + (float)width - 52, y + ITEM_H / 2.0f, 1, 0, covered ? quiet_ink : theme.amber, 1);
+            }
         }
     }
     if (shell->section_ease < 1) settings_cover(shell, NAV_BOTTOM, UI_HEIGHT - NAV_BOTTOM, 1 - shell->section_ease);
@@ -741,7 +761,8 @@ static void draw_dialog(Shell *shell) {
     art_shape(&shell->art, SPRITE_PANEL, x, y, width, height, 24, theme.sheet_top, theme.sheet_bottom, 0, 1);
     text(shell, FONT_CLOCK, dialog->title, UI_WIDTH / 2.0f, y + 42, 0.5f, width - 60, theme.strong, 1);
     text(shell, dialog->large ? FONT_TITLE : FONT_SMALL, dialog->text, UI_WIDTH / 2.0f, y + 74, 0.5f, width - 50, dialog->large ? theme.strong : theme.soft, 1);
-    if (dialog->picture) draw_phone_code(shell, UI_WIDTH / 2 - (dialog->picture - 18) / 2, (int)y + 104, 7);
+    if (dialog->picture && dialog->id == SET_HISTORY_LINK) draw_history_code(shell, y + 104);
+    else if (dialog->picture) draw_phone_code(shell, UI_WIDTH / 2 - (dialog->picture - 18) / 2, (int)y + 104, 7);
     for (int i = 0; i < visible; ++i) {
         int option = dialog->scroll + i;
         float ky = y + head + 58.0f * i;
@@ -964,6 +985,21 @@ static void item_activate(Shell *shell, const Item *item) {
             option_save(shell, "key_sounds", options->sounds);
             break;
         case SET_PHONE: phone_page_open(shell); break;
+        case SET_INTRO:
+            options->intro = !options->intro;
+            option_save(shell, "intro_skip", options->intro);
+            if (!options->intro) intros_clear(&shell->intros);
+            break;
+        case SET_SURROUND:
+            options->surround = !options->surround;
+            option_save(shell, "surround", options->surround);
+            player_surround = options->surround;
+            break;
+        case SET_NEWS:
+            options->news = !options->news;
+            option_save(shell, "update_news", options->news);
+            updates_watch(&shell->updates, options->news);
+            break;
         case SET_CAST:
             options->cast = !options->cast;
             option_save(shell, "cast_always", options->cast);
@@ -1012,7 +1048,7 @@ static void item_activate(Shell *shell, const Item *item) {
 
 static void settings_reset(Shell *shell) {
     static const char *names[] = {"performance", "volume", "screensaver", "saver_look", "theme", "backdrop", "clock12", "resume_row", "zone", "device_name", "audio_output",
-                                  "film_web", "key_sounds", "cast_always", "phone", "match_rate", "screen_margin", "display_mode", "sound_language", "subtitle_language", "subtitle_size", "home_order", "searches"};
+                                  "film_web", "key_sounds", "cast_always", "phone", "update_news", "intro_skip", "surround", "match_rate", "screen_margin", "display_mode", "sound_language", "subtitle_language", "subtitle_size", "home_order", "searches"};
     char path[PATH_MAX];
     phone_forget(shell);
     for (int i = 0; i < COUNT_OF(names); ++i)
@@ -1026,6 +1062,7 @@ static void settings_reset(Shell *shell) {
     tiles_collect(shell);
     shell->options.speaker[0] = '\0';
     SDL_AtomicSet(&shell->films.web, shell->options.web);
+    updates_watch(&shell->updates, shell->options.news);
     margin_apply(shell);
     shell->film.size = 1;
     shell->preference = PERFORMANCE_AUTO;
@@ -1114,6 +1151,7 @@ static void dialog_accept(Shell *shell) {
             shell->resume.count = 0;
             shell->film.watched.count = 0;
             shell->find.past_count = 0;
+            history_forget(&shell->history, settings_profile);
             settings_save_text("searches", "");
             watched_set(&shell->film.watched, 0, true);
             watched_set(&shell->film.watched, 0, false);
@@ -1249,6 +1287,7 @@ static bool dialog_key(Shell *shell, SDL_Keycode key) {
     if (key == SDLK_ESCAPE) {
         if (dialog->id == SET_PAIRING) bluetooth_answer(&shell->bluetooth, "");
         if (dialog->id == SET_SUBTITLE_WAIT || dialog->id == SET_SUBTITLE_PICK) subtitle_cancel(shell);
+        else if (dialog->id == SET_HISTORY_LINK) history_link_close(shell);
         else dialog_close(shell);
         return true;
     }
@@ -1370,6 +1409,7 @@ static bool remote_adopt(Shell *shell) {
 static bool services_sync(Shell *shell) {
     bool changed = apps_sync(shell);
     changed = device_sync(shell) || changed;
+    changed = history_sync(shell) || changed;
     int version = SDL_AtomicGet(&shell->wifi.version);
     if (version != shell->wifi_version) {
         static WifiView next;

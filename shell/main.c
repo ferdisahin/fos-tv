@@ -11,11 +11,12 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
-#define FOS_VERSION "0.9.12"
+#define FOS_VERSION "0.9.13"
 
 #include "languages.h"
 #include "system.h"
 #include "library.h"
+#include "surround.h"
 #include "player.h"
 #include "remote_client.h"
 #include "cec_input.h"
@@ -36,6 +37,8 @@
 #include "qr.h"
 #include "phone.h"
 #include "profiles.h"
+#include "history.h"
+#include "intro.h"
 
 #define UI_WIDTH 1280
 #define UI_HEIGHT 720
@@ -177,6 +180,11 @@ typedef struct {
     int panel_row;
     Uint64 next_at;
     Uint64 decide_until;
+    bool intro_begun;
+    bool intro_inside;
+    bool intro_shown;  /* The button is on the screen. */
+    bool intro_skipped;
+    Uint64 intro_until;
     /* Subtitles from the web */
     SubtitleWish wish;
     SubtitleOffer offers[OFFER_LIMIT];
@@ -349,6 +357,9 @@ typedef struct {
     int sounds; /* Play a sound for keys in the menus. */
     int cast;   /* Devices always find the TV. */
     int phone;  /* A phone may be the remote control. */
+    int news;   /* Look for new versions and tell of them. */
+    int intro;  /* Find what the episodes of a series begin with. */
+    int surround; /* Pass on the sound of a film as it is. */
     int web; /* Look up films on the web. */
     int zone;
     char name[48];
@@ -604,6 +615,13 @@ typedef struct {
     QrCode phone_qr;
     char phone_shown[QR_BYTES + 1]; /* The address in the code. */
     bool phone_here;
+    History history;
+    HistoryView history_view;
+    int history_version;
+    QrCode history_qr;
+    bool history_coded; /* The address fits into the picture. */
+    uint64_t history_key; /* The video that was recorded last, and until when it does not count again. */
+    Uint64 history_until;
     TTF_Font *fonts[FONT_COUNT];
     TTF_Font *fallbacks[FONT_COUNT];
     TTF_Font *wide[FONT_COUNT]; /* With Chinese characters. */
@@ -631,7 +649,9 @@ typedef struct {
     ListenUi listen;
     WhoUi who;
     Updates updates;
+    Intros intros;
     int updates_version, updates_received;
+    char updates_new[24], updates_told[24]; /* The version that can be installed, and the one that was told of. */
     UsbDrive usb[USB_LIMIT];
     int usb_count;
     bool usb_known;
@@ -862,14 +882,17 @@ static void draw_web(Shell *shell);
 static void web_open(Shell *shell, const char *app);
 static void web_close(Shell *shell);
 static void cast_open(Shell *shell, const char *app);
+static void history_watched(Shell *shell, uint64_t key, double duration);
 static void cast_close(Shell *shell);
 static void cast_end(Shell *shell);
 static void draw_receiver(Shell *shell);
+static bool controls_visible(Shell *shell);
 static bool listening(const Shell *shell);
 static void listen_stop(Shell *shell);
 
 #include "live_ui.h"
 #include "film_ui.h"
+#include "intro_ui.h"
 #include "device_ui.h"
 #include "hero.h"
 #include "setup.h"
@@ -882,8 +905,8 @@ static void listen_stop(Shell *shell);
 #include "search_ui.h"
 #include "phone_ui.h"
 #include "profile_ui.h"
+#include "history_ui.h"
 
-static bool controls_visible(Shell *shell);
 
 static void draw_screen(Shell *shell) {
     theme_use(page_light(shell));
@@ -929,7 +952,7 @@ static void layer_draw(Shell *shell) {
     shell->layering = false;
     SDL_SetRenderTarget(renderer, NULL);
     bool subtitle = shell->film.choice >= 0 && shell->film.shown[0];
-    if (!shell->layer_controls && !cast_chip(shell) && !subtitle && !shell->film.panel && !shell->who.open && !shell->dialog.kind && !shell->notice[0]) screen_layer_hide();
+    if (!shell->layer_controls && !cast_chip(shell) && !subtitle && !shell->film.panel && !shell->film.intro_shown && !shell->who.open && !shell->dialog.kind && !shell->notice[0]) screen_layer_hide();
     else screen_layer_show(renderer, shell->layer);
 }
 
@@ -1104,7 +1127,10 @@ static void note_position(Shell *shell) {
     double position = player->finished ? player->duration : player->position;
     if (player->duration > 0 && resume_note(&shell->resume, shell->playing_key, position, player->duration))
         resume_save(&shell->resume);
-    if (player->duration > 60 && position >= player->duration * 0.95) watched_set(&shell->film.watched, shell->playing_key, true);
+    if (player->duration > 60 && position >= player->duration * 0.95) {
+        watched_set(&shell->film.watched, shell->playing_key, true);
+        history_watched(shell, shell->playing_key, player->duration);
+    }
     shell->resume_saved_at = SDL_GetTicks64();
 }
 
@@ -1164,6 +1190,7 @@ static void playback_start(Shell *shell, const char *path, const char *title, bo
     player_set_volume(&shell->player, shell->volume, shell->muted);
     const ResumePoint *point = video && shell->options.resume ? resume_find(&shell->resume, key) : NULL;
     shell->playing_key = video ? key : 0;
+    intro_begin(shell);
     shell->resume_at = point ? point->position : 0;
     shell->seek_wait = 0;
     shell->resume_saved_at = SDL_GetTicks64();
@@ -1370,6 +1397,7 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
         shell->player_controls_until = SDL_GetTicks64() + 4000;
         if (key == SDLK_ESCAPE || key == SDLK_BACKSPACE || key == SDLK_AUDIOSTOP) playback_stop(shell);
         else if (shell->film.next_at && (is_enter(key) || key == SDLK_AUDIOPLAY)) film_play(shell, film_next(shell), false);
+        else if (shell->film.intro_shown && is_enter(key)) intro_skip(shell);
         else if ((key == SDLK_UP || key == SDLK_DOWN || key == SDLK_MENU) && !shell->player.failed) {
             player_languages(&shell->player);
             shell->film.panel = true;
@@ -1607,6 +1635,7 @@ static int init(Shell *shell, bool self_test, bool remote_mode) {
         if (cec_device && *cec_device && !cec_start(&shell->cec, cec_device))
             fprintf(stderr, "FOS_CEC_UNAVAILABLE device=%s\n", cec_device);
         remote_keys_start(&shell->remote_keys);
+        surround_prepare(); /* Before the first sound. */
         sounds_start(&shell->sounds, getenv("FOS_ALSA_DEVICE"));
     }
     return 0;
@@ -1627,10 +1656,12 @@ static void cleanup(Shell *shell) {
     player_stop(&shell->player);
     apps_free(shell);
     asker_stop(&shell->asker);
+    history_stop(&shell->history);
     apps_stop(&shell->apps);
     app_logos_free();
     request_close();
     updates_stop(&shell->updates);
+    intros_stop(&shell->intros);
     films_stop(&shell->films);
     film_free(shell);
     photo_free(&shell->photo);
@@ -1711,8 +1742,10 @@ static bool language_test(void) {
 #include "phone_test.h"
 #include "search_test.h"
 #include "profile_test.h"
+#include "history_test.h"
 #include "photo_test.h"
 #include "device_test.h"
+#include "intro_test.h"
 
 static int core_test(Shell *shell) {
     char directory[] = "/tmp/fos-core-test-XXXXXX";
@@ -1795,7 +1828,7 @@ static int core_test(Shell *shell) {
     if (phone_test(shell)) result = test_failed(__LINE__);
     if (search_test(shell)) result = test_failed(__LINE__);
     if (photo_test(shell)) result = test_failed(__LINE__);
-    if (device_test()) result = test_failed(__LINE__);
+    if (device_test() || intro_test()) result = test_failed(__LINE__);
     /* Page order and focus: up to the bar, across to the settings, down into them. */
     if (shell->page != PAGE_HOME || shell->row != HOME_ROW) result = test_failed(__LINE__);
     handle_key(shell, SDLK_UP);
@@ -1949,6 +1982,7 @@ static int core_test(Shell *shell) {
 
     if (live_test(shell)) result = 1;
     if (profile_test(shell)) result = 1;
+    if (!history_test()) result = 1;
     unlink(media_path);
     unlink(text_path);
     unlink(settings_path);
@@ -1988,6 +2022,8 @@ static int media_test(Shell *shell, const char *path) {
 }
 
 static int audio_test(Shell *shell, const char *path) {
+    surround_prepare();
+    player_surround = settings_number("surround", 0, 0, 1);
     if (!player_start(&shell->player, path, "FOS audio test", false, UI_WIDTH, UI_HEIGHT, -1, -1)) {
         fprintf(stderr, "FOS_AUDIO_TEST FAIL: %s\n", shell->player.error);
         return 2;
@@ -2023,6 +2059,7 @@ int main(int argc, char **argv) {
     if (argc == 4 && strcmp(argv[1], "--face") == 0) return poster_main(argv[2], argv[3], PICTURE_FACE);
     if (argc == 4 && strcmp(argv[1], "--thumb") == 0) return photo_main(argv[2], argv[3], PICTURE_THUMB);
     if (argc == 4 && strcmp(argv[1], "--photo") == 0) return photo_main(argv[2], argv[3], PICTURE_PHOTO);
+    if (argc == 4 && strcmp(argv[1], "--intro") == 0) return intro_main(argv[2], argv[3]);
     if (argc == 2 && strcmp(argv[1], "--shares") == 0) return shares_main();
     if (argc == 4 && strcmp(argv[1], "--app") == 0) return app_main(argv[2], argv[3]);
     if (argc == 2 && argv[1][0] != '-' && getenv("FOS_DIRECT_LEASE")) return direct_lease(argv[1]);
@@ -2076,11 +2113,13 @@ int main(int argc, char **argv) {
     apps_installed(&shell.store.installed);
     apps_inherit(&shell);
     if (!films_start(&shell.films)) fprintf(stderr, "FOS_ARCHIVE_UNAVAILABLE\n");
+    if (!intros_start(&shell.intros, &shell.films.paused)) fprintf(stderr, "FOS_INTROS_UNAVAILABLE\n");
     if (!asker_start(&shell.asker)) fprintf(stderr, "FOS_ASK_UNAVAILABLE\n");
+    if (!history_start(&shell.history)) fprintf(stderr, "FOS_HISTORY_UNAVAILABLE\n");
     apps_apply(&shell); /* The app for films is known before the first lookup. */
     if (!apps_start(&shell.apps)) fprintf(stderr, "FOS_APPS_UNAVAILABLE\n");
     if (shell.store.heirs) apps_look(&shell.apps, false);
-    if (!updates_start(&shell.updates)) fprintf(stderr, "FOS_UPDATES_UNAVAILABLE\n");
+    if (!updates_start(&shell.updates, shell.options.news)) fprintf(stderr, "FOS_UPDATES_UNAVAILABLE\n");
     margin_apply(&shell);
     theme_update(&shell);
     update_report(&shell);

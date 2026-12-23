@@ -43,7 +43,8 @@ if [[ -f /fixtures/audio.wav ]]; then
     mknod -m 666 "$root/dev/null" c 1 3
 fi
 chroot "$root" /bin/sh -ec '
-    export PATH=/bin:/sbin:/usr/bin:/usr/sbin HOME=/root
+    export PATH=/bin:/sbin:/usr/bin:/usr/sbin HOME=/tmp/home
+    mkdir -p /tmp/home
     export LD_LIBRARY_PATH=/usr/lib/aarch64-linux-gnu:/usr/lib
     export GST_PLUGIN_SYSTEM_PATH_1_0=/usr/lib/aarch64-linux-gnu/gstreamer-1.0
     export GST_PLUGIN_SCANNER=/usr/lib/aarch64-linux-gnu/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner
@@ -59,6 +60,7 @@ chroot "$root" /bin/sh -ec '
     fi
     /usr/sbin/dropbear -h 2>&1 | head -1
 '
+rm -rf "$root/tmp/home"
 rm -f "$root/dev/null" "$root/tmp/fos-image-test-registry.bin" "$root/tmp/fos-test-video.mp4" "$root/tmp/fos-test-audio.wav"
 
 boot_image="$temp/boot.img"

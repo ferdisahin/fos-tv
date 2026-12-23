@@ -15,7 +15,7 @@
 
 #define APPS_SOURCE "https://raw.githubusercontent.com/ferdisahin/fos-store/main/catalog.json"
 #define APPS_FILES "https://github.com/ferdisahin/"
-#define APPS_FORMAT 2 /* Apps for a later format need a newer FOS TV. */
+#define APPS_FORMAT 3 /* Apps for a later format need a newer FOS TV. */
 #define APPS_AGE 600000
 #define APP_LIMIT 40
 #define APP_FIELDS 4
@@ -25,7 +25,7 @@
 #define APP_LOGOS 64
 #define APP_LOGO 256 /* Longest side */
 
-typedef enum { APP_BROWSE = 1, APP_FILMS = 2, APP_SUBTITLES = 4, APP_CHECK = 8, APP_SCREEN = 16, APP_CAST = 32 } AppAbility;
+typedef enum { APP_BROWSE = 1, APP_FILMS = 2, APP_SUBTITLES = 4, APP_CHECK = 8, APP_SCREEN = 16, APP_CAST = 32, APP_HISTORY = 64 } AppAbility;
 
 typedef struct {
     char id[24];
@@ -215,6 +215,7 @@ static bool app_read(const char *data, AppFacts *app) {
     };
     static const struct { const char *name; AppAbility ability; } abilities[] = {
         {"browse", APP_BROWSE}, {"films", APP_FILMS}, {"subtitles", APP_SUBTITLES}, {"check", APP_CHECK}, {"screen", APP_SCREEN}, {"cast", APP_CAST},
+        {"history", APP_HISTORY},
     };
     char value[40];
     memset(app, 0, sizeof(*app));

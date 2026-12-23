@@ -14,6 +14,18 @@ static bool phone_address(Shell *shell, char *address, size_t size) {
     return true;
 }
 
+static void draw_code(Shell *shell, const QrCode *code, int x, int y, int module) {
+    const SDL_Color light = {255, 255, 255, 255}, dark = {0, 0, 0, 255};
+    const int side = PHONE_TV_MODULES * module;
+    art_shape(&shell->art, SPRITE_PANEL, (float)x - 6, (float)y - 6, side + 12, side + 12, 14, light, light, 0, 1);
+    for (int r = 0; r < QR_SIDE; ++r)
+        for (int c = 0; c < QR_SIDE; ++c) {
+            int first = c;
+            while (c < QR_SIDE && code->dark[r][c]) ++c;
+            if (c > first) fill(shell->renderer, x + (first + 4) * module, y + (r + 4) * module, (c - first) * module, module, dark);
+        }
+}
+
 static bool draw_phone_code(Shell *shell, int x, int y, int module) {
     char address[QR_BYTES + 1];
     if (!phone_address(shell, address, sizeof(address))) return false;
@@ -21,15 +33,7 @@ static bool draw_phone_code(Shell *shell, int x, int y, int module) {
         if (!qr_make(&shell->phone_qr, address)) return false;
         strcpy(shell->phone_shown, address);
     }
-    const SDL_Color light = {255, 255, 255, 255}, dark = {0, 0, 0, 255};
-    const int side = PHONE_TV_MODULES * module;
-    art_shape(&shell->art, SPRITE_PANEL, (float)x - 6, (float)y - 6, side + 12, side + 12, 14, light, light, 0, 1);
-    for (int r = 0; r < QR_SIDE; ++r)
-        for (int c = 0; c < QR_SIDE; ++c) {
-            int first = c;
-            while (c < QR_SIDE && shell->phone_qr.dark[r][c]) ++c;
-            if (c > first) fill(shell->renderer, x + (first + 4) * module, y + (r + 4) * module, (c - first) * module, module, dark);
-        }
+    draw_code(shell, &shell->phone_qr, x, y, module);
     return true;
 }
 

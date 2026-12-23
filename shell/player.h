@@ -45,6 +45,7 @@ typedef struct {
     bool paused;
     bool finished;
     bool failed;
+    bool surround; /* The sound leaves in Dolby Digital. */
     bool silent;
     bool seeking;
     Uint64 seek_at;
@@ -92,6 +93,8 @@ typedef struct {
     Uint64 last_query;
     bool ticked;     /* Only the position changed. */
     double last_moment;
+    double opening_from; /* What a chapter of the file calls the opening. */
+    double opening_to;
     double pace;     /* Seconds between two pictures. */
     int skipped;
     double upload_ms;
@@ -116,6 +119,9 @@ static char player_audio_device[96];
 /* Options for the next network stream: the highest bitrate to choose, and a browser name. */
 static unsigned player_stream_bitrate;
 static char player_stream_agent[256];
+
+/* Films may go to a sound system in Dolby Digital. */
+static bool player_surround;
 
 /* The next start must not use pictures without a copy, because that failed for this file. */
 static bool player_plain;
@@ -464,6 +470,56 @@ static void player_element_added(GstBin *bin, GstBin *parent, GstElement *elemen
 #endif
 
 static bool player_start_mode(Player *player, const char *path, const char *title, bool silent,
+                              int max_width, int max_height, bool software_only, int drm_fd, int connector_id);
+static void player_set_volume(Player *player, int volume, bool muted);
+static bool player_seek_to(Player *player, double target);
+
+#ifdef FOS_HAVE_GSTREAMER
+/*
+ * The way of the sound to the speakers. A TV takes two channels, and it must be us who mix them: ALSA would
+ * leave out the voices in the middle.
+ */
+static GstElement *player_sound_sink(const char *device, bool surround) {
+    GError *error = NULL;
+    GstElement *sink = gst_parse_bin_from_description(surround ?
+        "audioconvert ! audioresample ! audio/x-raw,rate=(int)48000,channels=(int){6,2} ! avenc_ac3 bitrate=640000 ! ac3parse ! alsasink name=out" :
+        "capsfilter caps=\"audio/x-raw,channels=(int)[1,2]\" ! alsasink name=out", TRUE, &error);
+    if (error) fprintf(stderr, "FOS_AUDIO_SINK_FAILED %s\n", error->message);
+    if (error && sink) {
+        gst_object_unref(gst_object_ref_sink(sink));
+        sink = NULL;
+    }
+    g_clear_error(&error);
+    if (!sink) return NULL;
+    GstElement *out = gst_bin_get_by_name(GST_BIN(sink), "out");
+    g_object_set(out, "device", surround ? surround_device() : device, "sync", TRUE, NULL);
+    gst_object_unref(out);
+    fprintf(stderr, "FOS_AUDIO_SINK device=%s\n", surround ? surround_device() : device);
+    return sink;
+}
+/* Again with sound for two speakers, because the TV or its sound system did not take the other. */
+static bool player_start_plain(Player *player, bool software_only) {
+    char path[PATH_MAX], title[256];
+    snprintf(path, sizeof(path), "%s", player->path);
+    snprintf(title, sizeof(title), "%s", player->title);
+    int volume = player->volume;
+    bool muted = player->muted, wanted = player_surround;
+    player_surround = false;
+    bool started = player_start_mode(player, path, title, player->silent, player->max_width, player->max_height, software_only, player->drm_fd, player->connector_id);
+    player_surround = wanted;
+    player_set_volume(player, volume, muted);
+    return started;
+}
+
+/* Whether a message comes from the way of the sound to the speakers. */
+static bool player_sound_element(GstElement *element) {
+    GstElementFactory *factory = gst_element_get_factory(element);
+    const char *name = factory ? GST_OBJECT_NAME(factory) : "";
+    return strcmp(name, "alsasink") == 0 || strcmp(name, "avenc_ac3") == 0 || strcmp(name, "ac3parse") == 0;
+}
+#endif
+
+static bool player_start_mode(Player *player, const char *path, const char *title, bool silent,
                               int max_width, int max_height, bool software_only, int drm_fd, int connector_id) {
     player_stop(player);
     player->active = true;
@@ -561,17 +617,18 @@ static bool player_start_mode(Player *player, const char *path, const char *titl
     // A virtual display transports video only. A physical TV uses the system audio sink.
     const char *audio_device = player_audio_device[0] ? player_audio_device : getenv("FOS_ALSA_DEVICE");
     if (silent || (audio_device && *audio_device)) {
-        GstElement *audio = gst_element_factory_make(silent ? "fakesink" : "alsasink", NULL);
+        player->surround = player_surround && surround_ready && !silent && !player->network && !player_sound_only && !player_audio_device[0];
+        GstElement *audio = silent ? gst_element_factory_make("fakesink", NULL) : player_sound_sink(audio_device, player->surround);
+        if (!audio && player->surround) {
+            player->surround = false;
+            audio = player_sound_sink(audio_device, false);
+        }
         if (!audio) {
             player_error(player, T("Ses çıkışı eklentisi yüklü değil."));
             return false;
         }
         gst_object_ref_sink(audio);
-        g_object_set(audio, "sync", TRUE, NULL);
-        if (!silent) {
-            g_object_set(audio, "device", audio_device, NULL);
-            fprintf(stderr, "FOS_AUDIO_SINK device=%s\n", audio_device);
-        }
+        if (silent) g_object_set(audio, "sync", TRUE, NULL);
         g_object_set(player->pipeline, "audio-sink", audio, NULL);
         gst_object_unref(audio);
     }
@@ -584,6 +641,7 @@ static bool player_start_mode(Player *player, const char *path, const char *titl
             return player_start_mode(player, path, title, silent, max_width > 1920 ? 1920 : max_width,
                                      max_height > 1080 ? 1080 : max_height, software_only, -1, -1);
         }
+        if (player->surround) return player_start_plain(player, software_only);
         player_error(player, T("Oynatma başlatılamadı."));
         return false;
     }
@@ -722,10 +780,9 @@ static bool player_toggle(Player *player) {
 #endif
 }
 
-static bool player_seek(Player *player, int seconds) {
+static bool player_seek_to(Player *player, double target) {
 #ifdef FOS_HAVE_GSTREAMER
     if (!player->pipeline || player->failed) return false;
-    double target = player->position + seconds;
     if (target < 0) target = 0;
     if (player->duration > 0 && target >= player->duration) target = player->duration - 0.05;
     if (target < 0) target = 0;
@@ -742,9 +799,13 @@ static bool player_seek(Player *player, int seconds) {
     return true;
 #else
     (void)player;
-    (void)seconds;
+    (void)target;
     return false;
 #endif
+}
+
+static bool player_seek(Player *player, int seconds) {
+    return player_seek_to(player, player->position + seconds);
 }
 
 /* Changes take effect at once, because what was read ahead is thrown away. */
@@ -926,6 +987,30 @@ static bool player_wait(Player *player, int milliseconds) {
 }
 
 #ifdef FOS_HAVE_GSTREAMER
+/* Whether a chapter with this name is the opening of an episode. */
+static bool player_opening_name(const char *name) {
+    static const char *const names[] = {"intro", "introduction", "opening", "opening credits", "opening theme", "opening titles", "op", "title sequence", "titles",
+                                        "main title", "main titles", "theme song", "jenerik", "vorspann", "片头", "片头曲"};
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) if (strcasecmp(name, names[i]) == 0) return true;
+    return false;
+}
+
+static void player_chapters(Player *player, GList *entries, int depth) {
+    for (; entries && depth < 4; entries = entries->next) {
+        GstTocEntry *entry = entries->data;
+        GstTagList *tags = gst_toc_entry_get_tags(entry);
+        gint64 from = 0, to = 0;
+        gchar *name = NULL;
+        if (tags && gst_tag_list_get_string(tags, GST_TAG_TITLE, &name) && name && player_opening_name(g_strstrip(name)) &&
+            gst_toc_entry_get_start_stop_times(entry, &from, &to) && to - from >= 10 * GST_SECOND && to - from <= 180 * GST_SECOND) {
+            player->opening_from = (double)from / GST_SECOND;
+            player->opening_to = (double)to / GST_SECOND;
+        }
+        g_free(name);
+        player_chapters(player, gst_toc_entry_get_sub_entries(entry), depth + 1);
+    }
+}
+
 /* Keep a text that came with the stream. True when it is a new one. */
 static bool player_tag(const GstTagList *tags, const char *name, char *output, size_t size) {
     gchar *value = NULL;
@@ -945,7 +1030,7 @@ static bool player_tag(const GstTagList *tags, const char *name, char *output, s
 static bool player_poll(Player *player, SDL_Renderer *renderer) {
     if (!player->active || player->failed) return false;
 #ifdef FOS_HAVE_GSTREAMER
-    bool changed = false, retry_copy = player->retry_copy, retry_software = false, retry_display = false;
+    bool changed = false, retry_copy = player->retry_copy, retry_software = false, retry_display = false, retry_plain = false;
     GstMessage *message;
     for (int i = 0; i < 32 && player->bus && (message = gst_bus_pop(player->bus)); ++i) {
         switch (GST_MESSAGE_TYPE(message)) {
@@ -955,6 +1040,13 @@ static bool player_poll(Player *player, SDL_Renderer *renderer) {
                 gst_message_parse_error(message, &error, &details);
                 player_refresh_decoder(player);
                 retry_display = player->direct && player->frames == 0;
+                if (player->surround && GST_IS_ELEMENT(GST_MESSAGE_SRC(message)) && player_sound_element(GST_ELEMENT(GST_MESSAGE_SRC(message)))) {
+                    fprintf(stderr, "FOS_SURROUND_FAILED %s\n", error ? error->message : "");
+                    retry_plain = changed = true;
+                    g_clear_error(&error);
+                    g_free(details);
+                    break;
+                }
                 /* A server that does not answer is no reason to change the decoder. */
                 bool unreachable = player->network && error && error->domain == GST_RESOURCE_ERROR && !player->decoder[0];
                 retry_display = retry_display && !unreachable;
@@ -991,6 +1083,15 @@ static bool player_poll(Player *player, SDL_Renderer *renderer) {
                 gst_tag_list_unref(tags);
                 break;
             }
+            case GST_MESSAGE_TOC: {
+                GstToc *toc = NULL;
+                gst_message_parse_toc(message, &toc, NULL);
+                if (toc) {
+                    player_chapters(player, gst_toc_get_entries(toc), 0);
+                    gst_toc_unref(toc);
+                }
+                break;
+            }
             case GST_MESSAGE_CLOCK_LOST:
                 if (player->paused || player->buffering) break;
                 gst_element_set_state(player->pipeline, GST_STATE_PAUSED);
@@ -1009,7 +1110,11 @@ static bool player_poll(Player *player, SDL_Renderer *renderer) {
                 break;
         }
         gst_message_unref(message);
-        if (retry_software || retry_display || retry_copy) break;
+        if (retry_software || retry_display || retry_copy || retry_plain) break;
+    }
+    if (retry_plain) {
+        player_start_plain(player, player->software_only);
+        return true;
     }
     if (retry_software || retry_display || retry_copy) {
         char path[PATH_MAX], title[256];

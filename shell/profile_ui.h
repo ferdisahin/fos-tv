@@ -433,7 +433,10 @@ static void profile_accept(Shell *shell, const Dialog *done) {
     if (done->number >= shell->who.all.count) return;
     if (done->id == SET_PROFILE_REMOVE) {
         if (done->selected != 1) return;
-        notice(shell, profile_remove(&shell->who.all, done->number) ? T("Profil silindi.") : T("Ayar kaydedilemedi."));
+        history_lock(&shell->history);
+        bool gone = profile_remove(&shell->who.all, done->number);
+        history_unlock(&shell->history);
+        notice(shell, gone ? T("Profil silindi.") : T("Ayar kaydedilemedi."));
         layout(shell);
     } else if (strcmp(name, T("Bu Profile Geç")) == 0) profile_switch(shell, done->number);
     else if (strcmp(name, T("Adını Değiştir")) == 0) profile_name_ask(shell, done->number, profile_name(&shell->who.all.list[done->number]));

@@ -89,6 +89,7 @@ static void draw_detail(Shell *shell);
 static void draw_subtitles(Shell *shell, bool raised);
 static void draw_panel(Shell *shell);
 static void draw_next(Shell *shell);
+static void draw_intro(Shell *shell);
 static float item_scroll_target(const Shell *shell);
 static void hero_collect(Shell *shell);
 static void hero_update(Shell *shell);
@@ -537,6 +538,8 @@ static void draw_tile(Shell *shell, const Tile *tile, float x, float y, float fo
     art_shape(&shell->art, SPRITE_RING, x, y, TILE_W, TILE_H, 20, white, white, grow, (0.08f + 0.82f * focus) * alpha);
     if (tile->logo) draw_logo(shell, tile->logo, tile->icon, middle - size / 2, y + (TILE_H - size) / 2, size, color, alpha);
     else art_glyph_icon(&shell->art, tile->icon, middle, y + TILE_H / 2.0f, mark, grow, color, alpha);
+    if (!tile->id[0] && tile->page == PAGE_SETTINGS && shell->updates_new[0]) /* A new version is there. */
+        art_shape(&shell->art, SPRITE_PANEL, x + TILE_W - 26, y + 12, 14, 14, 7, theme.amber, theme.amber, grow, alpha);
     text(shell, FONT_BODY, tile->id[0] ? tile->name : T(tile->name), middle, y + TILE_H + (named ? 24 : DOCK_EDGE + 15), 0.5f, TILE_W + 20, focus > 0.5f ? theme.strong : theme.soft,
          alpha * (named ? fmaxf(focus, 0.8f) : focus));
 }
@@ -910,6 +913,7 @@ static void draw_player(Shell *shell) {
     }
     draw_subtitles(shell, player->paused || SDL_GetTicks64() < shell->player_controls_until);
     if (shell->film.panel) shell->player_controls_until = SDL_GetTicks64() + 1000;
+    draw_intro(shell);
     bool controls = player->direct || player->failed || player->paused || player->finished || !player->texture ||
                     SDL_GetTicks64() < shell->player_controls_until;
     if (!controls) return;

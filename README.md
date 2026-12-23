@@ -8,25 +8,26 @@ FOS TV is an experimental Linux TV operating system, starting with the Raspberry
 
 ## Where things stand
 
-The project is at version **0.9.12**, an early development milestone. The independent BusyBox-based system now boots on a Raspberry Pi 4 from microSD, with a native launcher and local media playback. The interface is available in Turkish, English, German and Chinese.
+The project is at version **0.9.13**, an early development milestone. The independent BusyBox-based system now boots on a Raspberry Pi 4 from microSD, with a native launcher and local media playback. The interface is available in Turkish, English, German and Chinese.
 
 Here is what I have running on the Pi so far.
 
 - A home screen that belongs to the picture: a film fills the screen, the apps sit on one glass shelf, and the page bar only appears when the focus goes up to it. Rows of posters follow below.
-- Apps from a store. They are separate programs that run without rights, and can be switched off, updated or removed. There are five so far: Browser, FOS Cast, Radio, TMDB and OpenSubtitles.
+- Apps from a store. They are separate programs that run without rights, and can be switched off, updated or removed. There are six so far: Browser, FOS Cast, Radio, TMDB, OpenSubtitles and Trakt.
 - A web browser for the remote control, as an app: films from web pages fill the screen with one key, and pop-up windows stay closed.
 - Internet radio and music that keep playing while you move through the menus.
 - A page for each film with its director, cast and similar titles from your library.
 - A first setup on the screen: a Bluetooth remote, language, internet, time zone and a last page, all with a remote. It can be opened again from the settings.
 - Rows of posters for new and unfinished films. The background changes to a picture of the film or series under the focus.
-- Updates from the settings, with a checked download and an automatic return to the last version when the new one does not run.
+- A message when a new version is out, and updates from the settings, with a checked download and an automatic return to the last version when the new one does not run.
 - A choice of display mode, and a free edge for TVs that cut off the picture.
 - USB drives shown with their own names, a message when they come and go, and a safe way to remove them.
 - Film summaries in the language of the interface, where Wikipedia has them, and otherwise in English or Turkish.
 - Several films take turns on the home screen. Going up from the shelf shows the summary, with buttons to watch the film or read more.
 - A film archive built from local, USB and network videos, with posters, summaries, search, and series sorted into seasons and episodes.
 - 4K, 10-bit and HDR10 films in HEVC, decoded by the Pi's video hardware and shown without copying the pictures. HDR reaches a TV that supports it, and is converted for others.
-- Dolby Digital, Dolby Digital Plus, DTS and TrueHD sound, played as stereo.
+- Dolby Digital, Dolby Digital Plus, DTS and TrueHD sound, mixed to stereo. For a sound system on the TV, *Settings > Sound > 5.1 Sound for Films* sends every film as Dolby Digital 5.1 instead. It is offered when the TV says that it takes this. The signal has been checked with a simulated output, not yet with a real sound system.
+- A button that skips the opening of an episode. While nothing plays, FOS listens to the first ten minutes of the episodes you are about to watch and finds the music that they share, all on the device. It also uses chapters named "Intro" or "Opening". An opening that changes with every episode is not found.
 - Subtitles from the file or beside it, also the picture subtitles of Blu-ray discs, a choice of sound language, subtitle size and timing, and automatic start of the next episode.
 - Shared folders of a computer or NAS (SMB), with a user name and password when needed.
 - Playback that resumes where it stopped, with a "continue watching" row on the home screen.
@@ -221,6 +222,7 @@ The PIN has four digits and is stored as a salted hash. It is asked for when goi
 - **[FOS Cast](https://github.com/ferdisahin/fos-app-cast)** shows the screen of an iPhone, iPad or Mac (AirPlay, received by [UxPlay](https://github.com/FDH2/UxPlay)) and of Android and Windows devices (Miracast). The TV can be found at all times, which can be switched off under *Settings > General*. It has been tested with made-up clips and a simulated phone, not yet with real devices.
 - **TMDB** gives posters, wide pictures, summaries, ratings, casts and episode names, and is asked before Wikipedia and TVmaze. It needs your own free API key from your themoviedb.org account (*Settings > API*), which is stored on the device only. Details are renewed after five months, because TMDB does not allow keeping them longer than six. This product uses the TMDB API but is not endorsed or certified by TMDB.
 - **OpenSubtitles** finds subtitles for a film or episode with *Altyazı Bul* on its page, or from the subtitle panel while it plays. A few downloads a day work without an account, and more after signing in with your own OpenSubtitles.com account. Searching sends the title, year and a checksum of the video file. Subtitles provided by [OpenSubtitles.com](https://opensubtitles.com). The service requires one key per application, which whoever builds the app puts into `private/key`. Without one, the app says that it is not active.
+- **Trakt** records films and episodes of the library in your Trakt account once they have played to the end. Connect the account with a code on your phone; each profile has its own. Without a connection the list waits on the device. Live TV, the browser and casting are not recorded. FOS TV uses Trakt but is not endorsed or certified by Trakt.
 
 ### Video formats
 
@@ -257,7 +259,7 @@ The image contains no accounts with passwords, networks or keys. SSH and the rem
 
 ## Update
 
-From version 0.9.4 on, *Ayarlar > Sistem > Güncellemeleri Denetle* looks for a newer [release](https://github.com/ferdisahin/fos-tv/releases) and installs it. FOS only looks when you ask. The download comes from GitHub over HTTPS and must match the SHA-256 that GitHub lists for it. From version 0.9.8 on, a device also wants the signature of the project beside the package (Ed25519), so that a stolen GitHub account is not enough to send out an update. Apps from the store are checked by their SHA-256 only. If the new version ends three times in a row soon after it starts, the last one returns by itself. *Önceki Sürüme Dön* does the same by hand. Settings and files are kept. Older versions need the image.
+From version 0.9.4 on, *Ayarlar > Sistem > Güncellemeleri Denetle* looks for a newer [release](https://github.com/ferdisahin/fos-tv/releases) and installs it. FOS looks at the list of releases once a day and tells you when there is a new one. It is only downloaded and installed when you say so, and *Yeni Sürümü Haber Ver* switches the daily look off. The download comes from GitHub over HTTPS and must match the SHA-256 that GitHub lists for it. From version 0.9.8 on, a device also wants the signature of the project beside the package (Ed25519), so that a stolen GitHub account is not enough to send out an update. Apps from the store are checked by their SHA-256 only. If the new version ends three times in a row soon after it starts, the last one returns by itself. *Önceki Sürüme Dön* does the same by hand. Settings and files are kept. Older versions need the image.
 
 For a release `v<version>`, attach the package that `tools/make-update.sh` makes from a staging directory. It must contain every runtime file that changed since 0.9.4. From 0.9.6 on these are `usr/bin/fos-shell`, `usr/bin/fos-storage`, `usr/lib/fos/streaming/fos-grow`, `usr/lib/fos/streaming/fos-splash`, `usr/bin/fos-session`, `usr/bin/fos-network`, `usr/lib/fos/bluetooth/bluetoothd.conf`, `etc/init.d/rcS`, `usr/bin/fos-remote-server` and `usr/lib/fos/streaming/gstreamer/libgsticydemux.so`. Sign it with `tools/sign-update.sh` and attach the `.sig` file too. Keep the private key out of the repository.
 

@@ -37,6 +37,7 @@
 #define FOS_HAVE_GSTREAMER 1
 typedef uint64_t Uint64;
 typedef struct { atomic_int value; } SDL_atomic_t;
+#define SDL_min(a, b) ((a) < (b) ? (a) : (b))
 static inline int SDL_AtomicSet(SDL_atomic_t *a, int value) { return atomic_exchange(&a->value, value); }
 static inline Uint64 SDL_GetTicks64(void) {
     struct timespec now;

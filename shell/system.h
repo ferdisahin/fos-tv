@@ -130,23 +130,29 @@ static int settings_profile;
 /* What every profile has for itself. All else belongs to the device. */
 static bool settings_personal(const char *name) {
     static const char *const names[] = {"resume", "watched", "favorites", "searches", "home_order", "sound_language", "subtitle_language", "subtitle_size"};
-    size_t length = strlen(name), end = strlen(".favorites");
+    static const char *const kinds[] = {"favorites", "account", "queue"}; /* Of an app. */
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) if (strcmp(names[i], name) == 0) return true;
-    return strncmp(name, "app.", 4) == 0 && length > end && strcmp(name + length - end, ".favorites") == 0;
+    const char *kind = strncmp(name, "app.", 4) == 0 ? strrchr(name + 4, '.') : NULL;
+    for (size_t i = 0; kind && i < sizeof(kinds) / sizeof(kinds[0]); ++i) if (strcmp(kinds[i], kind + 1) == 0) return true;
+    return false;
 }
 
 /* The file of one setting. */
-static bool settings_place(const char *name, char *path, size_t size, bool create) {
+static bool settings_place_of(int profile, const char *name, char *path, size_t size, bool create) {
     char directory[PATH_MAX - 64], own[PATH_MAX];
     if (!settings_directory(directory, sizeof(directory), create)) return false;
-    if (!settings_profile || !settings_personal(name)) return snprintf(path, size, "%s/%s", directory, name) < (int)size;
+    if (!profile || !settings_personal(name)) return snprintf(path, size, "%s/%s", directory, name) < (int)size;
     if (create) {
         snprintf(own, sizeof(own), "%s/profiles", directory);
         mkdir(own, 0700);
-        snprintf(own, sizeof(own), "%s/profiles/%d", directory, settings_profile);
+        snprintf(own, sizeof(own), "%s/profiles/%d", directory, profile);
         mkdir(own, 0700);
     }
-    return snprintf(path, size, "%s/profiles/%d/%s", directory, settings_profile, name) < (int)size;
+    return snprintf(path, size, "%s/profiles/%d/%s", directory, profile, name) < (int)size;
+}
+
+static bool settings_place(const char *name, char *path, size_t size, bool create) {
+    return settings_place_of(settings_profile, name, path, size, create);
 }
 
 static PerformancePreference settings_load(void) {
@@ -162,9 +168,9 @@ static PerformancePreference settings_load(void) {
     return valid ? (PerformancePreference)value : PERFORMANCE_AUTO;
 }
 
-static bool settings_save_text(const char *name, const char *value) {
-    char directory[PATH_MAX], path[PATH_MAX], temporary[PATH_MAX];
-    if (!settings_place(name, path, sizeof(path), true)) return false;
+/* One line, only for the system to read, and safe from a loss of power. */
+static bool settings_write(const char *path, const char *value) {
+    char directory[PATH_MAX], temporary[PATH_MAX];
     snprintf(directory, sizeof(directory), "%.*s", (int)(strrchr(path, '/') - path), path);
     if (snprintf(temporary, sizeof(temporary), "%s/.setting-XXXXXX", directory) >= (int)sizeof(temporary))
         return false;
@@ -190,6 +196,11 @@ static bool settings_save_text(const char *name, const char *value) {
     ok = fsync(directory_fd) == 0;
     close(directory_fd);
     return ok;
+}
+
+static bool settings_save_text(const char *name, const char *value) {
+    char path[PATH_MAX];
+    return settings_place(name, path, sizeof(path), true) && settings_write(path, value);
 }
 
 static bool settings_save_number(const char *name, int value) {

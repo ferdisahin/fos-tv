@@ -11,11 +11,11 @@ The program runs under a user of its own, without any rights, and with limits fo
 | Member | Meaning |
 | --- | --- |
 | `id` | Lower-case letters, digits and hyphens |
-| `version`, `format` | For example `1.0.0`, and `1` for the interface described here. `2` is for apps with the ability `cast`, which need FOS TV 0.9.10 |
+| `version`, `format` | For example `1.0.0`, and `1` for the interface described here. `2` is for apps with the ability `cast`, which need FOS TV 0.9.10, and `3` for `history`, which needs 0.9.13 |
 | `name`, `summary`, `notice` | A text, or an object with `tr`, `en`, `de` and `zh` |
 | `icon`, `colors` | `radio`, `film`, `music`, `tv`, `subtitles`, `server`, `globe`, `star`, `play` or `cast`, and two colours for the tile. Without a `logo`, FOS TV 0.9.9 and later show dull colours brighter |
 | `logo` | Made by `make-app.py` from a `logo.png` beside `app.json` (up to 256 pixels, transparent). Without it the icon is shown |
-| `abilities` | `browse` (pages), `films` (details of films), `subtitles`, `check` (try the settings), `screen` (draws its own pictures, see below), `cast` (receives the screen of another device) |
+| `abilities` | `browse` (pages), `films` (details of films), `subtitles`, `check` (try the settings), `screen` (draws its own pictures, see below), `cast` (receives the screen of another device), `history` (records what was watched in an account) |
 | `settings` | Up to four fields with `id`, `name`, `hint`, `secret`, `required` and `limit` |
 
 ## Questions
@@ -34,6 +34,19 @@ The question is the first argument. The input is a JSON object with `language`, 
 Kinds that FOS does not know are left out, so an app can use later ones. Only `http` and `https` addresses are accepted.
 
 `sdk/fos_app.h` has the frame of a program in C, with requests over HTTPS and JSON. The [radio app](https://github.com/ferdisahin/fos-app-radio) is a complete example.
+
+## Apps that record what was watched
+
+An app with the ability `history` connects an account of the viewer. FOS keeps the account, one for each profile, and passes it with each question; the app stores nothing.
+
+| Question | Input | Answer |
+|---|---|---|
+| `connect` | | `code` and `address` to show, `device` for the next question, `interval` and `expires` in seconds |
+| `wait` | `device` | `{"waiting":true}`, with `"slower":true` when asked too often, or `account`, a text without line breaks that only the app understands |
+| `watched` | `account`, `items` with `kind` (`film`, `series`), `name`, `other`, `year`, `season`, `episode`, `tmdb` (0 when unknown), `at` (seconds since 1970, 0 when unknown), `again` | `sent`, the number of recorded items |
+| `leave` | `account` | `{}`, after the access was ended |
+
+Any answer, also an error, can have a new `account`, which replaces the old one. `refused` means that the viewer has to connect again. `again` marks an item that was sent before without an answer, so the app has to look whether it had arrived. FOS sends up to five items at once and repeats what failed.
 
 ## Apps that draw
 

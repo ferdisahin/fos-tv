@@ -4,13 +4,16 @@
 /*
  * New versions of FOS TV, from the releases of the project on GitHub. A release carries a package for
  * fos-update, and GitHub lists its SHA-256. A signature beside it names the version and that SHA-256, so
- * that nobody without the private key can offer a package, not even through GitHub. Nothing is looked up
- * until the viewer asks.
+ * that nobody without the private key can offer a package, not even through GitHub. The list is looked at
+ * once a day, unless the viewer has switched that off. Nothing is downloaded or installed until the viewer asks.
  */
 
 #define UPDATE_SOURCE "https://api.github.com/repos/ferdisahin/fos-tv/releases?per_page=10"
 #define UPDATE_FILES "https://github.com/ferdisahin/fos-tv/releases/download/"
 #define UPDATE_LIMIT (96u << 20)
+#define UPDATE_FIRST "90"      /* Seconds after the start, when the network is there and nothing else is busy. */
+#define UPDATE_AGAIN 86400
+#define UPDATE_RETRY 3600
 
 #ifdef FOS_HAVE_GSTREAMER
 #include <nettle/eddsa.h>
@@ -44,7 +47,9 @@ typedef struct {
     SDL_atomic_t stopping;
     SDL_atomic_t version;
     SDL_atomic_t received;
-    int job; /* 0 for none, 1 to look, 2 to install, 3 to go back. */
+    int job; /* 0 for none, 1 to look, 2 to install, 3 to go back, 4 to look without a word. */
+    bool watching;     /* Look by itself. */
+    Uint64 look_at;    /* When to do so next. */
     UpdateState state;
     UpdateOffer offer;
 } Updates;
@@ -256,24 +261,30 @@ static int updates_thread(void *context) {
     Updates *updates = context;
     SDL_LockMutex(updates->mutex);
     while (!SDL_AtomicGet(&updates->stopping)) {
-        if (!updates->job) {
-            SDL_CondWait(updates->condition, updates->mutex);
-            continue;
-        }
+        if (!updates->job && updates->watching) {
+            Uint64 now = SDL_GetTicks64();
+            if (now >= updates->look_at) updates->job = 4;
+            else SDL_CondWaitTimeout(updates->condition, updates->mutex, (Uint32)SDL_min(updates->look_at - now, 3600000));
+        } else if (!updates->job) SDL_CondWait(updates->condition, updates->mutex);
+        if (!updates->job || SDL_AtomicGet(&updates->stopping)) continue;
         int job = updates->job;
         updates->job = 0;
         SDL_UnlockMutex(updates->mutex);
-        update_show(updates, job == 1 ? UPDATE_CHECKING : job == 2 ? UPDATE_FETCHING : UPDATE_INSTALLING);
-        UpdateState state = job == 1 ? update_look(updates) : job == 2 ? update_install(updates) :
+        if (job != 4) update_show(updates, job == 1 ? UPDATE_CHECKING : job == 2 ? UPDATE_FETCHING : UPDATE_INSTALLING);
+        UpdateState state = job == 1 || job == 4 ? update_look(updates) : job == 2 ? update_install(updates) :
                             update_run(updates, "rollback", NULL) ? UPDATE_INSTALLING : UPDATE_FAILED;
-        update_show(updates, state);
+        /* Nobody asked, so nobody hears of a server that does not answer. */
+        if (job != 4 || state != UPDATE_UNREACHABLE) update_show(updates, state);
         SDL_LockMutex(updates->mutex);
+        updates->look_at = SDL_GetTicks64() + (state == UPDATE_UNREACHABLE ? UPDATE_RETRY : UPDATE_AGAIN) * 1000ull;
     }
     SDL_UnlockMutex(updates->mutex);
     return 0;
 }
 
-static bool updates_start(Updates *updates) {
+static bool updates_start(Updates *updates, bool watching) {
+    updates->watching = watching;
+    updates->look_at = SDL_GetTicks64() + (Uint64)atoi(update_setting("FOS_UPDATE_WAIT", UPDATE_FIRST)) * 1000;
     updates->mutex = SDL_CreateMutex();
     updates->condition = SDL_CreateCond();
     if (updates->mutex && updates->condition) updates->thread = SDL_CreateThread(updates_thread, "fos-updates", updates);
@@ -297,6 +308,16 @@ static void updates_ask(Updates *updates, int job) {
     if (!updates->thread) return;
     SDL_LockMutex(updates->mutex);
     updates->job = job;
+    SDL_CondBroadcast(updates->condition);
+    SDL_UnlockMutex(updates->mutex);
+}
+
+/* Look by itself from now on, or not any more. */
+static void updates_watch(Updates *updates, bool watching) {
+    if (!updates->thread) return;
+    SDL_LockMutex(updates->mutex);
+    if (watching && !updates->watching) updates->look_at = SDL_GetTicks64();
+    updates->watching = watching;
     SDL_CondBroadcast(updates->condition);
     SDL_UnlockMutex(updates->mutex);
 }

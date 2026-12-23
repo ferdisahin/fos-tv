@@ -208,6 +208,8 @@ static void apps_apply(Shell *shell) {
     app_for(shell, APP_FILMS, &handle);
     film_app_use(&shell->films, handle.id[0] ? &handle : NULL);
     shell->store.subtitles = app_for(shell, APP_SUBTITLES, &handle);
+    app_for(shell, APP_HISTORY, &handle);
+    history_use(&shell->history, handle.id[0] ? &handle : NULL);
     memset(&handle, 0, sizeof(handle));
     tiles_collect(shell);
     if (shell->page == PAGE_HOME || shell->page == PAGE_APPS || shell->page == PAGE_FILMS) layout(shell);
@@ -265,6 +267,8 @@ static bool app_page_open(const Shell *shell) {
     return shell->page == PAGE_APPS && shell->store.detail[0];
 }
 
+static void history_items(Shell *shell, const AppFacts *app);
+
 static void build_app(Shell *shell) {
     const StoreUi *store = &shell->store;
     const AppFacts *offer = app_find(&store->offered, store->detail), *app = app_find(&store->installed, store->detail);
@@ -281,6 +285,7 @@ static void build_app(Shell *shell) {
         bool on = app_enabled(app->id);
         if ((app->abilities & (APP_BROWSE | APP_SCREEN | APP_CAST)) && on) item_add(shell, ITEM_ACTION, SET_APP_OPEN, ICON_PLAY, T("Aç"), NULL);
         item_add(shell, ITEM_TOGGLE, SET_APP_ON, ICON_CHECK, T("Etkin"), NULL)->on = on;
+        if ((app->abilities & APP_HISTORY) && on) history_items(shell, app);
         if (app->field_count) item_add(shell, ITEM_SECTION, 0, 0, T("Ayarlar"), NULL);
         bool missing = false;
         for (int i = 0; i < app->field_count; ++i) {
@@ -342,6 +347,9 @@ static void apps_changed(Shell *shell, const char *id) {
 }
 
 static void app_run_open(Shell *shell, const char *id);
+static void history_link_open(Shell *shell);
+static void history_leave_ask(Shell *shell);
+static void history_accept(Shell *shell, const Dialog *done);
 
 static void app_remove_ask(Shell *shell, int id, const AppFacts *app) {
     char title[128];
@@ -370,7 +378,9 @@ static void app_activate(Shell *shell, const Item *item) {
         dialog->subject = (uint64_t)item->index;
         app_setting_name(app->id, field->id, name, sizeof(name));
         if (!field->secret) settings_text(name, dialog->input, sizeof(dialog->input));
-    } else if (item->id == SET_APP_REMOVE) app_remove_ask(shell, SET_APP_REMOVE, app);
+    } else if (item->id == SET_HISTORY_LINK) history_link_open(shell);
+    else if (item->id == SET_HISTORY_LEAVE) history_leave_ask(shell);
+    else if (item->id == SET_APP_REMOVE) app_remove_ask(shell, SET_APP_REMOVE, app);
 }
 
 static void favorites_load(Shell *shell, const char *id);
@@ -386,11 +396,11 @@ static void app_remove(Shell *shell, const char *id) {
     DIR *settings = settings_directory(directory, sizeof(directory), false) ? opendir(directory) : NULL;
     while (settings && (entry = readdir(settings))) if (strncmp(entry->d_name, prefix, strlen(prefix)) == 0) setting_forget(entry->d_name);
     if (settings) closedir(settings);
-    /* The favourites that each profile has. */
-    int now = settings_profile;
-    snprintf(prefix, sizeof(prefix), "app.%s.favorites", id);
-    for (settings_profile = 0; settings_profile < PROFILE_LIMIT; ++settings_profile) setting_forget(prefix);
-    settings_profile = now;
+    /* What each profile has of its own. */
+    static const char *const own[] = {"favorites", "account", "queue"};
+    history_lock(&shell->history);
+    for (int i = 0; i < PROFILE_LIMIT; ++i) for (int j = 0; j < COUNT_OF(own); ++j) history_erase(id, i, own[j]);
+    history_unlock(&shell->history);
 }
 
 static void app_search(Shell *shell, const char *query);
@@ -403,6 +413,7 @@ static void app_accept(Shell *shell, const Dialog *done) {
     if (done->id == SET_TILE_MENU || done->id == SET_TILE_REMOVE) tile_accept(shell, done);
     if (done->id == SET_APP_REMOVE && done->selected == 1) app_remove(shell, shell->store.detail);
     if (done->id == SET_SUBTITLE_WAIT) subtitle_cancel(shell);
+    if (done->id == SET_HISTORY_LINK || done->id == SET_HISTORY_LEAVE) history_accept(shell, done);
     if (done->id == SET_SUBTITLE_PICK && done->selected < shell->film.offer_count) {
         AppHandle handle;
         app_for(shell, APP_SUBTITLES, &handle);
