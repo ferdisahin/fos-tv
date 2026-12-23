@@ -2,7 +2,7 @@
 #define FOS_SCREEN_PROTOCOL_H
 
 /*
- * How FOS TV and an app that draws its own pictures talk to each other, for example a browser. The app never
+ * How FOS TV and an app that draws its own pictures talk to each other, for example a browser or FOS Cast. The app never
  * touches the screen, the sound output or the remote control. It hands over finished pictures, and gets the
  * keys that are meant for it. FOS draws them, with its own menus above.
  *
@@ -47,6 +47,12 @@ typedef struct {
     uint32_t planes; /* 0 for plain memory: one descriptor, BGRX, with the first stride. */
     uint32_t offsets[4], strides[4];
 } ScreenPlanes;
+
+/* May follow the ScreenPlanes of a picture in NV12 or YU12. */
+typedef struct {
+    uint32_t matrix; /* 601 or 709 */
+    uint32_t full; /* 1 when black is 0 and not 16. */
+} ScreenColors;
 
 /*
  * Sound: the app connects to the socket and gets one byte with a descriptor of 4096 bytes of memory. It

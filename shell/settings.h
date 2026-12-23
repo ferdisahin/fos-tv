@@ -16,7 +16,7 @@ enum { SETUP_NONE, SETUP_REMOTE, SETUP_LANGUAGE, SETUP_NETWORK, SETUP_TIME, SETU
 
 enum {
     SET_NOTHING, SET_WIFI, SET_NETWORK, SET_COUNTRY, SET_BLUETOOTH, SET_REMOTE, SET_DEVICE, SET_VOLUME, SET_MUTE, SET_OUTPUT,
-    SET_SAVER, SET_THEME, SET_BACKDROP, SET_PERFORMANCE, SET_NAME, SET_ZONE, SET_CLOCK, SET_RESUME, SET_CLEAR_HISTORY,
+    SET_SAVER, SET_SAVER_LOOK, SET_THEME, SET_BACKDROP, SET_PERFORMANCE, SET_NAME, SET_ZONE, SET_CLOCK, SET_RESUME, SET_CLEAR_HISTORY, SET_CAST, SET_PHONE,
     SET_CLEAR_PICTURES, SET_RESET, SET_SLEEP, SET_POWEROFF, SET_RESTART, SET_SECRET, SET_PAIRING, SET_LANGUAGE, SET_SETUP, SET_SETUP_NEXT,
     SET_LIVE_SEARCH, SET_LIVE_CHANNEL, SET_LIVE_VIEW, SET_LIVE_LISTS, SET_LIVE_SOURCE, SET_LIVE_FILE, SET_LIVE_ADDRESS, SET_LIVE_GUIDE,
     SET_FILM_SEARCH, SET_FILM_NAME, SET_SHARE_ADDRESS, SET_SHARE_FOLDER, SET_SHARE_USER, SET_SHARE_PASSWORD, SET_SHARE, SET_SHARE_FORM, SET_WEB, SET_SOUNDS, SET_MATCH,
@@ -39,6 +39,7 @@ static const char *settings_about[SETTINGS_COUNT] = {
 
 static const int saver_minutes[] = {0, 3, 5, 10, 20, 30};
 static const int sleep_minutes[] = {0, 15, 30, 60, 90, 120};
+static const char *saver_looks[] = {"Fotoğraflar", "Saat"}; /* See SaverLook. */
 static const char *themes[] = {"Koyu", "Açık", "Otomatik"};
 static const char *backdrops[] = {"Canlı", "Yumuşak", "Karanlık"};
 static const struct { const char *code; const char *name; } countries[] = {
@@ -98,12 +99,15 @@ static void options_load(Shell *shell) {
     options->wifi = settings_number("wifi", 1, 0, 1);
     options->bluetooth = settings_number("bluetooth", 1, 0, 1);
     options->saver = settings_number("screensaver", 10, 0, 240);
+    options->saver_look = settings_number("saver_look", SAVER_PHOTOS, 0, COUNT_OF(saver_looks) - 1);
     options->backdrop = settings_number("backdrop", 0, 0, COUNT_OF(backdrops) - 1);
     options->theme = settings_number("theme", THEME_DARK, 0, THEME_COUNT - 1);
     options->clock12 = settings_number("clock12", 0, 0, 1);
     options->resume = settings_number("resume_row", 1, 0, 1);
     options->web = settings_number("film_web", 1, 0, 1);
     options->sounds = settings_number("key_sounds", 1, 0, 1);
+    options->cast = settings_number("cast_always", 1, 0, 1);
+    options->phone = settings_number("phone", 1, 0, 1);
     options->match = settings_number("match_rate", 0, 0, 1);
     options->margin = settings_number("screen_margin", 0, 0, MARGIN_LIMIT);
 #ifdef FOS_HAVE_GSTREAMER
@@ -292,6 +296,7 @@ static void build_display(Shell *shell) {
     build_screen(shell);
     minutes_label(shell->options.saver, value, sizeof(value));
     item_add(shell, ITEM_ACTION, SET_SAVER, ICON_MOON, T("Ekran Koruyucu"), value);
+    if (shell->options.saver) item_add(shell, ITEM_ACTION, SET_SAVER_LOOK, ICON_PHOTO, T("Ekran Koruyucuda"), T(saver_looks[shell->options.saver_look]));
     item_add(shell, ITEM_ACTION, SET_THEME, ICON_MOON, T("Görünüm"), T(themes[shell->options.theme]));
     if (!shell->light) item_add(shell, ITEM_ACTION, SET_BACKDROP, ICON_DISPLAY, T("Arka Plan"), T(backdrops[shell->options.backdrop]));
     item_add(shell, ITEM_ACTION, SET_PERFORMANCE, ICON_GAUGE, T("Performans Modu"), T(preferences[shell->preference]));
@@ -323,12 +328,17 @@ static void build_general(Shell *shell) {
     item_add(shell, ITEM_SECTION, 0, 0, T("Genel"), NULL);
     item_add(shell, ITEM_ACTION, SET_LANGUAGE, ICON_GLOBE, T("Dil"), interface_languages[SDL_AtomicGet(&language_now)].name);
     item_add(shell, ITEM_ACTION, SET_NAME, ICON_TV, T("Cihaz Adı"), shell->options.name);
+    item_add(shell, ITEM_ACTION, SET_PHONE, ICON_KEYBOARD, T("Telefonla Kumanda"), shell->options.phone ? NULL : T("Kapalı"));
     build_time(shell);
     item_add(shell, ITEM_SECTION, 0, 0, T("İzleme"), NULL);
     item_add(shell, ITEM_TOGGLE, SET_RESUME, ICON_PLAY, T("Kaldığın Yerden Devam Et"), NULL)->on = shell->options.resume;
     item_add(shell, ITEM_TOGGLE, SET_WEB, ICON_FILM, T("Film Bilgilerini İnternetten Al"), NULL)->on = shell->options.web;
     item_add(shell, ITEM_NOTE, 0, 0, SDL_AtomicGet(&shell->films.app_on) ? T("Film ve dizi adları yüklü uygulamada, Vikipedi ve TVmaze sitelerinde aranır.") :
              T("Film ve dizi adları Vikipedi ve TVmaze sitelerinde aranır."), NULL);
+    if (cast_app(shell)) {
+        item_add(shell, ITEM_TOGGLE, SET_CAST, ICON_CAST, T("FOS Cast Hep Açık"), NULL)->on = shell->options.cast;
+        item_add(shell, ITEM_NOTE, 0, 0, T("Telefonlar TV'yi her zaman görür. Bağlanınca ekran kendiliğinden açılır."), NULL);
+    }
     char value[64];
     snprintf(value, sizeof(value), shell->resume.count ? T("%d video") : T("Boş"), shell->resume.count);
     item_add(shell, ITEM_ACTION, SET_CLEAR_HISTORY, ICON_RESTART, T("İzleme Geçmişini Temizle"), value);
@@ -572,7 +582,7 @@ static void draw_items(Shell *shell) {
 /* Cover a part of the page with its background again. */
 static void settings_cover(Shell *shell, int y, int height, float alpha) {
     int left = side_left(shell) - 30;
-    art_layer_part(&shell->art, shell->art.quiet, shell->art.quiet_picture, (SDL_Rect){left, y, UI_WIDTH - left, height}, quiet_dim(shell), alpha);
+    art_quiet_part(&shell->art, (SDL_Rect){left, y, UI_WIDTH - left, height}, quiet_dim(shell), alpha);
 }
 
 /* One list at a time: first the sections, then what is in one of them. The picture on the left tells which. */
@@ -620,6 +630,7 @@ static void draw_notice(Shell *shell) {
 }
 
 static void draw_saver(Shell *shell) {
+    if (draw_photo_saver(shell)) return;
     fill(shell->renderer, 0, 0, UI_WIDTH, UI_HEIGHT, (SDL_Color){0, 0, 0, 255});
     char clock[32];
     clock_text(shell, clock, sizeof(clock));
@@ -681,7 +692,9 @@ static void draw_dialog(Shell *shell) {
     fill(shell->renderer, 0, 0, UI_WIDTH, UI_HEIGHT, theme.veil);
     if (dialog->kind == DIALOG_KEYBOARD) {
         const int rows = keyboard_rows(dialog);
-        const float x = 188, y = rows > 4 ? 82 : 118;
+        const bool beside = phone_beside(shell);
+        const float x = beside ? 52 : 188, y = rows > 4 ? 82 : 118;
+        if (beside) draw_phone_beside(shell, x + 920, y);
         art_shape(&shell->art, SPRITE_PANEL, x, y, 904, 246 + 62.0f * rows, 24, theme.sheet_top, theme.sheet_bottom, 0, 1);
         text(shell, FONT_CLOCK, dialog->title, x + 34, y + 38, 0, 836, theme.strong, 1);
         text(shell, FONT_SMALL, dialog->text, x + 34, y + 68, 0, 836, theme.soft, 1);
@@ -717,12 +730,13 @@ static void draw_dialog(Shell *shell) {
         return;
     }
     int visible = dialog->count > DIALOG_ROWS ? DIALOG_ROWS : dialog->count;
-    int head = dialog->text[0] ? 104 : 74, height = head + visible * 58 + 26;
+    int head = (dialog->text[0] ? 104 : 74) + dialog->picture, height = head + visible * 58 + 26;
     const int width = dialog->broad ? 980 : 580;
     float x = (float)(UI_WIDTH - width) / 2, y = (UI_HEIGHT - height) / 2.0f;
     art_shape(&shell->art, SPRITE_PANEL, x, y, width, height, 24, theme.sheet_top, theme.sheet_bottom, 0, 1);
     text(shell, FONT_CLOCK, dialog->title, UI_WIDTH / 2.0f, y + 42, 0.5f, width - 60, theme.strong, 1);
     text(shell, dialog->large ? FONT_TITLE : FONT_SMALL, dialog->text, UI_WIDTH / 2.0f, y + 74, 0.5f, width - 50, dialog->large ? theme.strong : theme.soft, 1);
+    if (dialog->picture) draw_phone_code(shell, UI_WIDTH / 2 - (dialog->picture - 18) / 2, (int)y + 104, 7);
     for (int i = 0; i < visible; ++i) {
         int option = dialog->scroll + i;
         float ky = y + head + 58.0f * i;
@@ -737,21 +751,21 @@ static void draw_dialog(Shell *shell) {
 }
 
 static Dialog *dialog_open(Shell *shell, DialogKind kind, int id, const char *title, const char *message) {
+    static unsigned serial;
     Dialog *dialog = &shell->dialog;
     memset(dialog, 0, sizeof(*dialog));
+    dialog->serial = ++serial;
     dialog->kind = kind;
     dialog->id = id;
     dialog->active = -1;
     dialog->row = kind == DIALOG_KEYBOARD ? 1 : 0;
     snprintf(dialog->title, sizeof(dialog->title), "%s", title);
     snprintf(dialog->text, sizeof(dialog->text), "%s", message);
-    shell->remote.typing = kind != DIALOG_LIST;
     return dialog;
 }
 
 static void dialog_close(Shell *shell) {
     memset(&shell->dialog, 0, sizeof(shell->dialog)); /* Also wipes a typed password. */
-    shell->remote.typing = false;
 }
 
 static void dialog_option(Dialog *dialog, const char *name) {
@@ -870,6 +884,12 @@ static void item_activate(Shell *shell, const Item *item) {
             dialog->active = nearest_option(saver_minutes, COUNT_OF(saver_minutes), options->saver);
             dialog_select(dialog, dialog->active);
             break;
+        case SET_SAVER_LOOK:
+            dialog = dialog_open(shell, DIALOG_LIST, SET_SAVER_LOOK, T("Ekran Koruyucuda"), T("Fotoğraf yoksa saat görünür"));
+            for (int i = 0; i < COUNT_OF(saver_looks); ++i) dialog_option(dialog, T(saver_looks[i]));
+            dialog->active = options->saver_look;
+            dialog_select(dialog, dialog->active);
+            break;
         case SET_THEME:
             dialog = dialog_open(shell, DIALOG_LIST, SET_THEME, T("Görünüm"), T("Otomatik seçiminde gündüz açık, akşam koyu olur"));
             for (int i = 0; i < THEME_COUNT; ++i) dialog_option(dialog, T(themes[i]));
@@ -934,6 +954,11 @@ static void item_activate(Shell *shell, const Item *item) {
             options->sounds = !options->sounds;
             option_save(shell, "key_sounds", options->sounds);
             break;
+        case SET_PHONE: phone_page_open(shell); break;
+        case SET_CAST:
+            options->cast = !options->cast;
+            option_save(shell, "cast_always", options->cast);
+            break;
         case SET_WEB:
             options->web = !options->web;
             option_save(shell, "film_web", options->web);
@@ -977,9 +1002,10 @@ static void item_activate(Shell *shell, const Item *item) {
 }
 
 static void settings_reset(Shell *shell) {
-    static const char *names[] = {"performance", "volume", "screensaver", "theme", "backdrop", "clock12", "resume_row", "zone", "device_name", "audio_output",
-                                  "film_web", "key_sounds", "match_rate", "screen_margin", "display_mode", "sound_language", "subtitle_language", "subtitle_size", "home_order"};
+    static const char *names[] = {"performance", "volume", "screensaver", "saver_look", "theme", "backdrop", "clock12", "resume_row", "zone", "device_name", "audio_output",
+                                  "film_web", "key_sounds", "cast_always", "phone", "match_rate", "screen_margin", "display_mode", "sound_language", "subtitle_language", "subtitle_size", "home_order", "searches"};
     char directory[PATH_MAX], path[PATH_MAX];
+    phone_forget(shell);
     if (!settings_directory(directory, sizeof(directory), false)) return;
     for (int i = 0; i < COUNT_OF(names); ++i)
         if (snprintf(path, sizeof(path), "%s/%s", directory, names[i]) < (int)sizeof(path)) unlink(path);
@@ -988,7 +1014,7 @@ static void settings_reset(Shell *shell) {
     tzset();
     options_load(shell);
     theme_update(shell);
-    shell->store.ordered = false;
+    shell->store.ordered = shell->find.past_known = false;
     tiles_collect(shell);
     shell->options.speaker[0] = '\0';
     SDL_AtomicSet(&shell->films.web, shell->options.web);
@@ -1021,6 +1047,7 @@ static void dialog_accept(Shell *shell) {
             else if (strcmp(name, T("Parolayı Değiştir")) == 0) dialog_secret(shell, &done.network);
             else if (strcmp(name, T("Ağı Unut")) == 0) wifi_request(&shell->wifi, WIFI_FORGET, &done.network, NULL);
             break;
+        case SET_PHONE: phone_choice(shell, choice); break;
         case SET_COUNTRY: wifi_request(&shell->wifi, WIFI_COUNTRY, NULL, countries[choice].code); break;
         case SET_DEVICE:
             if (choice == 0) bluetooth_request(&shell->bluetooth, done.device.connected ? BLUETOOTH_DISCONNECT : BLUETOOTH_CONNECT, &done.device, NULL);
@@ -1039,6 +1066,10 @@ static void dialog_accept(Shell *shell) {
         case SET_SAVER:
             options->saver = saver_minutes[choice];
             option_save(shell, "screensaver", options->saver);
+            break;
+        case SET_SAVER_LOOK:
+            options->saver_look = choice;
+            option_save(shell, "saver_look", choice);
             break;
         case SET_THEME:
             options->theme = choice;
@@ -1071,6 +1102,8 @@ static void dialog_accept(Shell *shell) {
             if (choice != 1) break;
             shell->resume.count = 0;
             shell->film.watched.count = 0;
+            shell->find.past_count = 0;
+            settings_save_text("searches", "");
             watched_set(&shell->film.watched, 0, true);
             watched_set(&shell->film.watched, 0, false);
             notice(shell, resume_save(&shell->resume) ? T("İzleme geçmişi silindi.") : T("İzleme geçmişi silinemedi."));

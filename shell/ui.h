@@ -33,18 +33,22 @@
 enum { TAB_SEARCH, TAB_HOME, TAB_TV, TAB_LIBRARY, TAB_SETTINGS, TAB_LISTEN, TAB_COUNT = TAB_LISTEN };
 
 static const struct { const char *name; Icon icon; int page; } tabs[TAB_COUNT + 1] = {
-    {"Ara", ICON_SEARCH, -1}, {"Ana Sayfa", ICON_HOME, PAGE_HOME}, {"Canlı TV", ICON_TV, PAGE_TV},
+    {"Ara", ICON_SEARCH, PAGE_SEARCH}, {"Ana Sayfa", ICON_HOME, PAGE_HOME}, {"Canlı TV", ICON_TV, PAGE_TV},
     {"Kitaplık", ICON_FILM, PAGE_FILMS}, {"Ayarlar", ICON_GEAR, PAGE_SETTINGS}, {"Şimdi Çalıyor", ICON_NOTE, -1},
 };
 
 /* The tab that a page belongs to. */
 static int tab_of(int page) {
-    return page == PAGE_TV ? TAB_TV : page == PAGE_SETTINGS ? TAB_SETTINGS : page == PAGE_FILMS || page == PAGE_MUSIC || page == PAGE_FILES ? TAB_LIBRARY : TAB_HOME;
+    return page == PAGE_SEARCH ? TAB_SEARCH : page == PAGE_TV ? TAB_TV : page == PAGE_SETTINGS ? TAB_SETTINGS : page == PAGE_FILMS || page == PAGE_MUSIC || page == PAGE_FILES || page == PAGE_PHOTOS ? TAB_LIBRARY : TAB_HOME;
 }
 
 static void draw_settings(Shell *shell);
 static void settings_build(Shell *shell);
 static void film_layout(Shell *shell);
+static void find_layout(Shell *shell);
+static void photos_layout(Shell *shell);
+static void draw_photos(Shell *shell);
+static void draw_find(Shell *shell);
 static int film_target(const Shell *shell, int index);
 static void film_facts(Shell *shell, int index, char *value, size_t size);
 static void film_episode(const ArchiveFile *file, char *value, size_t size);
@@ -241,6 +245,8 @@ static void layout(Shell *shell) {
             break;
         }
         case PAGE_FILMS: film_layout(shell); break;
+        case PAGE_SEARCH: find_layout(shell); break;
+        case PAGE_PHOTOS: photos_layout(shell); break;
         case PAGE_APPS: apps_layout(shell); break;
         case PAGE_APP: app_layout(shell); break;
         case PAGE_MUSIC:
@@ -300,7 +306,7 @@ static void nav_place(Shell *shell, int index, float *x, float *width) {
 
 /* What is always dark: a film, the browser, the first setup and the page of a film. */
 static bool page_light(const Shell *shell) {
-    return shell->light && !shell->saver && !shell->player.active && !shell->setup && !shell->web.open &&
+    return shell->light && !shell->saver && !shell->player.active && !shell->setup && !shell->web.open && !shell->cast.width && !shell->photo.open &&
            !(shell->page == PAGE_FILMS && shell->film.open && !shell->listen.open);
 }
 
@@ -374,8 +380,8 @@ static void motion_step(Shell *shell, bool jump) {
     }
     for (int i = 0; i < APP_SECTIONS + 1; ++i) {
         float target = 0;
-        for (int r = 1; r < shell->row_count && shell->page == PAGE_APP; ++r)
-            if (shell->rows[r].kind == ROW_SHELF && shell->rows[r].first == i) target = (float)(SDL_max(shell->columns[r] - PAGE_W / POSTER_STEP + 1, 0) * POSTER_STEP);
+        for (int r = 1; r < shell->row_count && (shell->page == PAGE_APP || shell->page == PAGE_SEARCH); ++r)
+            if ((shell->rows[r].kind == ROW_SHELF || shell->rows[r].kind == ROW_FOUND) && shell->rows[r].first == i) target = (float)(SDL_max(shell->columns[r] - PAGE_W / POSTER_STEP + 1, 0) * POSTER_STEP);
         if (jump) shell->shelf_x[i] = (Spring){target, 0};
         else moving = spring_step(&shell->shelf_x[i], target, seconds, 0.2f) || moving;
     }
@@ -648,19 +654,6 @@ static void draw_hero(Shell *shell, int row, float alpha) {
     Icon first_icon = ICON_PLAY, second_icon = ICON_FILM;
     const FilmUi *film = &shell->film;
     const char *third = NULL;
-    if (shell->page == PAGE_FILMS && film->search[0]) {
-        char found[100];
-        snprintf(found, sizeof(found), "“%s”", film->search);
-        text(shell, FONT_SMALL, T("ARAMA SONUÇLARI"), PAGE_X + 3, y + 118, 0, 0, theme.soft, alpha);
-        text(shell, FONT_HERO, found, PAGE_X, y + 164, 0, 900, theme.strong, alpha);
-        if (film->grid_count) snprintf(detail, sizeof(detail), T("%d sonuç"), film->grid_count);
-        else snprintf(detail, sizeof(detail), T("Sonuç bulunamadı. Adın bir bölümünü yazmayı dene."));
-        text(shell, FONT_BODY, detail, PAGE_X + 3, y + 214, 0, 900, theme.soft, alpha);
-        float x = PAGE_X;
-        x += button(shell, ICON_SEARCH, T("Yeniden Ara"), x, y + 246, focus_of(shell, row, 0), alpha) + 14;
-        button(shell, ICON_RESTART, T("Aramayı Kapat"), x, y + 246, focus_of(shell, row, 1), alpha);
-        return;
-    }
     if (film->recent_count) {
         const ArchiveFile *file = &film->data->files[featured_film(shell)];
         const ResumePoint *resume = resume_find(&shell->resume, file->key);
@@ -711,7 +704,7 @@ static void draw_scenic(Shell *shell) {
         draw_detail(shell);
         return;
     }
-    if (films_page && !shell->film.grid_count && !shell->film.search[0]) {
+    if (films_page && !shell->film.grid_count) {
         theme_use(false);
         text(shell, FONT_HERO, T("Kitaplık"), PAGE_X - 2, 164, 0, 0, theme.strong, 1);
         text(shell, FONT_BODY, T("Videoların burada toplanacak."), PAGE_X + 3, 214, 0, 0, theme.soft, 1);
@@ -842,7 +835,7 @@ static void draw_library(Shell *shell) {
         bool covered = focused && fabsf(marker - y) < 26;
         SDL_Color color = covered ? ink : theme.strong, quiet = covered ? quiet_ink : theme.muted;
         Icon icon = item->directory ? ICON_FOLDER : library_matches(item->name, LIBRARY_VIDEO) ? ICON_FILM :
-                    library_matches(item->name, LIBRARY_AUDIO) ? ICON_NOTE : ICON_FILE;
+                    library_matches(item->name, LIBRARY_AUDIO) ? ICON_NOTE : photo_file(item->name) ? ICON_PHOTO : ICON_FILE;
         art_icon(&shell->art, icon, PAGE_X + 20, y + 14, 24, color, 1);
         char drive[64] = "";
         if (strcmp(inside, "/USB") == 0) usb_title(item->name, drive, sizeof(drive));
@@ -929,6 +922,8 @@ static void draw_page(Shell *shell) {
     else if (shell->page == PAGE_TV) draw_tv(shell);
     else if (shell->page == PAGE_APPS) app_page_open(shell) ? draw_app_detail(shell) : draw_apps(shell);
     else if (shell->page == PAGE_APP) draw_app(shell);
+    else if (shell->page == PAGE_SEARCH) draw_find(shell);
+    else if (shell->page == PAGE_PHOTOS) draw_photos(shell);
     else draw_library(shell);
     if (scrolled) SDL_RenderSetClipRect(shell->renderer, NULL);
     /* Fade new pages in by laying the backdrop over them. */

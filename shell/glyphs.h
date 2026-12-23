@@ -54,6 +54,26 @@ static int glyph_layers(int icon, float x, float y, GlyphLayer *layer) {
             d = fminf(sd_arc(fabsf(x), y - 4.5f, 7.6f, 0.75f), sd_arc(fabsf(x), y - 4.5f, 13.6f, 0.66f)) - 1.7f;
             LAYER(fminf(d, sd_circle(x, y - 4.5f, 3.2f)), 1, 1);
             break;
+        case ICON_CAST: {
+            float px = x + 21, py = 16.5f - y, away = hypotf(px, py);
+            LAYER(fmaxf(sd_box(x, y, 23, 17.5f, 5.5f), 22.5f - away), 0.62f, 0.42f);
+            d = away - 4;
+            for (int i = 0; i < 2; ++i) {
+                float far = 10 + 7.6f * (float)i;
+                d = fminf(d, (px >= 0 && py >= 0 ? fabsf(away - far) : fminf(hypotf(px - far, py), hypotf(px, py - far))) - 1.9f);
+            }
+            LAYER(d, 1, 0.96f);
+            break;
+        }
+        case ICON_PHOTO: {
+            /* A sun and two mountains in front of a frame. */
+            float frame = sd_box(x, y, 23, 18.5f, 6);
+            LAYER(frame, 0.62f, 0.38f);
+            LAYER(sd_circle(x + 10.5f, y + 7.5f, 4.6f), 1, 1);
+            LAYER(fmaxf(POLYGON(x, y, 8, -4, 28, 19, -12, 19) - 1.5f, frame), 0.72f, 0.62f);
+            LAYER(fmaxf(POLYGON(x, y, -7, 2, 10, 19, -24, 19) - 1.5f, frame), 1, 0.94f);
+            break;
+        }
         case ICON_NOTE:
             d = fminf(hypotf((x + 12.6f) * 0.9f + (y - 13.5f) * 0.22f, (y - 13.5f) * 1.12f) - 6.6f,
                       hypotf((x - 9.8f) * 0.9f + (y - 8.3f) * 0.22f, (y - 8.3f) * 1.12f) - 6.6f);

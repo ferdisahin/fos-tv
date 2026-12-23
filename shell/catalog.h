@@ -26,16 +26,22 @@
 #define FACE_SIZE 284
 #define SCENE_W 1280
 #define SCENE_H 720
+#define THUMB_W 420
+#define THUMB_H 280
+#define PHOTO_W 1920
+#define PHOTO_H 1080
 #define WATCHED_LIMIT 4000
 #define PICTURE_TIMEOUT_MS 20000
 
 /* A small frame for cards, a poster, and a large frame for the top of the home page. */
-enum { PICTURE_FRAME, PICTURE_POSTER, PICTURE_SCENE, PICTURE_FACE, PICTURE_KINDS };
+enum { PICTURE_FRAME, PICTURE_POSTER, PICTURE_SCENE, PICTURE_FACE, PICTURE_THUMB, PICTURE_PHOTO, PICTURE_KINDS };
 static const struct { int width, height; const char *mark, *option, *directory; } picture_kinds[PICTURE_KINDS] = {
     {PICTURE_W, PICTURE_H, "FOSPIC3", "--picture", "pictures"},
     {POSTER_PICTURE_W, POSTER_PICTURE_H, "FOSPOS1", "--poster", "posters"},
     {SCENE_W, SCENE_H, "FOSBIG2", "--scene", "scenes"},
     {FACE_SIZE, FACE_SIZE, "FOSFAC1", "--face", "faces"},
+    {THUMB_W, THUMB_H, "FOSTHU1", "--thumb", "thumbs"},
+    {PHOTO_W, PHOTO_H, "FOSPHO1", "--photo", NULL}, /* The largest. It keeps the shape of the photo, and is not stored. */
 };
 
 typedef struct {
@@ -91,9 +97,15 @@ static SDL_Surface *picture_load(const char *path, int kind, PictureHeader *head
     int width = picture_kinds[kind].width, height = picture_kinds[kind].height;
     SDL_Surface *surface = NULL;
     if (fread(header, sizeof(*header), 1, file) == 1 && memcmp(header->magic, picture_kinds[kind].mark, 8) == 0 &&
-        header->width > 0 && header->height > 0 && isfinite(header->duration))
+        header->width > 0 && header->height > 0 && isfinite(header->duration) &&
+        (kind != PICTURE_PHOTO || (header->width <= width && header->height <= height))) {
+        if (kind == PICTURE_PHOTO) {
+            width = header->width;
+            height = header->height;
+        }
         surface = SDL_CreateRGBSurfaceWithFormat(0, width, height, 32, SDL_PIXELFORMAT_ARGB8888);
-    unsigned char row[SCENE_W * 3];
+    }
+    unsigned char row[PHOTO_W * 3];
     for (int y = 0; surface && y < height; ++y) {
         if (fread(row, (size_t)width * 3, 1, file) != 1) {
             SDL_FreeSurface(surface);

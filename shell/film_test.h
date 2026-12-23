@@ -273,15 +273,27 @@ static bool film_test(Shell *shell, const char *directory) {
     handle_key(shell, SDLK_ESCAPE);
     FILM_CHECK(!film->open && shell->row == 2 && shell->page == PAGE_FILMS);
 
-    /* Search by the original name, without marks. */
-    film_typed(shell, SET_FILM_SEARCH, "ozgun", 0);
+    /* Search by the original name, without marks, and go into the page of the film and back. */
+    find_open(shell);
+    FILM_CHECK(shell->page == PAGE_SEARCH && shell->row == 1 && !shell->find.film_count);
+    find_type(shell, "ozgun");
     draw(shell, NULL);
-    FILM_CHECK(film->grid_count == 1 && shell->row == 2);
-    film_typed(shell, SET_FILM_SEARCH, "yok boyle", 0);
+    FILM_CHECK(shell->find.film_count == 1 && shell->row == 1 && shell->rows[3].kind == ROW_FOUND && shell->rows[3].first == SHELF_FILMS);
+    handle_key(shell, SDLK_DOWN);
+    FILM_CHECK(shell->row == 2);
+    handle_key(shell, SDLK_DOWN);
+    handle_key(shell, SDLK_RETURN);
+    FILM_CHECK(shell->page == PAGE_FILMS && film->open);
     draw(shell, NULL);
-    FILM_CHECK(film->grid_count == 0 && shell->row == 1);
     handle_key(shell, SDLK_ESCAPE);
-    FILM_CHECK(film->grid_count == 4 && !film->search[0]);
+    FILM_CHECK(shell->page == PAGE_SEARCH && shell->row == 3 && strcmp(shell->find.text, "ozgun") == 0);
+    draw(shell, NULL);
+    find_type(shell, " yok boyle");
+    draw(shell, NULL);
+    FILM_CHECK(find_nothing(&shell->find) && shell->row == 2);
+    handle_key(shell, SDLK_ESCAPE);
+    page_open(shell, PAGE_FILMS, 1);
+    FILM_CHECK(film->grid_count == 4 && !film->open);
 
     /* A corrected name turns a home video into a film. */
     uint64_t key = film->data->works[film->grid[3]].key;

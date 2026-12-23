@@ -76,7 +76,7 @@ def pack(folder, program, output):
     name = pathlib.Path(output) / f"{data['id']}-{data['version']}.tar"
     with tarfile.open(name, "w", format=tarfile.USTAR_FORMAT) as tar:
         for member, content, mode in (("app.json", (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode(), 0o644),
-                                      ("system.img", pathlib.Path(program).read_bytes(), 0o644) if "screen" in data["abilities"] else
+                                      ("system.img", pathlib.Path(program).read_bytes(), 0o644) if {"screen", "cast"} & set(data["abilities"]) else
                                       ("app", pathlib.Path(program).read_bytes(), 0o755)):
             info = tarfile.TarInfo(member)
             info.size, info.mode = len(content), mode

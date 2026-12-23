@@ -320,7 +320,7 @@ static int screen_sound_thread(void *context) {
                 if (output) snd_pcm_close(output);
                 output = NULL;
                 sounds_hold(sound->sounds, false);
-                retry = now + 3000;
+                retry = now + 500; /* A film that has just ended may still hold it. */
             }
         }
         snd_pcm_sframes_t delay = 0;
@@ -358,6 +358,7 @@ typedef struct {
     int width, height;
     uint32_t format;
     ScreenPlanes planes;
+    ScreenColors colors;
     int files[4];
     void *memory;
     size_t size;
@@ -475,11 +476,13 @@ static bool screen_start(AppScreen *screen, const char *id, int width, int heigh
 
 static bool screen_buffer_take(AppScreen *screen, const ScreenPacket *packet, size_t size, const int *files, int count) {
     ScreenPlanes planes;
+    ScreenColors colors = {709, 0};
     if (packet->a < 0 || packet->a >= SCREEN_SLOTS || size < SCREEN_HEAD + sizeof(planes) || packet->b < 1 || packet->b > 4096 || packet->c < 1 || packet->c > 4096) return false;
     memcpy(&planes, packet->text, sizeof(planes));
+    if (size >= SCREEN_HEAD + sizeof(planes) + sizeof(ScreenColors)) memcpy(&colors, packet->text + sizeof(planes), sizeof(colors));
     if (planes.planes > 4 || count != (int)SDL_max(planes.planes, 1)) return false;
     AppBuffer *buffer = &screen->buffers[packet->a];
-    AppBuffer fresh = {.used = true, .width = packet->b, .height = packet->c, .format = (uint32_t)packet->d, .planes = planes};
+    AppBuffer fresh = {.used = true, .width = packet->b, .height = packet->c, .format = (uint32_t)packet->d, .planes = planes, .colors = colors};
     if (!planes.planes) {
         struct stat status;
         fresh.size = (size_t)planes.strides[0] * (size_t)packet->c;
@@ -550,7 +553,9 @@ static void screen_update(AppScreen *screen, SDL_Renderer *renderer) {
     screen->frame = -1;
     if (buffer->memory) {
         if (screen->copy) SDL_QueryTexture(screen->copy, NULL, NULL, &width, &height);
-        if (width != buffer->width || height != buffer->height) {
+        Uint32 format = 0;
+        if (screen->copy) SDL_QueryTexture(screen->copy, &format, NULL, NULL, NULL);
+        if (width != buffer->width || height != buffer->height || format != SDL_PIXELFORMAT_RGB888) {
             if (screen->copy) SDL_DestroyTexture(screen->copy);
             screen->copy = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGB888, SDL_TEXTUREACCESS_STREAMING, buffer->width, buffer->height);
         }
@@ -558,7 +563,23 @@ static void screen_update(AppScreen *screen, SDL_Renderer *renderer) {
         screen->texture = screen->copy;
     }
 #ifdef FOS_HAVE_GSTREAMER
-    else {
+    else if (gpu_image_mixed(buffer->format)) {
+        /* A picture of the video decoder. SDL cannot draw it, so it is turned into a normal one. */
+        gpu_video_size(buffer->width, buffer->height, &width, &height);
+        int had_width = 0, had_height = 0;
+        if (screen->copy) SDL_QueryTexture(screen->copy, NULL, NULL, &had_width, &had_height);
+        if (had_width != width || had_height != height) {
+            if (screen->copy) SDL_DestroyTexture(screen->copy);
+            screen->copy = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET, width, height);
+        }
+        bool first = !buffer->image;
+        if (first) buffer->image = gpu_image_film(buffer->width, buffer->height, buffer->format, buffer->planes.modifier, (int)buffer->planes.planes,
+                                                 buffer->files, buffer->planes.offsets, buffer->planes.strides, (int)buffer->colors.matrix, buffer->colors.full != 0);
+        bool ok = buffer->image && screen->copy && gpu_image_draw(renderer, screen->copy, buffer->image);
+        if (!ok || (first && getenv("FOS_TEST_SCREEN")))
+            fprintf(stderr, "FOS_SCREEN_FILM %s %.4s %dx%d modifier=%llx\n", ok ? "ready" : "failed", (const char *)&buffer->format, buffer->width, buffer->height, (unsigned long long)buffer->planes.modifier);
+        screen->texture = screen->copy;
+    } else {
         gpu_flush(renderer);
         if (!buffer->image) {
             buffer->image = gpu_image_planes(buffer->width, buffer->height, buffer->format, buffer->planes.modifier, (int)buffer->planes.planes,

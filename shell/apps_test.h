@@ -124,6 +124,64 @@ static bool apps_test(Shell *shell) {
     APP_TEST(screen->texture && screen->frames == 1);
     web_close(shell);
     APP_TEST(!web->open && !screen->texture && fcntl(memory, F_GETFD) < 0);
+    /* Wi-Fi Direct: what comes through the air. */
+    static Direct direct;
+    char mac[18], knock[] = "<3>P2P-PROV-DISC-PBC-REQ 02:11:22:33:44:55 p2p_dev_addr=02:11:22:33:44:66 pri_dev_type=10-0050F204-5 name='A name='x' config_methods=0x188";
+    char removed[] = "P2P-GROUP-REMOVED p2p-wlan0-0 GO reason=REQUESTED", started[] = "<3>P2P-GROUP-STARTED ../../x GO ssid=\"DIRECT\"";
+    APP_TEST(direct_port("00000600111c4400320b00020001") == 7236 && direct_port("0b0002000100000600101bb80032") == 7096 && direct_port("0000") == 7236 && direct_port("00ffff001122") == 7236);
+    APP_TEST(!direct_mac("02:11:22:33:44", mac) && !direct_mac("02:11:22:33:44:5g", mac) && direct_mac("02:11:22:33:44:55 x", mac) && strlen(mac) == 17);
+    direct.ask.fd = direct.events.fd = -1;
+    direct.ask.interface = "nowhere";
+    direct.now.state = DIRECT_READY;
+    direct_event(&direct, started);
+    APP_TEST(direct.now.state == DIRECT_READY && !direct.group[0]);
+    direct_event(&direct, knock);
+    APP_TEST(direct.now.state == DIRECT_ASKING && strcmp(direct.peer, "02:11:22:33:44:66") == 0 && strcmp(direct.now.name, "A name='x") == 0 && direct.now.port == 7236);
+    SDL_strlcpy(direct.group, "p2p-wlan0-0", sizeof(direct.group));
+    direct_event(&direct, removed);
+    APP_TEST(direct.now.state == DIRECT_READY && !direct.group[0] && !direct.peer[0]);
+    /* FOS Cast: what the receiver says. Nothing of it is trusted. */
+    CastUi *cast = &shell->cast;
+    memset(cast, 0, sizeof(*cast));
+    cast->screen.file = cast->screen.frame = -1;
+    cast->open = true;
+    char code_word[] = "code 0427", bad_code[] = "code 12345", name_word[] = "name Ay\u015fe\t(iPhone)", size_word[] = "video 886 1920", end_word[] = "video 0 0", odd_word[] = "video -4 9";
+    char music_word[] = "sound 1", song_word[] = "song Bir\n\u0130ki", quiet_word[] = "sound 0", lost_word[] = "offline";
+    cast_word(shell, code_word);
+    cast_word(shell, bad_code);
+    APP_TEST(strcmp(cast->code, "0427") == 0 && !cast_playing(shell));
+    cast_word(shell, name_word);
+    cast_word(shell, size_word);
+    APP_TEST(!cast->code[0] && cast_playing(shell) && cast->height == 1920 && !strchr(cast->name, '\t'));
+    cast_word(shell, odd_word);
+    APP_TEST(cast->width == 886);
+    cast_word(shell, end_word);
+    APP_TEST(!cast_playing(shell));
+    cast_word(shell, music_word);
+    cast_word(shell, song_word);
+    APP_TEST(cast_playing(shell) && strcmp(cast->song, "Bir") == 0 && cast->artist[0] && !cast->album[0]);
+    cast_word(shell, quiet_word);
+    APP_TEST(!cast_playing(shell) && !cast->song[0]);
+    cast_word(shell, lost_word);
+    APP_TEST(cast->state == CAST_OFFLINE && !cast->name[0]);
+    cast_close(shell);
+    APP_TEST(!cast->open);
+    /* Behind another page. A code alone does not end a film, and a picture opens the page, which goes with it. */
+    char known_word[] = "known", second_code[] = "code 0011", second_size[] = "video 1280 720", second_end[] = "video 0 0";
+    cast->screen.file = cast->screen.frame = -1;
+    cast->running = true;
+    shell->web.open = true;
+    cast_word(shell, second_code);
+    APP_TEST(!cast_turn(shell) && !cast->open && cast_chip(shell));
+    cast_word(shell, known_word);
+    cast_word(shell, second_size);
+    APP_TEST(cast_turn(shell) && cast->open && cast->guest && !shell->web.open && !cast_chip(shell));
+    cast_word(shell, second_end);
+    APP_TEST(!cast_turn(shell) && cast->open);
+    cast->guest_until = 0;
+    APP_TEST(cast_turn(shell) && !cast->open && cast->running);
+    cast_end(shell);
+    APP_TEST(!cast->running);
     settings_save_text("web_recent", "");
     setting_forget("web_recent");
     /* Its settings: nothing is asked while a necessary one is missing. */
@@ -137,14 +195,15 @@ static bool apps_test(Shell *shell) {
     store->offered.items[0].number = update_number("1.3.0");
     store->state = STORE_READY;
     tiles_collect(shell);
-    APP_TEST(store->tile_count == 7 && store->tiles[0].page == PAGE_FILMS && strcmp(store->tiles[2].id, "demo") == 0 && store->tiles[6].page == PAGE_SETTINGS && store->card_count == 1);
+    APP_TEST(store->tile_count == 8 && store->tiles[0].page == PAGE_FILMS && strcmp(store->tiles[2].id, "demo") == 0 && store->tiles[7].page == PAGE_SETTINGS && store->card_count == 1);
     /* An app without pages of its own opens its settings from the home page, and leads back there. */
     store->installed.items[0].abilities = APP_FILMS;
     tiles_collect(shell);
     page_open(shell, PAGE_HOME, 1);
     draw(shell, NULL);
-    APP_TEST(shell->row == HOME_ROW && shell->rows[HOME_ROW].kind == ROW_TILES && shell->rows[HOME_ROW + 1].count == 1 && tile_find(store, "demo") == 6);
+    APP_TEST(shell->row == HOME_ROW && shell->rows[HOME_ROW].kind == ROW_TILES && shell->rows[HOME_ROW + 1].count == 2 && tile_find(store, "demo") == 7);
     handle_key(shell, SDLK_DOWN);
+    handle_key(shell, SDLK_RIGHT);
     handle_key(shell, SDLK_RETURN);
     draw(shell, NULL);
     APP_TEST(app_page_open(shell) && strcmp(store->detail, "demo") == 0);
@@ -171,12 +230,12 @@ static bool apps_test(Shell *shell) {
     APP_TEST(hold_key(shell, &release) && !shell->dialog.kind && strcmp(store->moving, "demo") == 0);
     APP_TEST(!handle_key(shell, SDLK_UP) && handle_key(shell, SDLK_LEFT) && handle_key(shell, SDLK_LEFT) && !handle_key(shell, SDLK_LEFT) && handle_key(shell, SDLK_DOWN));
     draw(shell, NULL);
-    APP_TEST(tile_find(store, "demo") == 6 && shell->row == HOME_ROW + 1 && shell->columns[HOME_ROW + 1] == 0 && store->tiles[0].page == PAGE_FILMS && store->tiles[5].page == PAGE_SETTINGS);
+    APP_TEST(tile_find(store, "demo") == 6 && shell->row == HOME_ROW + 1 && shell->columns[HOME_ROW + 1] == 0 && store->tiles[0].page == PAGE_FILMS && store->tiles[5].page == PAGE_APPS);
     handle_key(shell, SDLK_ESCAPE);
     APP_TEST(!store->moving[0] && shell->page == PAGE_HOME && tile_find(store, "demo") == 2 && !settings_text("home_order", value, sizeof(value)));
     handle_key(shell, SDLK_MENU);
     handle_key(shell, SDLK_RETURN);
-    for (int i = 0; i < 4; ++i) handle_key(shell, SDLK_RIGHT);
+    for (int i = 0; i < 5; ++i) handle_key(shell, SDLK_RIGHT);
     handle_key(shell, SDLK_RETURN);
     APP_TEST(!store->moving[0] && settings_text("home_order", value, sizeof(value)));
     /* The tiles glide once. Moving the focus afterwards does not repeat it. */
@@ -188,32 +247,33 @@ static bool apps_test(Shell *shell) {
     APP_TEST(shell->focus_ease < 1 && store->shift_ease >= 1);
     store->ordered = false;
     tiles_collect(shell);
-    APP_TEST(tile_find(store, "demo") == 6 && store->tiles[4].page == PAGE_APPS);
+    APP_TEST(tile_find(store, "demo") == 7 && store->tiles[5].page == PAGE_APPS);
     page_open(shell, PAGE_APPS, 1);
-    APP_TEST(tile_at(shell, 3)->page == PAGE_FILES && tile_at(shell, 4)->page == PAGE_SETTINGS && strcmp(tile_at(shell, 5)->id, "demo") == 0);
+    APP_TEST(tile_at(shell, 4)->page == PAGE_FILES && tile_at(shell, 5)->page == PAGE_SETTINGS && strcmp(tile_at(shell, 6)->id, "demo") == 0);
     /* Something new goes in front of the way to the apps when that is last, but the library and live TV are first. */
     snprintf(value, sizeof(value), "+%d,+%d", PAGE_FILES, PAGE_APPS);
     settings_save_text("home_order", value);
     store->ordered = false;
     tiles_collect(shell);
-    APP_TEST(store->tile_count == 7 && store->tiles[0].page == PAGE_FILMS && store->tiles[1].page == PAGE_TV && store->tiles[2].page == PAGE_FILES && strcmp(store->tiles[3].id, "demo") == 0 && store->tiles[6].page == PAGE_APPS);
+    APP_TEST(store->tile_count == 8 && store->tiles[0].page == PAGE_FILMS && store->tiles[1].page == PAGE_TV && store->tiles[2].page == PAGE_FILES && strcmp(store->tiles[3].id, "demo") == 0 && store->tiles[7].page == PAGE_APPS);
     setting_forget("home_order");
     store->ordered = false;
     tiles_collect(shell);
     APP_TEST(tile_find(store, "demo") == 2);
     /* The way back leads to the tile that was opened, and the Home key to the first one. */
     page_open(shell, PAGE_HOME, 1);
-    tile_focus(shell, 4);
+    tile_focus(shell, 5);
     handle_key(shell, SDLK_RETURN);
     APP_TEST(shell->page == PAGE_FILES);
     page_open(shell, PAGE_HOME, 1);
-    APP_TEST(shell->row == HOME_ROW && shell->columns[HOME_ROW] == 4);
+    APP_TEST(shell->row == HOME_ROW && shell->columns[HOME_ROW] == 5);
     handle_key(shell, SDLK_HOME);
     APP_TEST(shell->row == HOME_ROW && shell->columns[HOME_ROW] == 0);
     /* The store and the page of the app */
     page_open(shell, PAGE_APPS, 1);
     draw(shell, NULL);
-    APP_TEST(shell->row_count == 3 && shell->rows[1].kind == ROW_TILES && shell->rows[1].count == 6 && shell->rows[2].kind == ROW_CARDS);
+    APP_TEST(shell->row_count == 4 && shell->rows[1].kind == ROW_TILES && shell->rows[1].count == 6 && shell->rows[3].kind == ROW_CARDS);
+    handle_key(shell, SDLK_DOWN);
     handle_key(shell, SDLK_DOWN);
     handle_key(shell, SDLK_RETURN);
     draw(shell, NULL);
@@ -226,7 +286,7 @@ static bool apps_test(Shell *shell) {
     handle_key(shell, SDLK_RETURN);
     APP_TEST(!shell->dialog.kind && settings_text("app.demo.key", value, sizeof(value)));
     handle_key(shell, SDLK_ESCAPE);
-    APP_TEST(!app_page_open(shell) && shell->page == PAGE_APPS && shell->row == 2);
+    APP_TEST(!app_page_open(shell) && shell->page == PAGE_APPS && shell->row == 3);
     /* Pages that an app fills */
     snprintf(store->running, sizeof(store->running), "demo");
     store->from_page = PAGE_HOME;

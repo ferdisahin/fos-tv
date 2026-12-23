@@ -11,11 +11,11 @@ The program runs under a user of its own, without any rights, and with limits fo
 | Member | Meaning |
 | --- | --- |
 | `id` | Lower-case letters, digits and hyphens |
-| `version`, `format` | For example `1.0.0`, and `1` for the interface described here |
+| `version`, `format` | For example `1.0.0`, and `1` for the interface described here. `2` is for apps with the ability `cast`, which need FOS TV 0.9.10 |
 | `name`, `summary`, `notice` | A text, or an object with `tr`, `en`, `de` and `zh` |
-| `icon`, `colors` | `radio`, `film`, `music`, `tv`, `subtitles`, `server`, `globe`, `star` or `play`, and two colours for the tile. Without a `logo`, FOS TV 0.9.9 and later show dull colours brighter |
+| `icon`, `colors` | `radio`, `film`, `music`, `tv`, `subtitles`, `server`, `globe`, `star`, `play` or `cast`, and two colours for the tile. Without a `logo`, FOS TV 0.9.9 and later show dull colours brighter |
 | `logo` | Made by `make-app.py` from a `logo.png` beside `app.json` (up to 256 pixels, transparent). Without it the icon is shown |
-| `abilities` | `browse` (pages), `films` (details of films), `subtitles`, `check` (try the settings), `screen` (draws its own pictures, see below) |
+| `abilities` | `browse` (pages), `films` (details of films), `subtitles`, `check` (try the settings), `screen` (draws its own pictures, see below), `cast` (receives the screen of another device) |
 | `settings` | Up to four fields with `id`, `name`, `hint`, `secret`, `required` and `limit` |
 
 ## Questions
@@ -39,7 +39,9 @@ Kinds that FOS does not know are left out, so an app can use later ones. Only `h
 
 An app with the ability `screen`, such as the [browser](https://github.com/ferdisahin/fos-app-browser), keeps running and draws its own pictures. Its package has a `system.img` (squashfs, zstd) instead of `app`: a small system of its own with everything the program needs, and the program at `/usr/bin/fos-screen`. FOS mounts it without unpacking it.
 
-The program sees nothing but that image, a private folder at `/data`, the graphics processor and the video decoder. It has its own user, processes and temporary files, and reaches neither the files of the device nor the remote control, the screen or the sound output. It does have the network. It hands over finished pictures and sound through sockets, and FOS puts its menus above them. `sdk/fos_screen.h` describes the packets. The words that FOS and the program exchange belong to the browser for now, so a second app of this kind needs some work in the interface as well.
+The program sees nothing but that image, a private folder at `/data`, the graphics processor and the video decoder. It has its own user, processes and temporary files, and reaches neither the files of the device nor the remote control, the screen or the sound output. It does have the network. It hands over finished pictures and sound through sockets, and FOS puts its menus above them. `sdk/fos_screen.h` describes the packets. The words that FOS and the program exchange belong to one app each: the ability `screen` to the browser, and `cast` to [FOS Cast](https://github.com/ferdisahin/fos-app-cast). For Android and Windows, FOS makes the Wi-Fi Direct connection itself (`shell/direct.h`), because an app has no access to the Wi-Fi, and tells the app the address of the device. Another app of this kind needs some work in the interface as well.
+
+Pictures can be RGB, or the YUV pictures of the video decoder as they are (`YU12`, `NV12`). `ScreenColors` after the planes tells their matrix and range.
 
 A package can have up to 400 MB. It is stored on the data partition and removed completely with the app.
 

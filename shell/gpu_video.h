@@ -240,8 +240,8 @@ static EGLImageKHR gpu_image(GpuVideo *gpu, EGLDisplay display, const GstVideoIn
     return gpu->create(display, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, NULL, list);
 }
 
-/* Draw the picture of a sample into a texture of SDL that is a render target. */
-static bool gpu_video_draw(SDL_Renderer *renderer, SDL_Texture *texture, const GstVideoInfoDmaDrm *drm, GstBuffer *buffer, int transfer) {
+/* Draw a picture into a texture of SDL that is a render target: that of a sample, or `given`. */
+static bool gpu_draw(SDL_Renderer *renderer, SDL_Texture *texture, const GstVideoInfoDmaDrm *drm, GstBuffer *buffer, EGLImageKHR given, int transfer) {
     GpuVideo *gpu = &gpu_video;
     int width, height;
     GLint name = 0;
@@ -253,7 +253,7 @@ static bool gpu_video_draw(SDL_Renderer *renderer, SDL_Texture *texture, const G
     SDL_GLContext before = SDL_GL_GetCurrentContext();
     if (!name || SDL_GL_MakeCurrent(gpu->window, gpu->context) != 0) return false;
     EGLDisplay display = gpu->eglGetCurrentDisplay();
-    EGLImageKHR image = gpu_image(gpu, display, drm, buffer, transfer);
+    EGLImageKHR image = given ? given : gpu_image(gpu, display, drm, buffer, transfer);
     bool ok = image != EGL_NO_IMAGE_KHR;
     if (ok) {
         while (gpu->glGetError() != GL_NO_ERROR) {}
@@ -268,9 +268,17 @@ static bool gpu_video_draw(SDL_Renderer *renderer, SDL_Texture *texture, const G
         gpu->glFlush();
         ok = gpu->glGetError() == GL_NO_ERROR && ok;
     }
-    if (image != EGL_NO_IMAGE_KHR) gpu->destroy(display, image);
+    if (image != EGL_NO_IMAGE_KHR && !given) gpu->destroy(display, image);
     SDL_GL_MakeCurrent(gpu->window, before);
     return ok;
+}
+
+static bool gpu_video_draw(SDL_Renderer *renderer, SDL_Texture *texture, const GstVideoInfoDmaDrm *drm, GstBuffer *buffer, int transfer) {
+    return gpu_draw(renderer, texture, drm, buffer, EGL_NO_IMAGE_KHR, transfer);
+}
+
+static bool gpu_image_draw(SDL_Renderer *renderer, SDL_Texture *texture, EGLImageKHR image) {
+    return gpu_draw(renderer, texture, NULL, NULL, image, 0);
 }
 
 /* Pictures that another program has drawn, see app_screen.h. */
@@ -281,7 +289,8 @@ static uint32_t gpu_image_format(uint32_t format) {
     return format;
 }
 
-static EGLImageKHR gpu_image_planes(int width, int height, uint32_t format, uint64_t modifier, int planes, const int *files, const uint32_t *offsets, const uint32_t *strides) {
+/* `matrix` is 0 for pictures that have no colour space of films. */
+static EGLImageKHR gpu_image_film(int width, int height, uint32_t format, uint64_t modifier, int planes, const int *files, const uint32_t *offsets, const uint32_t *strides, int matrix, bool full) {
     static const EGLint names[4][5] = {
         {EGL_DMA_BUF_PLANE0_FD_EXT, EGL_DMA_BUF_PLANE0_OFFSET_EXT, EGL_DMA_BUF_PLANE0_PITCH_EXT, EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT, EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT},
         {EGL_DMA_BUF_PLANE1_FD_EXT, EGL_DMA_BUF_PLANE1_OFFSET_EXT, EGL_DMA_BUF_PLANE1_PITCH_EXT, EGL_DMA_BUF_PLANE1_MODIFIER_LO_EXT, EGL_DMA_BUF_PLANE1_MODIFIER_HI_EXT},
@@ -289,8 +298,14 @@ static EGLImageKHR gpu_image_planes(int width, int height, uint32_t format, uint
         {EGL_DMA_BUF_PLANE3_FD_EXT, EGL_DMA_BUF_PLANE3_OFFSET_EXT, EGL_DMA_BUF_PLANE3_PITCH_EXT, EGL_DMA_BUF_PLANE3_MODIFIER_LO_EXT, EGL_DMA_BUF_PLANE3_MODIFIER_HI_EXT},
     };
     GpuVideo *gpu = &gpu_video;
-    EGLint list[52] = {EGL_WIDTH, width, EGL_HEIGHT, height, EGL_LINUX_DRM_FOURCC_EXT, (EGLint)gpu_image_format(format)}, n = 6;
+    EGLint list[56] = {EGL_WIDTH, width, EGL_HEIGHT, height, EGL_LINUX_DRM_FOURCC_EXT, (EGLint)gpu_image_format(format)}, n = 6;
     if (!gpu->ready) return NULL;
+    if (matrix) {
+        list[n++] = EGL_YUV_COLOR_SPACE_HINT_EXT;
+        list[n++] = matrix == 601 ? EGL_ITU_REC601_EXT : EGL_ITU_REC709_EXT;
+        list[n++] = EGL_SAMPLE_RANGE_HINT_EXT;
+        list[n++] = full ? EGL_YUV_FULL_RANGE_EXT : EGL_YUV_NARROW_RANGE_EXT;
+    }
     for (int i = 0; i < planes; ++i) {
         const EGLint values[5] = {files[i], (EGLint)offsets[i], (EGLint)strides[i], (EGLint)(modifier & 0xffffffffu), (EGLint)(modifier >> 32)};
         for (int k = 0; k < (modifier == 0x00ffffffffffffffull ? 3 : 5); ++k) {
@@ -300,6 +315,15 @@ static EGLImageKHR gpu_image_planes(int width, int height, uint32_t format, uint
     }
     list[n] = EGL_NONE;
     return gpu->create(gpu->eglGetCurrentDisplay(), EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, NULL, list);
+}
+
+static EGLImageKHR gpu_image_planes(int width, int height, uint32_t format, uint64_t modifier, int planes, const int *files, const uint32_t *offsets, const uint32_t *strides) {
+    return gpu_image_film(width, height, format, modifier, planes, files, offsets, strides, 0, false);
+}
+
+/* Whether brightness and colours are apart, as in films. */
+static bool gpu_image_mixed(uint32_t format) {
+    return format == GST_MAKE_FOURCC('N', 'V', '1', '2') || format == GST_MAKE_FOURCC('Y', 'U', '1', '2');
 }
 
 static void gpu_image_free(EGLImageKHR image) {

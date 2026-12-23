@@ -2,7 +2,7 @@ CC ?= cc
 CFLAGS ?= -O3 -Wall -Wextra -Werror
 CPPFLAGS += $(shell pkg-config --cflags sdl2 SDL2_ttf dbus-1 zlib alsa)
 LDLIBS += $(shell pkg-config --libs sdl2 SDL2_ttf dbus-1 zlib alsa)
-GST_PACKAGES = gio-2.0 gstreamer-1.0 gstreamer-app-1.0 gstreamer-video-1.0 gstreamer-allocators-1.0 libdrm hogweed
+GST_PACKAGES = gio-2.0 gstreamer-1.0 gstreamer-app-1.0 gstreamer-video-1.0 gstreamer-allocators-1.0 libdrm hogweed nettle
 WITH_MEDIA ?= $(shell pkg-config --exists $(GST_PACKAGES) && echo 1 || echo 0)
 ifeq ($(WITH_MEDIA),1)
 CPPFLAGS += -DFOS_HAVE_GSTREAMER $(shell pkg-config --cflags $(GST_PACKAGES))

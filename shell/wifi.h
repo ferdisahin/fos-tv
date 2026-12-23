@@ -64,6 +64,7 @@ typedef struct {
     WifiRequest request; /* Guarded by the mutex. */
     int fd;
     char local[108];
+    const char *interface, *mark; /* Another control socket, see direct.h. */
 } Wifi;
 
 static void wifi_disconnect(Wifi *wifi) {
@@ -76,9 +77,9 @@ static void wifi_disconnect(Wifi *wifi) {
 static bool wifi_connect(Wifi *wifi) {
     const char *directory = getenv("FOS_WPA_DIR"), *runtime = getenv("FOS_RUNTIME_DIR");
     struct sockaddr_un local = {.sun_family = AF_UNIX}, remote = {.sun_family = AF_UNIX};
-    if (snprintf(remote.sun_path, sizeof(remote.sun_path), "%s/wlan0", directory && *directory ? directory : "/run/fos/wpa") >=
+    if (snprintf(remote.sun_path, sizeof(remote.sun_path), "%s/%s", directory && *directory ? directory : "/run/fos/wpa", wifi->interface ? wifi->interface : "wlan0") >=
             (int)sizeof(remote.sun_path) ||
-        snprintf(local.sun_path, sizeof(local.sun_path), "%s/wpa-%d", runtime && *runtime ? runtime : "/tmp", (int)getpid()) >=
+        snprintf(local.sun_path, sizeof(local.sun_path), "%s/%s-%d", runtime && *runtime ? runtime : "/tmp", wifi->mark ? wifi->mark : "wpa", (int)getpid()) >=
             (int)sizeof(local.sun_path) ||
         access(remote.sun_path, F_OK) != 0) return false;
     wifi->fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);

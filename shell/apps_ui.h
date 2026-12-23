@@ -166,6 +166,7 @@ static void tiles_collect(Shell *shell) {
         {"", "Canlı TV", ICON_TV, {70, 150, 255, 255}, {30, 98, 240, 255}, PAGE_TV, 0},
     }, own[] = {
         {"", "Müzik", ICON_NOTE, {255, 96, 122, 255}, {242, 40, 80, 255}, PAGE_MUSIC, 0},
+        {"", "Fotoğraflar", ICON_PHOTO, {92, 206, 112, 255}, {38, 158, 82, 255}, PAGE_PHOTOS, 0},
         {"", "Dosyalar", ICON_FOLDER, {60, 206, 184, 255}, {18, 158, 150, 255}, PAGE_FILES, 0},
         {"", "Uygulamalar", ICON_STORE, {160, 112, 250, 255}, {114, 70, 228, 255}, PAGE_APPS, 0},
         {"", "Ayarlar", ICON_GEAR, {150, 152, 162, 255}, {104, 106, 118, 255}, PAGE_SETTINGS, 0},
@@ -178,13 +179,14 @@ static void tiles_collect(Shell *shell) {
         if (i == store->installed.count) for (int j = 0; j < COUNT_OF(own); ++j) store->tiles[store->tile_count++] = own[j];
         if (i == 2 * store->installed.count) break;
         const AppFacts *app = &store->installed.items[i % store->installed.count];
-        if (!(app->abilities & (APP_BROWSE | APP_SCREEN)) != (i >= store->installed.count) || !app_enabled(app->id)) continue;
+        if (!(app->abilities & (APP_BROWSE | APP_SCREEN | APP_CAST)) != (i >= store->installed.count) || !app_enabled(app->id)) continue;
         Tile *tile = &store->tiles[store->tile_count++];
-        *tile = (Tile){"", "", app->icon, app->top, app->bottom, app->abilities & (APP_BROWSE | APP_SCREEN) ? PAGE_APP : PAGE_APPS, app->logo};
+        *tile = (Tile){"", "", app->icon, app->top, app->bottom, app->abilities & (APP_BROWSE | APP_SCREEN | APP_CAST) ? PAGE_APP : PAGE_APPS, app->logo};
         strcpy(tile->id, app->id);
         SDL_strlcpy(tile->name, app->name, sizeof(tile->name));
     }
     tiles_sort(store);
+    shell->find.stale = true;
     memset(store->shift, 0, sizeof(store->shift));
     /* Everything in the store, then what is installed but not listed there. */
     store->card_count = 0;
@@ -272,7 +274,7 @@ static void build_app(Shell *shell) {
     }
     if (app) {
         bool on = app_enabled(app->id);
-        if ((app->abilities & (APP_BROWSE | APP_SCREEN)) && on) item_add(shell, ITEM_ACTION, SET_APP_OPEN, ICON_PLAY, T("Aç"), NULL);
+        if ((app->abilities & (APP_BROWSE | APP_SCREEN | APP_CAST)) && on) item_add(shell, ITEM_ACTION, SET_APP_OPEN, ICON_PLAY, T("Aç"), NULL);
         item_add(shell, ITEM_TOGGLE, SET_APP_ON, ICON_CHECK, T("Etkin"), NULL)->on = on;
         if (app->field_count) item_add(shell, ITEM_SECTION, 0, 0, T("Ayarlar"), NULL);
         bool missing = false;
@@ -321,7 +323,7 @@ static void app_detail_close(Shell *shell) {
     shell->item_focus = false;
     shell->item_count = 0;
     shell->page_changed = SDL_GetTicks64();
-    if (store->from_home) page_open(shell, PAGE_HOME, 1);
+    if (store->from_page_back) page_open(shell, store->from_page_back - 1, 1);
     layout(shell);
     shell->row = SDL_clamp(store->back_row < 0 ? shell->row_count + store->back_row : store->back_row, 0, shell->row_count - 1);
     shell->columns[shell->row] = SDL_clamp(store->back_column, 0, shell->rows[shell->row].count - 1);
@@ -374,6 +376,7 @@ static void app_remove(Shell *shell, const char *id) {
     snprintf(prefix, sizeof(prefix), "app.%s.", id);
     if (strcmp(shell->listen.app, id) == 0) listen_stop(shell);
     if (strcmp(shell->web.app, id) == 0) web_close(shell);
+    if (strcmp(shell->cast.app, id) == 0) cast_end(shell);
     apps_remove(&shell->apps, id);
     DIR *settings = settings_directory(directory, sizeof(directory), false) ? opendir(directory) : NULL;
     while (settings && (entry = readdir(settings))) if (strncmp(entry->d_name, prefix, strlen(prefix)) == 0) setting_forget(entry->d_name);
@@ -667,8 +670,12 @@ static void app_run_open(Shell *shell, const char *id) {
         web_open(shell, app->id);
         return;
     }
+    if (app->abilities & APP_CAST) {
+        cast_open(shell, app->id);
+        return;
+    }
     app_leave(shell);
-    store->from_page = shell->page == PAGE_APPS ? PAGE_APPS : PAGE_HOME;
+    store->from_page = shell->page == PAGE_APPS || shell->page == PAGE_SEARCH ? shell->page : PAGE_HOME;
     store->from_row = shell->row;
     store->from_column = shell->columns[shell->row];
     store->from_detail = app_page_open(shell);
@@ -782,13 +789,13 @@ static bool app_favorite_key(Shell *shell) {
 
 /* The page of one app, over the home page or the page of apps. */
 static void tile_settings(Shell *shell, const char *name) {
-    bool home = shell->page == PAGE_HOME;
+    int from = shell->page == PAGE_HOME || shell->page == PAGE_SEARCH ? shell->page + 1 : 0;
     int row = shell->row, column = shell->columns[shell->row];
     char id[APP_ID];
     SDL_strlcpy(id, name, sizeof(id));
-    if (home) page_open(shell, PAGE_APPS, 1);
+    if (from) page_open(shell, PAGE_APPS, 1);
     app_detail_open(shell, id);
-    shell->store.from_home = home;
+    shell->store.from_page_back = from;
     shell->store.back_row = row;
     shell->store.back_column = column;
 }

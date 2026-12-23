@@ -89,7 +89,8 @@ static void system_read(SystemInfo *info) {
     struct ifaddrs *interfaces;
     if (getifaddrs(&interfaces) == 0) {
         for (struct ifaddrs *entry = interfaces; entry; entry = entry->ifa_next) {
-            if (!entry->ifa_addr || entry->ifa_addr->sa_family != AF_INET || strcmp(entry->ifa_name, "lo") == 0)
+            if (!entry->ifa_addr || entry->ifa_addr->sa_family != AF_INET || strcmp(entry->ifa_name, "lo") == 0 ||
+                strncmp(entry->ifa_name, "p2p-", 4) == 0) /* A single device that shows its screen, see direct.h. */
                 continue;
             struct sockaddr_in *ipv4 = (struct sockaddr_in *)entry->ifa_addr;
             if (inet_ntop(AF_INET, &ipv4->sin_addr, info->address, sizeof(info->address))) {

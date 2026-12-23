@@ -8,12 +8,12 @@ FOS TV is an experimental Linux TV operating system, starting with the Raspberry
 
 ## Where things stand
 
-The project is at version **0.9.9**, an early development milestone. The independent BusyBox-based system now boots on a Raspberry Pi 4 from microSD, with a native launcher and local media playback. The interface is available in Turkish, English, German and Chinese.
+The project is at version **0.9.10**, an early development milestone. The independent BusyBox-based system now boots on a Raspberry Pi 4 from microSD, with a native launcher and local media playback. The interface is available in Turkish, English, German and Chinese.
 
 Here is what I have running on the Pi so far.
 
 - A home screen that belongs to the picture: a film fills the screen, the apps sit on one glass shelf, and the page bar only appears when the focus goes up to it. Rows of posters follow below.
-- Apps from a store. They are separate programs that run without rights, and can be switched off, updated or removed. There are four so far: Browser, Radio, TMDB and OpenSubtitles.
+- Apps from a store. They are separate programs that run without rights, and can be switched off, updated or removed. There are five so far: Browser, FOS Cast, Radio, TMDB and OpenSubtitles.
 - A web browser for the remote control, as an app: films from web pages fill the screen with one key, and pop-up windows stay closed.
 - Internet radio and music that keep playing while you move through the menus.
 - A page for each film with its director, cast and similar titles from your library.
@@ -36,12 +36,15 @@ Here is what I have running on the Pi so far.
 - Bluetooth setup for speakers, headphones, keyboards and remotes, with a choice of audio output.
 - Bluetooth remotes, such as those of Google TV and Android TV: the first start asks for the two pairing keys and connects the remote by itself. Later ones are added under *Settings > Bluetooth > Add a Remote*. Tried with the remote of a realme TV stick.
 - A dark and a light look, or both by the time of day. Films and their pages stay dark.
-- A screen saver, a sleep timer, time zones, a device name and a settings reset.
+- One search for everything: films and series, live TV channels, apps, settings and photo albums, typed with the remote, a keyboard or a phone.
+- Photos from USB drives and network folders as albums and as a slideshow. JPEG and PNG are supported, HEIC and WebP are not yet.
+- A screen saver that moves slowly through your photos, or shows a clock, a sleep timer, time zones, a device name and a settings reset.
 - Automatic, light, and standard performance modes with persistent settings.
 - Real system, memory, temperature, network, and storage information.
 - A local file browser and video playback with pause and seek controls.
 - A native remote display that sends frames directly from FOS over VNC through an SSH tunnel. With a TV connected it shows a copy of the TV.
 - Physical HDMI output, USB keyboard navigation and safe power controls.
+- A phone as remote control and keyboard: scan the code under *Settings > General > Phone Remote*, or the one beside the keyboard on the screen. It opens a page that the TV serves on the home network; there is no app and no account. Keys and text are encrypted with a key that is only in the code. The page itself comes without a certificate, so this protects against listening on the home network, not against somebody who can change its traffic.
 - Support for USB remotes, including their media, channel, information and power keys.
 - Support for the TV's own remote over HDMI-CEC. The one real TV tried so far answers FOS but does not pass on its keys. *Settings > Display* shows whether the TV answers.
 - Output at 1080 lines and 60 Hz on a TV, with pictures shown at the moment they are due. Optionally the TV switches to the frame rate of the film.
@@ -93,7 +96,7 @@ The headless display uses a shared framebuffer. The renderer and the remote disp
 
 ![Newly added films below the apps](docs/screenshots/fos-0.9.7-films.png)
 
-The pictures come from FOS TV on a Raspberry Pi 4. Those with films, radio and live TV are from version 0.9.7, with its older icons. Only the pages for Wi-Fi, Bluetooth and the first setup were taken in its ARM64 build container with made-up networks and devices, so that no real ones are published.
+The pictures come from FOS TV on a Raspberry Pi 4. Those with films, radio and live TV are from version 0.9.7, with its older icons, and the page of apps is from 0.9.9. There are none of the search, the photos and FOS Cast yet. Only the pages for Wi-Fi, Bluetooth and the first setup were taken in its ARM64 build container with made-up networks and devices, so that no real ones are published.
 
 The films are open films of the Blender Foundation under [CC BY](https://creativecommons.org/licenses/by/3.0/): *Sintel* (© Blender Foundation, [durian.blender.org](https://durian.blender.org)), *Big Buck Bunny* ([peach.blender.org](https://peach.blender.org)), *Elephants Dream* ([orange.blender.org](https://orange.blender.org)), *Tears of Steel* ([mango.blender.org](https://mango.blender.org)) and *Cosmos Laundromat* ([gooseberry.blender.org](https://gooseberry.blender.org)).
 
@@ -206,6 +209,7 @@ Shared folders are added under *Settings > Storage > Add Network Folder*, with t
 
 - **Browser** opens web pages with the arrow keys and OK. A film on a page fills the screen when it starts, and the remote pauses and seeks it. Hold OK for the menu with the address, a pointer, favourites and text size. It uses WPE WebKit in a system of its own, apart from the files of the device. Services with copy protection, such as Netflix or Disney+, do not play in it.
 - **Radio** plays internet stations from the free directory at [radio-browser.info](https://www.radio-browser.info), by country, genre or name. The menu key adds a favourite.
+- **[FOS Cast](https://github.com/ferdisahin/fos-app-cast)** shows the screen of an iPhone, iPad or Mac (AirPlay, received by [UxPlay](https://github.com/FDH2/UxPlay)) and of Android and Windows devices (Miracast). The TV can be found at all times, which can be switched off under *Settings > General*. It has been tested with made-up clips and a simulated phone, not yet with real devices.
 - **TMDB** gives posters, wide pictures, summaries, ratings, casts and episode names, and is asked before Wikipedia and TVmaze. It needs your own free API key from your themoviedb.org account (*Settings > API*), which is stored on the device only. Details are renewed after five months, because TMDB does not allow keeping them longer than six. This product uses the TMDB API but is not endorsed or certified by TMDB.
 - **OpenSubtitles** finds subtitles for a film or episode with *Altyazı Bul* on its page, or from the subtitle panel while it plays. A few downloads a day work without an account, and more after signing in with your own OpenSubtitles.com account. Searching sends the title, year and a checksum of the video file. Subtitles provided by [OpenSubtitles.com](https://opensubtitles.com). The service requires one key per application, which whoever builds the app puts into `private/key`. Without one, the app says that it is not active.
 

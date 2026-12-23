@@ -21,6 +21,8 @@
     extern const int fos_##symbol##_size
 ASSET(wallpaper, "wallpaper.qoi");
 ASSET(logo, "logo.qoi"); /* Also shown by fos-splash while the system starts. */
+ASSET(phone_page, "phone.html"); /* See phone.h */
+ASSET(phone_icon, "phone.png");
 ASSET(font_text, "text.otf");
 ASSET(font_wide, "wide.otf");
 ASSET(font_strong, "strong.otf");
@@ -36,7 +38,7 @@ typedef enum {
     ICON_RESTART, ICON_GLOBE, ICON_DISPLAY, ICON_GAUGE, ICON_CHIP, ICON_CLOCK, ICON_CHEVRON, ICON_DISK,
     ICON_HEAT, ICON_BOLT, ICON_FILE, ICON_LEAF, ICON_WIFI, ICON_WIFI_FAIR, ICON_WIFI_WEAK, ICON_BLUETOOTH,
     ICON_SPEAKER, ICON_LOCK, ICON_CHECK, ICON_KEYBOARD, ICON_MOON, ICON_STAR, ICON_SEARCH, ICON_LIST,
-    ICON_RADIO, ICON_PAUSE, ICON_NEXT, ICON_PREVIOUS, ICON_STORE, ICON_DOWNLOAD, ICON_TRASH, ICON_BACK
+    ICON_RADIO, ICON_PAUSE, ICON_NEXT, ICON_PREVIOUS, ICON_STORE, ICON_DOWNLOAD, ICON_TRASH, ICON_BACK, ICON_CAST, ICON_PHOTO
 } Icon;
 
 typedef enum { SPRITE_PANEL, SPRITE_RING, SPRITE_GLOW, SPRITE_ICON, SPRITE_GLYPH } SpriteKind;
@@ -133,6 +135,17 @@ static float sd_icon(int icon, float x, float y) {
         case ICON_TV:
             d = fabsf(sd_box(x, y - 5, 20, 14, 4));
             return fminf(d, PATH(x, y, -9, -20, 0, -10, 9, -20)) - s;
+        case ICON_CAST: {
+            /* A screen, and waves from its lower left corner. */
+            float px = x + 20, py = 15 - y;
+            d = fmaxf(fabsf(sd_box(x, y, 20, 15, 4)), 18.5f - hypotf(px, py));
+            for (int i = 0; i < 2; ++i) d = fminf(d, px >= 0 && py >= 0 ? fabsf(hypotf(px, py) - 7 - 6 * (float)i) : fminf(hypotf(px - 7 - 6 * (float)i, py), hypotf(px, py - 7 - 6 * (float)i)));
+            return fminf(d - s, sd_circle(px, py, 2));
+        }
+        case ICON_PHOTO:
+            /* Mountains under the sun, in a frame. */
+            d = fminf(fabsf(sd_box(x, y, 20, 16, 4)), PATH(x, y, -19, 9, -8, -2, 3, 9, 9, 3, 19, 12));
+            return fminf(d, fabsf(sd_circle(x - 9, y + 6, 3.2f))) - s;
         case ICON_FOLDER:
             return PATH(x, y, -20, 15, -20, -15, -6, -15, -1, -9, 20, -9, 20, 15, -20, 15) - s;
         case ICON_GEAR: {
@@ -614,9 +627,13 @@ static void art_backdrop(Art *art, int top, float dim, float alpha) {
     else art_layer(art, art->backdrop, art->wallpaper, top, dim, alpha);
 }
 
+static void art_quiet_part(Art *art, SDL_Rect area, float dim, float alpha) {
+    if (theme_light && art_day(art)) art_layer_part(art, art->day_quiet, art->day_quiet_picture, area, 0, alpha);
+    else art_layer_part(art, art->quiet, art->quiet_picture, area, dim, alpha);
+}
+
 static void art_quiet(Art *art, int top, float dim, float alpha) {
-    if (theme_light && art_day(art)) art_layer(art, art->day_quiet, art->day_quiet_picture, top, 0, alpha);
-    else art_layer(art, art->quiet, art->quiet_picture, top, dim, alpha);
+    art_quiet_part(art, (SDL_Rect){0, top, ART_WIDTH, ART_HEIGHT - top}, dim, alpha);
 }
 
 static bool art_open(Art *art, SDL_Renderer *renderer, SDL_Surface *canvas, float scale) {

@@ -150,11 +150,13 @@ static bool tv_sync(Shell *shell) {
         tv_section(shell, section);
         tv_filter(shell, keep);
         if (!tv->shown_count) tv->side = false;
+        shell->find.stale = true;
         if (list->failed) notice(shell, T("Bir kanal listesi alınamadı. Son kayıtlı hâli kullanılıyor."));
     }
     if (guide) {
         live_guide_free(tv->guide);
         tv->guide = guide;
+        shell->find.stale = true;
     }
     return true;
 }

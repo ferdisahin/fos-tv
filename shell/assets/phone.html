@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0b0e">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="format-detection" content="telephone=no">
+<link rel="icon" href="/icon.png">
+<link rel="apple-touch-icon" href="/icon.png">
+<title>FOS TV</title>
+<style>
+* { box-sizing: border-box; margin: 0; -webkit-tap-highlight-color: transparent; }
+html, body { height: 100%; }
+body { background: radial-gradient(120% 60% at 50% 0, #2a1d14, #0b0b0e 70%) #0b0b0e; color: #f5f5f7; font: 17px/1.35 -apple-system, "Segoe UI", Roboto, sans-serif;
+  display: flex; flex-direction: column; align-items: center; justify-content: space-between; gap: 14px; user-select: none; -webkit-user-select: none; overscroll-behavior: none;
+  padding: calc(14px + env(safe-area-inset-top)) 20px calc(20px + env(safe-area-inset-bottom)); }
+header, .rows, #write { width: 100%; max-width: 380px; }
+header { display: flex; align-items: center; gap: 10px; }
+h1 { font-size: 20px; font-weight: 700; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#dot { width: 9px; height: 9px; border-radius: 50%; background: #6b6b74; }
+.on #dot { background: #ffa54a; }
+button { border: 0; color: inherit; font: inherit; background: #ffffff14; border-radius: 20px; min-height: 60px; display: flex; align-items: center; justify-content: center;
+  touch-action: manipulation; }
+button:active, #pad.ok #middle { background: #f5f5f7; color: #0b0b0e; }
+button:focus-visible { outline: 2px solid #ffa54a; outline-offset: 2px; }
+svg { width: 26px; height: 26px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
+#power { min-height: 44px; width: 44px; border-radius: 50%; }
+#power svg { width: 20px; height: 20px; }
+#pad { position: relative; width: min(82vw, 44vh, 340px); aspect-ratio: 1; border-radius: 50%; background: linear-gradient(#ffffff1f, #ffffff0d); box-shadow: inset 0 1px #ffffff24;
+  touch-action: none; flex-shrink: 0; }
+#pad i { position: absolute; width: 8px; height: 8px; border-radius: 50%; background: #ffffff8c; left: calc(50% - 4px); top: 9%; }
+#pad i:nth-child(2) { top: auto; bottom: 9%; }
+#pad i:nth-child(3) { top: calc(50% - 4px); left: 9%; }
+#pad i:nth-child(4) { top: calc(50% - 4px); left: auto; right: 9%; }
+#pad.up i:nth-child(1), #pad.down i:nth-child(2), #pad.left i:nth-child(3), #pad.right i:nth-child(4) { background: #ffa54a; transform: scale(1.8); }
+#middle { position: absolute; inset: 29%; border-radius: 50%; background: #ffffff1a; display: grid; place-items: center; font-weight: 600; }
+.rows { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+#write { background: #ffffff14; border-radius: 22px; padding: 16px; display: grid; gap: 10px; }
+#write[hidden] { display: none; }
+#title { font-weight: 600; }
+#hint { color: #a9a9b3; font-size: 14px; }
+#hint:empty { display: none; }
+.line { display: flex; gap: 8px; }
+input { flex: 1; min-width: 0; height: 50px; border: 0; border-radius: 14px; padding: 0 14px; background: #00000059; color: inherit; font: inherit; user-select: text; -webkit-user-select: text; }
+input:focus { outline: 2px solid #ffa54a; }
+#eye { min-height: 50px; width: 50px; border-radius: 14px; }
+#eye[hidden] { display: none; }
+#done { min-height: 50px; border-radius: 14px; background: #ffa54a; color: #1a0f05; font-weight: 600; }
+#note { color: #ffc083; font-size: 15px; text-align: center; max-width: 340px; min-height: 21px; }
+.typing #pad { width: min(60vw, 30vh, 240px); }
+</style>
+</head>
+<body>
+<header><span id="dot"></span><h1 id="name">FOS TV</h1><button id="power" data-key="power"><svg viewBox="0 0 24 24"><path d="M12 3v9M6.3 7a8 8 0 1 0 11.4 0"/></svg></button></header>
+<section id="write" hidden>
+  <div><div id="title"></div><div id="hint"></div></div>
+  <div class="line"><input id="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done" maxlength="480"><button id="eye" hidden><svg viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button></div>
+  <button id="done"></button>
+</section>
+<div id="note" role="status"></div>
+<div id="pad"><i></i><i></i><i></i><i></i><div id="middle">OK</div></div>
+<div class="rows">
+  <button data-key="back"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+  <button data-key="home"><svg viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/></svg></button>
+  <button data-key="menu"><svg viewBox="0 0 24 24"><path d="M5 7h14M5 12h14M5 17h14"/></svg></button>
+  <button data-key="softer" data-again><svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4zM17 12h5"/></svg></button>
+  <button data-key="play"><svg viewBox="0 0 24 24"><path d="M5 5l8 7-8 7zM17 5v14M21 5v14"/></svg></button>
+  <button data-key="louder" data-again><svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4zM16 12h6M19 9v6"/></svg></button>
+</div>
+<script>
+"use strict";
+const words = {
+  tr: { done: "Tamam", scan: "Bu telefon TV'ye bağlı değil. TV'deki kodu yeniden okut.", lost: "TV'ye ulaşılamıyor…", keys: ["Yön tuşları", "Kapat", "Geri", "Ana sayfa", "Menü", "Sesi azalt", "Oynat veya duraklat", "Sesi artır", "Göster"] },
+  en: { done: "Done", scan: "This phone is not connected to the TV. Scan the code on the TV again.", lost: "The TV cannot be reached…", keys: ["Direction keys", "Turn off", "Back", "Home", "Menu", "Volume down", "Play or pause", "Volume up", "Show"] },
+  de: { done: "Fertig", scan: "Dieses Telefon ist nicht mit dem Fernseher verbunden. Scanne den Code auf dem Fernseher erneut.", lost: "Der Fernseher ist nicht erreichbar…", keys: ["Richtungstasten", "Ausschalten", "Zurück", "Startseite", "Menü", "Leiser", "Wiedergabe oder Pause", "Lauter", "Anzeigen"] },
+  zh: { done: "完成", scan: "此手机未连接到电视。请重新扫描电视上的二维码。", lost: "无法连接到电视…", keys: ["方向键", "关机", "返回", "主页", "菜单", "减小音量", "播放或暂停", "增大音量", "显示"] },
+};
+const $ = id => document.getElementById(id);
+let say = words.en;
+
+/* ChaCha20-Poly1305 (RFC 8439). Browsers offer their own only on pages with a certificate, which a TV at home cannot have. */
+const key = (() => {
+  const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_", code = location.hash.slice(1);
+  if (!/^[\w-]{22}$/.test(code)) return null;
+  const half = new Uint8Array(16), whole = new Uint8Array(32);
+  for (let i = 0; i < 128; ++i) if (letters.indexOf(code[i / 6 | 0]) >> (5 - i % 6) & 1) half[i >> 3] |= 128 >> (i & 7);
+  whole.set(half); whole.set(half, 16);
+  return whole;
+})();
+function block(nonce, count) {
+  const start = new Uint32Array(16), k = new DataView(key.buffer), n = new DataView(nonce.buffer, nonce.byteOffset);
+  start.set([0x61707865, 0x3320646e, 0x79622d32, 0x6b206574]);
+  for (let i = 0; i < 8; ++i) start[4 + i] = k.getUint32(4 * i, true);
+  start[12] = count;
+  for (let i = 0; i < 3; ++i) start[13 + i] = n.getUint32(4 * i, true);
+  const s = start.slice(), turn = (a, b, c, d) => {
+    const mix = (x, y, z, by) => { s[x] += s[y]; const v = s[z] ^ s[x]; s[z] = v << by | v >>> 32 - by; };
+    mix(a, b, d, 16); mix(c, d, b, 12); mix(a, b, d, 8); mix(c, d, b, 7);
+  };
+  for (let i = 0; i < 10; ++i) {
+    turn(0, 4, 8, 12); turn(1, 5, 9, 13); turn(2, 6, 10, 14); turn(3, 7, 11, 15);
+    turn(0, 5, 10, 15); turn(1, 6, 11, 12); turn(2, 7, 8, 13); turn(3, 4, 9, 14);
+  }
+  const out = new DataView(new ArrayBuffer(64));
+  for (let i = 0; i < 16; ++i) out.setUint32(4 * i, s[i] + start[i], true);
+  return new Uint8Array(out.buffer);
+}
+function stream(nonce, data) {
+  const out = new Uint8Array(data.length);
+  for (let i = 0; i < data.length; i += 64) {
+    const pad = block(nonce, 1 + i / 64);
+    for (let j = i; j < data.length && j < i + 64; ++j) out[j] = data[j] ^ pad[j - i];
+  }
+  return out;
+}
+const number = bytes => bytes.reduceRight((sum, byte) => sum << 8n | BigInt(byte), 0n);
+function tag(nonce, way, sealed) {
+  const once = block(nonce, 0), p = (1n << 130n) - 5n, r = number(once.slice(0, 16)) & 0x0ffffffc0ffffffc0ffffffc0fffffffn;
+  const padded = Math.ceil(sealed.length / 16) * 16, all = new Uint8Array(16 + padded + 16), sizes = new DataView(all.buffer, 16 + padded);
+  all[0] = way.charCodeAt(0); all.set(sealed, 16);
+  sizes.setUint32(0, 1, true); sizes.setUint32(8, sealed.length, true);
+  let sum = 0n;
+  for (let i = 0; i < all.length; i += 16) sum = (sum + number(all.subarray(i, i + 16)) + (1n << 128n)) * r % p;
+  sum += number(once.slice(16, 32));
+  return Uint8Array.from({ length: 16 }, (_, i) => Number(sum >> BigInt(8 * i) & 255n));
+}
+function seal(text) {
+  const nonce = crypto.getRandomValues(new Uint8Array(12)), sealed = stream(nonce, new TextEncoder().encode(text)), out = new Uint8Array(28 + sealed.length);
+  out.set(nonce); out.set(sealed, 12); out.set(tag(nonce, "p", sealed), 12 + sealed.length);
+  return out;
+}
+function open(data) {
+  if (data.length < 28) return null;
+  const nonce = data.slice(0, 12), sealed = data.slice(12, -16), right = tag(nonce, "t", sealed);
+  if (!right.every((byte, i) => byte === data[data.length - 16 + i])) return null;
+  return new TextDecoder().decode(stream(nonce, sealed));
+}
+
+const client = Array.from(crypto.getRandomValues(new Uint8Array(4)), byte => byte.toString(16).padStart(2, "0")).join("");
+let count = Date.now(), session = "", refused = !key, field = 0, last = "", lost = 0, busy = false, shown = "";
+const queue = [];
+
+async function request(path, body) {
+  const stop = new AbortController(), timer = setTimeout(() => stop.abort(), 4000);
+  try { return await fetch(path, { method: body ? "POST" : "GET", body, cache: "no-store", signal: stop.signal }); } finally { clearTimeout(timer); }
+}
+async function hello() {
+  const [now, language] = (await (await request("/hello")).text()).split(" ");
+  session = now;
+  speak(language);
+}
+async function tell(order) {
+  for (let attempt = 0; attempt < 3; ++attempt) {
+    if (!session) await hello();
+    const id = ++count, content = order.text === undefined ? "" : "\n" + order.text;
+    const answer = await request("/say", seal(`${session} ${client} ${id} ${order.verb} ${order.name}${content}`));
+    if (answer.status === 409) { session = ""; continue; }
+    if (answer.status === 403) { refused = true; return; }
+    if (!answer.ok) return;
+    const plain = open(new Uint8Array(await answer.arrayBuffer())), state = plain && JSON.parse(plain);
+    if (state && state.id === `${client}.${id}`) show(state);
+    return;
+  }
+}
+async function work() {
+  if (busy || refused) return draw();
+  busy = true;
+  while (queue.length && !refused) {
+    const order = queue.shift();
+    try { await tell(order); lost = 0; } catch {
+      /* Keys that come late do harm. Text is still wanted. */
+      if (++lost > 1) queue.splice(0, queue.length, ...queue.filter(other => other.verb !== "key"));
+      if (order.verb === "done" || order.verb === "text") { if (!queue.some(other => other.name === order.name)) queue.unshift(order); }
+      session = "";
+      break;
+    }
+  }
+  busy = false;
+  draw();
+}
+function send(verb, name, text) {
+  if (verb === "key" && queue.length > 6) return;
+  if (text !== undefined) for (let i = queue.length; i--;) if (queue[i].name === name && queue[i].verb === "text") queue.splice(i, 1);
+  queue.push({ verb, name, text });
+  work();
+}
+function press(name) {
+  if (navigator.vibrate) navigator.vibrate(10);
+  send("key", name);
+  soon();
+}
+let timer = 0;
+function soon() { clearTimeout(timer); timer = setTimeout(look, 180); }
+function look() {
+  clearTimeout(timer);
+  timer = setTimeout(look, lost ? 1500 : 700);
+  if (!document.hidden && !busy) { if (!queue.length) queue.push({ verb: "look", name: "0" }); work(); }
+}
+function show(state) {
+  $("name").textContent = document.title = state.name || "FOS TV";
+  $("title").textContent = state.title;
+  $("hint").textContent = state.hint;
+  if (state.field !== field) {
+    field = state.field;
+    $("write").hidden = !field;
+    document.body.classList.toggle("typing", !!field);
+    const input = $("text");
+    input.type = state.secret ? "password" : "text";
+    $("eye").hidden = !state.secret;
+    input.value = shown = state.text;
+    if (field) input.focus({ preventScroll: true }); else input.blur();
+  } else if (field && !state.secret && $("text").value === shown && !queue.length && state.text !== shown) $("text").value = shown = state.text; /* Typed on the TV. */
+}
+function draw() {
+  const note = refused ? say.scan : lost > 1 ? say.lost : "";
+  if (note !== last) $("note").textContent = last = note;
+  document.body.classList.toggle("on", !refused && !lost && !!session);
+}
+function speak(language) {
+  say = words[language] || words.en;
+  document.documentElement.lang = language;
+  $("done").textContent = say.done;
+  [$("pad"), ...document.querySelectorAll("button[data-key]"), $("eye")].forEach((part, i) => part.setAttribute("aria-label", say.keys[i]));
+}
+
+/* The pad: press an edge or the middle, or swipe. Holding an edge repeats it. */
+const pad = $("pad");
+let touch = null;
+function stop() {
+  if (touch) clearTimeout(touch.timer);
+  pad.className = "";
+  touch = null;
+}
+function repeat(name, wait) {
+  touch.timer = setTimeout(() => { if (!touch) return; press(name); repeat(name, 130); }, wait);
+}
+pad.addEventListener("pointerdown", event => {
+  if (touch) return;
+  event.preventDefault();
+  pad.setPointerCapture(event.pointerId);
+  const box = pad.getBoundingClientRect(), x = (event.clientX - box.left) / box.width - .5, y = (event.clientY - box.top) / box.height - .5;
+  const middle = Math.hypot(x, y) < .22, name = middle ? "ok" : Math.abs(x) > Math.abs(y) ? x < 0 ? "left" : "right" : y < 0 ? "up" : "down";
+  touch = { name, x: event.clientX, y: event.clientY, swiped: false, used: false, timer: 0 };
+  pad.className = name;
+  touch.timer = setTimeout(() => {
+    touch.used = true;
+    press(middle ? "menu" : name);
+    if (!middle) repeat(name, 130);
+  }, middle ? 600 : 420);
+});
+pad.addEventListener("pointermove", event => {
+  if (!touch) return;
+  const x = event.clientX - touch.x, y = event.clientY - touch.y, far = 44;
+  if (touch.used && !touch.swiped) return;
+  if (Math.hypot(x, y) > 12) clearTimeout(touch.timer); /* A slow swipe is not a long press. */
+  if (Math.abs(x) < far && Math.abs(y) < far) return;
+  touch.swiped = touch.used = true;
+  touch.x = event.clientX; touch.y = event.clientY;
+  const name = Math.abs(x) > Math.abs(y) ? x < 0 ? "left" : "right" : y < 0 ? "up" : "down";
+  pad.className = name;
+  press(name);
+});
+pad.addEventListener("pointerup", () => { if (touch && !touch.used) press(touch.name); stop(); });
+pad.addEventListener("pointercancel", stop);
+pad.addEventListener("contextmenu", event => event.preventDefault());
+
+document.querySelectorAll("button[data-key]").forEach(button => {
+  let again = 0;
+  const end = () => clearTimeout(again);
+  const next = () => { press(button.dataset.key); again = setTimeout(next, 130); };
+  button.addEventListener("click", event => { if (button.dataset.held) delete button.dataset.held; else press(button.dataset.key); event.preventDefault(); });
+  if (!("again" in button.dataset)) return;
+  button.addEventListener("pointerdown", () => { again = setTimeout(() => { button.dataset.held = "1"; next(); }, 420); });
+  ["pointerup", "pointercancel", "pointerleave"].forEach(name => button.addEventListener(name, end));
+  button.addEventListener("contextmenu", event => event.preventDefault());
+});
+const arrows = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right", Enter: "ok", Escape: "back", Backspace: "back" };
+addEventListener("keydown", event => {
+  if (event.target.tagName === "INPUT" || event.target.tagName === "BUTTON" || !arrows[event.key]) return;
+  event.preventDefault();
+  press(arrows[event.key]);
+});
+$("text").addEventListener("input", () => { if (field) { shown = $("text").value; send("text", String(field), shown); } });
+$("text").addEventListener("keydown", event => { if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); finish(); } });
+$("done").addEventListener("click", finish);
+$("eye").addEventListener("click", () => { $("text").type = $("text").type === "password" ? "text" : "password"; $("text").focus(); });
+function finish() { if (field) { send("done", String(field), $("text").value); soon(); } }
+document.addEventListener("visibilitychange", () => { if (!document.hidden) look(); });
+addEventListener("hashchange", () => location.reload());
+speak((navigator.language || "en").slice(0, 2));
+draw();
+if (refused) hello().then(draw, () => {}); else look();
+</script>
+</body>
+</html>

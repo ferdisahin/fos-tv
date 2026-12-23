@@ -127,21 +127,13 @@ static int film_date_compare(const void *left, const void *right) {
     return a->modified != b->modified ? (a->modified < b->modified ? 1 : -1) : strcasecmp(a->name, b->name);
 }
 
-/* Choose and sort the works of the wall: all of them, or those that match the search. */
+/* Sort the works of the wall. */
 static void film_filter(Shell *shell) {
     FilmUi *film = &shell->film;
     const Archive *data = film->data;
-    char wanted[80], name[200];
-    text_fold(film->search, wanted, sizeof(wanted));
     film->grid_count = film->series = film->films = 0;
     for (int i = 0; data && film->grid && i < data->work_count; ++i) {
         const Work *work = &data->works[i];
-        if (wanted[0]) {
-            text_fold(work->name, name, sizeof(name));
-            bool match = strstr(name, wanted) != NULL;
-            text_fold(work->other, name, sizeof(name));
-            if (!match && !strstr(name, wanted)) continue;
-        }
         film->grid[film->grid_count++] = i;
         film->series += work->kind == WORK_SERIES;
         film->films += work->kind == WORK_FILM;
@@ -256,11 +248,11 @@ static void film_layout(Shell *shell) {
         }
         return;
     }
-    if (!film->grid_count && !film->search[0]) {
+    if (!film->grid_count) {
         add_row(shell, ROW_EMPTY, 1, 352, WIDE_H, 0);
         return;
     }
-    add_row(shell, ROW_HERO, film->search[0] ? 2 : 3, 246, 44, 0);
+    add_row(shell, ROW_HERO, 3, 246, 44, 0);
     int y = 384;
     for (int first = 0; first < film->grid_count;) {
         int section = first < film->series ? film->series : first < film->series + film->films ? film->series + film->films : film->grid_count;
@@ -308,9 +300,15 @@ static bool films_sync(Shell *shell) {
     SDL_LockMutex(shell->films.mutex);
     Archive *archive = shell->films.ready;
     shell->films.ready = NULL;
+    Gallery *gallery = shell->films.photos;
+    shell->films.photos = NULL;
     for (int i = 0; i < shell->films.result_count; ++i) {
         PictureResult *result = &shell->films.results[i];
         PictureSlot *slot = NULL;
+        if (result->kind == PICTURE_PHOTO) {
+            photo_arrived(shell, result);
+            continue;
+        }
         for (int j = 0; j < FILM_SLOTS && !slot; ++j)
             if (film->slots[j].used && film->slots[j].key == result->key && film->slots[j].kind == result->kind) slot = &film->slots[j];
         if (slot && !slot->done) {
@@ -324,6 +322,7 @@ static bool films_sync(Shell *shell) {
     shell->films.repainted_count = 0;
     SDL_CondBroadcast(shell->films.condition);
     SDL_UnlockMutex(shell->films.mutex);
+    if (gallery) photos_take(shell, gallery);
     if (!archive) {
         films_arrived(shell);
         return true;
@@ -336,6 +335,7 @@ static bool films_sync(Shell *shell) {
         focused = film->data->works[film->grid[row->first + shell->columns[shell->row]]].key;
     archive_free(film->data);
     film->data = archive;
+    shell->find.stale_films = true;
     film->ready = true;
     free(film->grid);
     film->grid = malloc(sizeof(int) * (size_t)(archive->work_count + 1));
@@ -787,12 +787,6 @@ static bool film_play(Shell *shell, int file, bool restart) {
     playback_start(shell, path, title, true, item->key);
     if (restart) shell->resume_at = 0;
     return true;
-}
-
-static void film_search(Shell *shell) {
-    Dialog *dialog = dialog_open(shell, DIALOG_KEYBOARD, SET_FILM_SEARCH, T("Film ve Dizi Ara"), T("Adının bir bölümünü yaz"));
-    dialog->minimum = 1;
-    dialog->limit = 40;
 }
 
 static bool film_activate(Shell *shell) {
@@ -1364,13 +1358,7 @@ static bool share_form_key(Shell *shell, SDL_Keycode key) {
 }
 
 static void film_typed(Shell *shell, int id, const char *value, uint64_t subject) {
-    if (id == SET_FILM_SEARCH) {
-        snprintf(shell->film.search, sizeof(shell->film.search), "%.60s", value);
-        film_filter(shell);
-        shell->film.open = 0;
-        page_open(shell, PAGE_FILMS, 1);
-        if (shell->film.grid_count) focus_move(shell, 2, 0);
-    } else if (id == SET_FILM_NAME) {
+    if (id == SET_FILM_NAME) {
         char path[PATH_MAX], name[120];
         snprintf(name, sizeof(name), "%.110s", value);
         if (names_save(subject, name) && info_path(path, sizeof(path), subject)) {

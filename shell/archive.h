@@ -2,6 +2,7 @@
 #define FOS_ARCHIVE_H
 
 #include "film_names.h"
+#include "photos.h"
 #include "live.h"
 #include "app_run.h"
 #include <sys/statvfs.h>
@@ -22,6 +23,7 @@
 #define POSTER_CACHE 240
 #define SCENE_CACHE 36
 #define FACE_CACHE 300
+#define THUMB_CACHE 700
 
 typedef enum { WORK_FILM, WORK_SERIES, WORK_VIDEO } WorkKind;
 
@@ -130,7 +132,7 @@ typedef struct {
 typedef struct {
     SDL_mutex *mutex;
     SDL_cond *condition;
-    SDL_Thread *threads[2];
+    SDL_Thread *threads[3];
     SDL_atomic_t stopping;
     SDL_atomic_t paused;
     SDL_atomic_t version;
@@ -149,6 +151,8 @@ typedef struct {
     uint64_t repainted[PICTURE_QUEUE]; /* Works with a new poster. */
     int repainted_count;
     Archive *ready; /* The newest archive, until the interface takes it. */
+    Gallery *photos; /* The same for the photos. */
+    SDL_atomic_t helper;
     PictureRequest wanted[PICTURE_QUEUE];
     int wanted_count;
     PictureResult results[PICTURE_QUEUE];
@@ -325,11 +329,13 @@ typedef struct {
     int capacity;
     int visited;
     char root[PATH_MAX];
+    Gallery photos;
 } Scan;
 
 static void scan_free(Scan *scan) {
     for (int i = 0; i < scan->count; ++i) free(scan->files[i].path);
     free(scan->files);
+    gallery_free(&scan->photos);
     memset(scan, 0, sizeof(*scan));
 }
 
@@ -361,6 +367,7 @@ static bool scan_add(Scan *scan, const char *path, long long modified, uint64_t 
 static void scan_walk(Films *films, Scan *scan, const char *path, int depth) {
     DIR *directory = opendir(path);
     struct dirent *entry;
+    int first_file = scan->count, first_photo = scan->photos.count, own_files = 0, own_photos = 0;
     if (!directory) return;
     while (!SDL_AtomicGet(&films->stopping) && scan->visited < 100000 && scan->count < ARCHIVE_FILES && (entry = readdir(directory))) {
         if (entry->d_name[0] == '.') continue;
@@ -369,16 +376,28 @@ static void scan_walk(Films *films, Scan *scan, const char *path, int depth) {
         struct stat status;
         if (snprintf(child, sizeof(child), "%s/%s", path, entry->d_name) >= (int)sizeof(child) || strpbrk(entry->d_name, "\t\r\n")) continue;
         bool video = library_matches(entry->d_name, LIBRARY_VIDEO);
-        if (entry->d_type == DT_REG && !video) continue;
+        bool photo = !video && photo_file(entry->d_name) && !photo_artwork(entry->d_name);
+        if (entry->d_type == DT_REG && !video && !photo) continue;
         if (lstat(child, &status) != 0) continue;
         if (S_ISDIR(status.st_mode)) {
-            if (depth < 7) scan_walk(films, scan, child, depth + 1);
+            if (depth < 7 && !folder_ignored(entry->d_name)) scan_walk(films, scan, child, depth + 1);
             continue;
         }
+        if (S_ISREG(status.st_mode) && photo && status.st_size >= PHOTO_SMALLEST)
+            own_photos += gallery_add(&scan->photos, child, (long long)status.st_mtime, catalog_key(child, (unsigned long long)status.st_size));
         if (!S_ISREG(status.st_mode) || !video || strncasecmp(entry->d_name, "sample", 6) == 0) continue;
         if (!scan_add(scan, child, (long long)status.st_mtime, catalog_key(child, (unsigned long long)status.st_size))) break;
+        ++own_files;
     }
     closedir(directory);
+    /* "Film.jpg" beside "Film.mkv" is its poster. Files of folders in between are left alone. */
+    for (int i = first_photo; own_files && own_photos && i < scan->photos.count; ++i) {
+        Photo *photo = &scan->photos.photos[i];
+        if ((size_t)photo_folder(photo->path) != strlen(path)) continue;
+        size_t stem = (size_t)(strrchr(photo->path, '.') - photo->path);
+        for (int j = first_file; j < scan->count && !photo->artwork; ++j)
+            photo->artwork = strncmp(scan->files[j].path, photo->path, stem) == 0 && strrchr(scan->files[j].path, '.') == scan->files[j].path + stem;
+    }
 }
 
 static int scan_compare(const void *left, const void *right) {
@@ -984,6 +1003,21 @@ static void films_publish(Films *films, Archive *archive) {
     SDL_AtomicAdd(&films->version, 1);
 }
 
+/* The interface takes the list over. */
+static void films_photos(Films *films, Gallery *found) {
+    Gallery *gallery = malloc(sizeof(*gallery));
+    if (!gallery) return;
+    gallery_build(found);
+    *gallery = *found;
+    memset(found, 0, sizeof(*found));
+    SDL_LockMutex(films->mutex);
+    gallery_free(films->photos);
+    free(films->photos);
+    films->photos = gallery;
+    SDL_UnlockMutex(films->mutex);
+    SDL_AtomicAdd(&films->version, 1);
+}
+
 /* Details that are looked up again: in another language, not yet asked at TMDB, or older than its terms allow. */
 static bool info_old(const WorkInfo *info) {
     long long now = (long long)time(NULL);
@@ -1029,7 +1063,7 @@ static int archive_thread(void *context) {
     Scan scan = {0}, memory = {0};
     Archive *own = NULL;
     unsigned long generation = 0;
-    uint64_t signature = 0;
+    uint64_t signature = 0, photos = 1;
     int rescan = -1, next = 0, news = 0, web = -1, language = -1, tmdb = 0, online_count = 0;
     Uint64 scanned_at = 0, published_at = 0, offline_until = 0;
     char shares[PATH_MAX + 16];
@@ -1064,6 +1098,11 @@ static int archive_thread(void *context) {
             if (scan.count) qsort(scan.files, (size_t)scan.count, sizeof(*scan.files), scan_compare);
             uint64_t found = 1469598103934665603ull + (uint64_t)scan.count;
             for (int i = 0; i < scan.count; ++i) found = (found ^ scan.files[i].key ^ (uint64_t)scan.files[i].modified) * 1099511628211ull;
+            uint64_t seen = (uint64_t)scan.photos.count * 2; /* Never the 1 of the start. */
+            for (int i = 0; i < scan.photos.count; ++i) seen += (scan.photos.photos[i].key ^ (uint64_t)scan.photos.photos[i].modified) * 1099511628211ull * 2;
+            if (seen != photos && !SDL_AtomicGet(&films->stopping)) films_photos(films, &scan.photos);
+            photos = seen;
+            gallery_free(&scan.photos);
             scanned_at = SDL_GetTicks64();
             if (!expected && !SDL_AtomicGet(&films->stopping) && (!own || waited || found != signature)) scan_remember(&scan);
             if (!own || forced || found != signature) {
@@ -1201,33 +1240,45 @@ static void picture_trim(const char *cache, int limit) {
         if (snprintf(path, sizeof(path), "%s/%s", cache, entries[i].name) < (int)sizeof(path)) unlink(path);
 }
 
+/* A folder in memory for pictures on their way from the other process. */
+static const char *picture_passing(void) {
+    const char *directory = getenv("FOS_RUNTIME_DIR");
+    return directory && *directory ? directory : "/tmp";
+}
+
 static int picture_thread(void *context) {
     Films *films = context;
-    static const int limits[PICTURE_KINDS] = {FRAME_CACHE, POSTER_CACHE, SCENE_CACHE, FACE_CACHE};
+    static const int limits[PICTURE_KINDS] = {FRAME_CACHE, POSTER_CACHE, SCENE_CACHE, FACE_CACHE, THUMB_CACHE};
+    /* The second of these threads only makes photos, of which a page wants many at once. */
+    bool helper = SDL_AtomicAdd(&films->helper, 1) > 0;
     char directories[PICTURE_KINDS][PATH_MAX - 64];
     int written = 0;
     SDL_SetThreadPriority(SDL_THREAD_PRIORITY_LOW);
     for (int i = 0; i < PICTURE_KINDS; ++i)
-        if (!live_cache(directories[i], sizeof(directories[i]), picture_kinds[i].directory)) return 0;
+        if (picture_kinds[i].directory && !live_cache(directories[i], sizeof(directories[i]), picture_kinds[i].directory)) return 0;
     while (!SDL_AtomicGet(&films->stopping)) {
         SDL_LockMutex(films->mutex);
-        if (!films->wanted_count || films->result_count == PICTURE_QUEUE || SDL_AtomicGet(&films->paused)) {
+        int at = films->wanted_count - 1;
+        while (helper && at >= 0 && films->wanted[at].kind < PICTURE_THUMB) --at;
+        if (at < 0 || films->result_count >= PICTURE_QUEUE - 1 || SDL_AtomicGet(&films->paused)) {
             SDL_CondWaitTimeout(films->condition, films->mutex, 1000);
             SDL_UnlockMutex(films->mutex);
             continue;
         }
-        static PictureRequest request;
-        request = films->wanted[--films->wanted_count];
+        PictureRequest request = films->wanted[at];
+        memmove(films->wanted + at, films->wanted + at + 1, (size_t)(--films->wanted_count - at) * sizeof(films->wanted[0]));
         SDL_UnlockMutex(films->mutex);
         char target[PATH_MAX], download_path[PATH_MAX];
         const char *source = request.source;
         PictureHeader header = {0};
-        snprintf(target, sizeof(target), "%s/%016llx", directories[request.kind], (unsigned long long)request.key);
-        SDL_Surface *surface = picture_load(target, request.kind, &header);
+        bool passing = request.kind == PICTURE_PHOTO; /* Large, and quick to make again: writing them all would wear the card. */
+        if (passing) snprintf(target, sizeof(target), "%s/fos-photo.%ld.%d", picture_passing(), (long)getpid(), helper);
+        else snprintf(target, sizeof(target), "%s/%016llx", directories[request.kind], (unsigned long long)request.key);
+        SDL_Surface *surface = passing ? NULL : picture_load(target, request.kind, &header);
         if (surface) utimensat(AT_FDCWD, target, NULL, 0);
         else {
-            bool web = request.kind != PICTURE_FRAME && live_web(source);
-            for (int i = 0; written % 8 == 0 && i < PICTURE_KINDS; ++i) picture_trim(directories[i], limits[i]);
+            bool web = request.kind != PICTURE_FRAME && request.kind < PICTURE_THUMB && live_web(source);
+            for (int i = 0; written % 8 == 0 && i < PICTURE_KINDS; ++i) if (limits[i]) picture_trim(directories[i], limits[i]);
             ++written;
             if (web) {
                 snprintf(download_path, sizeof(download_path), "%s/.download", directories[PICTURE_POSTER]);
@@ -1238,6 +1289,7 @@ static int picture_thread(void *context) {
             if (source && picture_request(&films->stopping, &films->paused, request.kind, web, source, target))
                 surface = picture_load(target, request.kind, &header);
             if (web) unlink(download_path);
+            if (passing) unlink(target);
         }
         if (surface && request.kind == PICTURE_SCENE) picture_shade(surface);
         SDL_LockMutex(films->mutex);
@@ -1278,6 +1330,7 @@ static bool films_start(Films *films) {
     SDL_AtomicSet(&films->working, 1);
     films->threads[0] = SDL_CreateThread(archive_thread, "fos-archive", films);
     films->threads[1] = SDL_CreateThread(picture_thread, "fos-pictures", films);
+    films->threads[2] = SDL_CreateThread(picture_thread, "fos-photos", films);
     return films->threads[0] && films->threads[1];
 }
 
@@ -1288,9 +1341,11 @@ static void films_stop(Films *films) {
         SDL_CondBroadcast(films->condition);
         SDL_UnlockMutex(films->mutex);
     }
-    for (int i = 0; i < 2; ++i) if (films->threads[i]) SDL_WaitThread(films->threads[i], NULL);
+    for (int i = 0; i < 3; ++i) if (films->threads[i]) SDL_WaitThread(films->threads[i], NULL);
     for (int i = 0; i < films->result_count; ++i) SDL_FreeSurface(films->results[i].surface);
     archive_free(films->ready);
+    gallery_free(films->photos);
+    free(films->photos);
     if (films->condition) SDL_DestroyCond(films->condition);
     if (films->mutex) SDL_DestroyMutex(films->mutex);
     memset(films, 0, sizeof(*films));

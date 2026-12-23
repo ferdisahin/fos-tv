@@ -146,7 +146,7 @@ static void hero_update(Shell *shell) {
     }
     if (!browsing && shell->page == PAGE_HOME && film->slide_count) work = film->slides[film->slide];
     if (film->open) work = film->work;
-    else if (!browsing && shell->page == PAGE_FILMS && film->recent_count && !film->search[0]) work = film->data->files[featured_film(shell)].work;
+    else if (!browsing && shell->page == PAGE_FILMS && film->recent_count) work = film->data->files[featured_film(shell)].work;
     uint64_t key = work < 0 ? 0 : film->data->works[work].key;
     if (key != film->seek_key) {
         film->seek_key = key;
