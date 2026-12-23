@@ -130,13 +130,13 @@ static void draw_remote(Shell *shell, float x, float y) {
     Art *art = &shell->art;
     art_shape(art, SPRITE_PANEL, x, y, 168, 452, 60, body[0], body[1], 0, 1);
     art_shape(art, SPRITE_RING, x, y, 168, 452, 60, white, white, 0, 0.16f);
-    art_shape(art, SPRITE_PANEL, x + 74, y + 18, 20, 6, 3, amber, amber, 0, 0.25f + 0.75f * beat);
+    art_shape(art, SPRITE_PANEL, x + 74, y + 18, 20, 6, 3, theme.amber, theme.amber, 0, 0.25f + 0.75f * beat);
     art_shape(art, SPRITE_PANEL, x + 18, y + 42, 132, 132, 66, ring, key, 0, 1);
     art_shape(art, SPRITE_PANEL, x + 54, y + 78, 60, 60, 30, body[0], body[1], 0, 1);
     for (int i = 0; i < 6; ++i) {
         float left = x + (i % 2 ? 94 : 26), top = y + 200 + 66 * (float)(i / 2);
         if (i < 2) {
-            art_shape(art, SPRITE_GLOW, left, top, 48, 48, 24, amber, amber, 0, beat);
+            art_shape(art, SPRITE_GLOW, left, top, 48, 48, 24, theme.amber, theme.amber, 0, beat);
             art_shape(art, SPRITE_PANEL, left, top, 48, 48, 24, bright_top, bright_bottom, 0.10f * beat, 1);
             art_icon(art, i ? ICON_HOME : ICON_BACK, left + 12, top + 12, 24, ink, 1);
         } else art_shape(art, SPRITE_PANEL, left, top, 48, 48, 24, key, key, 0, 0.8f);
@@ -151,12 +151,12 @@ static void draw_setup_remote(Shell *shell) {
     const char *title = text_in("Kumandanı bağla", language);
     art_quiet(&shell->art, 0, 0, 1);
     draw_brand(shell, SETUP_X, 92, 52, 1);
-    paragraph(shell, FONT_TITLE, title, SETUP_X, y, 560, 2, white, fade);
+    paragraph(shell, FONT_TITLE, title, SETUP_X, y, 560, 2, theme.strong, fade);
     y += font_sizes[FONT_TITLE] * 1.4f * (text_width(shell, FONT_TITLE, title) > 560 ? 2 : 1);
     paragraph(shell, FONT_LABEL, text_in("Kumandada Geri ve Ana Sayfa tuşlarına birlikte bas ve basılı tut. Işığı yanıp sönünce bırak, gerisi kendiliğinden olur.", language),
-              SETUP_X + 2, y + 6, 560, 5, soft, fade);
-    text(shell, FONT_HEAD, text_in(view->busy ? "Kumanda bağlanıyor…" : view->ready ? "Kumanda aranıyor…" : "Bluetooth başlatılıyor…", language), SETUP_X + 2, 560, 0, 0, amber, fade);
-    text(shell, FONT_SMALL, text_in("Başka bir kumanda veya klavye kullanıyorsan Enter'a bas", language), SETUP_X + 2, 600, 0, 0, muted, fade);
+              SETUP_X + 2, y + 6, 560, 5, theme.soft, fade);
+    text(shell, FONT_HEAD, text_in(view->busy ? "Kumanda bağlanıyor…" : view->ready ? "Kumanda aranıyor…" : "Bluetooth başlatılıyor…", language), SETUP_X + 2, 560, 0, 0, theme.amber, fade);
+    text(shell, FONT_SMALL, text_in("Başka bir kumanda veya klavye kullanıyorsan Enter'a bas", language), SETUP_X + 2, 600, 0, 0, theme.muted, fade);
     draw_remote(shell, 872, 134);
     if (shell->page_ease < 1) art_quiet(&shell->art, 0, 0, 1 - shell->page_ease);
 }
@@ -185,9 +185,9 @@ static void draw_setup(Shell *shell) {
     /* Long titles take two lines. */
     int lines = text_width(shell, FONT_TITLE, title) > SETUP_W ? 2 : 1;
     float y = 226;
-    paragraph(shell, FONT_TITLE, title, SETUP_X, y, SETUP_W, 2, white, 1);
+    paragraph(shell, FONT_TITLE, title, SETUP_X, y, SETUP_W, 2, theme.strong, 1);
     y += (float)lines * font_sizes[FONT_TITLE] * 1.4f;
-    y += paragraph(shell, FONT_BODY, about, SETUP_X + 2, y, SETUP_W, 5, soft, 1);
+    y += paragraph(shell, FONT_BODY, about, SETUP_X + 2, y, SETUP_W, 5, theme.soft, 1);
     if (shell->setup == SETUP_TIME && setup_dated()) {
         char clock[32], day[48];
         time_t now = time(NULL);
@@ -196,15 +196,15 @@ static void draw_setup(Shell *shell) {
         int language = SDL_AtomicGet(&language_now);
         const char *form = language == LANGUAGE_ZH ? "%Y年%m月%d日" : language == LANGUAGE_EN ? "%d/%m/%Y" : "%d.%m.%Y";
         if (!local || !strftime(day, sizeof(day), form, local)) day[0] = '\0';
-        text(shell, FONT_HERO, clock, SETUP_X, y + 44, 0, 0, white, 1);
-        text(shell, FONT_BODY, day, SETUP_X + 3, y + 92, 0, 0, amber, 1);
+        text(shell, FONT_HERO, clock, SETUP_X, y + 44, 0, 0, theme.strong, 1);
+        text(shell, FONT_BODY, day, SETUP_X + 3, y + 92, 0, 0, theme.amber, 1);
     }
     for (int i = SETUP_LANGUAGE; i <= SETUP_READY; ++i) {
         bool here = i == shell->setup;
-        SDL_Color color = here ? white : (SDL_Color){255, 255, 255, i < shell->setup ? 170 : 84};
+        SDL_Color color = here ? theme.strong : (SDL_Color){255, 255, 255, i < shell->setup ? 170 : 84};
         art_shape(&shell->art, SPRITE_PANEL, SETUP_X + 2 + 18.0f * (float)(i - SETUP_LANGUAGE) + (i > shell->setup ? 14 : 0), 626, here ? 22 : 8, 8, 4, color, color, 0, 1);
     }
-    text(shell, FONT_SMALL, T("Enter  Seç     Esc  Geri"), SETUP_X + 2, 664, 0, 0, muted, 1);
+    text(shell, FONT_SMALL, T("Enter  Seç     Esc  Geri"), SETUP_X + 2, 664, 0, 0, theme.muted, 1);
 
     for (int pass = 0; pass < 2; ++pass)
         for (int i = 0; i < shell->item_count; ++i)

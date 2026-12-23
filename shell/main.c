@@ -11,7 +11,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
-#define FOS_VERSION "0.9.8"
+#define FOS_VERSION "0.9.9"
 
 #include "languages.h"
 #include "system.h"
@@ -307,6 +307,7 @@ typedef struct {
     int bluetooth;
     int saver;
     int backdrop;
+    int theme;
     int clock12;
     int resume;
     int margin; /* Free edge of the TV in percent. */
@@ -528,6 +529,7 @@ typedef struct {
     Uint64 remote_until; /* Until then a new remote control is paired by itself. */
     Uint64 remote_retry;
     char remote_address[24]; /* The one that is being paired. */
+    bool light; /* The pages are light now, see theme.h. */
     SDL_Texture *sheet; /* Darkens a large picture where words lie over it. */
     float page_ease;
     Spring nav_x;
@@ -702,6 +704,7 @@ static void listen_stop(Shell *shell);
 static bool controls_visible(Shell *shell);
 
 static void draw_screen(Shell *shell) {
+    theme_use(page_light(shell));
     if (shell->saver) draw_saver(shell);
     else if (shell->player.active) draw_player(shell);
     else if (shell->setup) draw_setup(shell);
@@ -1322,6 +1325,7 @@ static int init(Shell *shell, bool self_test, bool remote_mode) {
     shell->options.resume = 1;
     languages_open();
     if (!self_test) options_load(shell);
+    theme_use(false);
     if (self_test) SDL_setenv("SDL_VIDEODRIVER", "dummy", 1);
     Uint32 subsystems = SDL_INIT_EVENTS | SDL_INIT_TIMER;
     if (!remote_mode) subsystems |= SDL_INIT_VIDEO;
@@ -1612,7 +1616,25 @@ static int core_test(Shell *shell) {
     draw(shell, NULL);
     for (int i = 0; i < MARGIN_LIMIT; ++i) handle_key(shell, SDLK_LEFT);
     if (shell->options.margin != 0 || !shell->item_focus) result = test_failed(__LINE__);
+    /* The light look, on the page at once. A film and the saver stay dark. */
+    for (int i = 0; i < 2; ++i) handle_key(shell, SDLK_DOWN);
+    if (shell->items[shell->item].id != SET_THEME) result = test_failed(__LINE__);
+    handle_key(shell, SDLK_RETURN);
     handle_key(shell, SDLK_DOWN);
+    handle_key(shell, SDLK_RETURN);
+    draw(shell, NULL);
+    if (!shell->light || !theme_light || theme.strong.r > 60 || settings_number("theme", 0, 0, 9) != THEME_LIGHT || shell->items[shell->item].id != SET_THEME) result = test_failed(__LINE__);
+    shell->saver = true;
+    if (page_light(shell)) result = test_failed(__LINE__);
+    shell->saver = false;
+    draw_page(shell);
+    handle_key(shell, SDLK_RETURN);
+    handle_key(shell, SDLK_UP);
+    handle_key(shell, SDLK_RETURN);
+    draw(shell, NULL);
+    if (shell->light || theme_light || theme.strong.r < 200) result = test_failed(__LINE__);
+    if (theme_wants_light(THEME_AUTO, 6) || !theme_wants_light(THEME_AUTO, 7) || !theme_wants_light(THEME_AUTO, 18) || theme_wants_light(THEME_AUTO, 19) ||
+        theme_wants_light(THEME_DARK, 12) || !theme_wants_light(THEME_LIGHT, 0)) result = test_failed(__LINE__);
     handle_key(shell, SDLK_DOWN);
     handle_key(shell, SDLK_DOWN);
     handle_key(shell, SDLK_RETURN);
@@ -1832,6 +1854,7 @@ int main(int argc, char **argv) {
     if (shell.store.heirs) apps_look(&shell.apps, false);
     if (!updates_start(&shell.updates)) fprintf(stderr, "FOS_UPDATES_UNAVAILABLE\n");
     margin_apply(&shell);
+    theme_update(&shell);
     update_report(&shell);
     shares_open(&shell.shares);
     tv_favorites_load(&shell);
@@ -1929,6 +1952,7 @@ int main(int argc, char **argv) {
             }
             if (browsing || shell.volume_dirty) break;
             if (SDL_GetTicks64() >= clock_at) {
+                theme_update(&shell);
                 if (shell.page == PAGE_SETTINGS) {
                     system_read(&shell.system);
                     apply_profile(&shell);

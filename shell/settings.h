@@ -16,7 +16,7 @@ enum { SETUP_NONE, SETUP_REMOTE, SETUP_LANGUAGE, SETUP_NETWORK, SETUP_TIME, SETU
 
 enum {
     SET_NOTHING, SET_WIFI, SET_NETWORK, SET_COUNTRY, SET_BLUETOOTH, SET_REMOTE, SET_DEVICE, SET_VOLUME, SET_MUTE, SET_OUTPUT,
-    SET_SAVER, SET_BACKDROP, SET_PERFORMANCE, SET_NAME, SET_ZONE, SET_CLOCK, SET_RESUME, SET_CLEAR_HISTORY,
+    SET_SAVER, SET_THEME, SET_BACKDROP, SET_PERFORMANCE, SET_NAME, SET_ZONE, SET_CLOCK, SET_RESUME, SET_CLEAR_HISTORY,
     SET_CLEAR_PICTURES, SET_RESET, SET_SLEEP, SET_POWEROFF, SET_RESTART, SET_SECRET, SET_PAIRING, SET_LANGUAGE, SET_SETUP, SET_SETUP_NEXT,
     SET_LIVE_SEARCH, SET_LIVE_CHANNEL, SET_LIVE_VIEW, SET_LIVE_LISTS, SET_LIVE_SOURCE, SET_LIVE_FILE, SET_LIVE_ADDRESS, SET_LIVE_GUIDE,
     SET_FILM_SEARCH, SET_FILM_NAME, SET_SHARE_ADDRESS, SET_SHARE_FOLDER, SET_SHARE_USER, SET_SHARE_PASSWORD, SET_SHARE, SET_SHARE_FORM, SET_WEB, SET_SOUNDS, SET_MATCH,
@@ -25,7 +25,6 @@ enum {
     SET_USB, SET_DISPLAY, SET_DISPLAY_KEEP, SET_MARGIN, SET_UPDATE, SET_UPDATE_BACK
 };
 
-static const SDL_Color quiet_ink = {88, 88, 96, 255};
 static const char *preferences[] = {"Otomatik", "Hafif", "Standart"};
 static const char *settings_tabs[SETTINGS_COUNT] = {"Ağ", "Bluetooth", "Ses", "Görüntü", "Genel", "Depolama", "Sistem", "Güç"};
 static const Icon settings_icons[SETTINGS_COUNT] = {
@@ -40,6 +39,7 @@ static const char *settings_about[SETTINGS_COUNT] = {
 
 static const int saver_minutes[] = {0, 3, 5, 10, 20, 30};
 static const int sleep_minutes[] = {0, 15, 30, 60, 90, 120};
+static const char *themes[] = {"Koyu", "Açık", "Otomatik"};
 static const char *backdrops[] = {"Canlı", "Yumuşak", "Karanlık"};
 static const struct { const char *code; const char *name; } countries[] = {
     {"TR", "Türkiye"}, {"DE", "Almanya"}, {"AT", "Avusturya"}, {"AZ", "Azerbaycan"}, {"BE", "Belçika"}, {"FR", "Fransa"},
@@ -99,6 +99,7 @@ static void options_load(Shell *shell) {
     options->bluetooth = settings_number("bluetooth", 1, 0, 1);
     options->saver = settings_number("screensaver", 10, 0, 240);
     options->backdrop = settings_number("backdrop", 0, 0, COUNT_OF(backdrops) - 1);
+    options->theme = settings_number("theme", THEME_DARK, 0, THEME_COUNT - 1);
     options->clock12 = settings_number("clock12", 0, 0, 1);
     options->resume = settings_number("resume_row", 1, 0, 1);
     options->web = settings_number("film_web", 1, 0, 1);
@@ -291,7 +292,8 @@ static void build_display(Shell *shell) {
     build_screen(shell);
     minutes_label(shell->options.saver, value, sizeof(value));
     item_add(shell, ITEM_ACTION, SET_SAVER, ICON_MOON, T("Ekran Koruyucu"), value);
-    item_add(shell, ITEM_ACTION, SET_BACKDROP, ICON_DISPLAY, T("Arka Plan"), T(backdrops[shell->options.backdrop]));
+    item_add(shell, ITEM_ACTION, SET_THEME, ICON_MOON, T("Görünüm"), T(themes[shell->options.theme]));
+    if (!shell->light) item_add(shell, ITEM_ACTION, SET_BACKDROP, ICON_DISPLAY, T("Arka Plan"), T(backdrops[shell->options.backdrop]));
     item_add(shell, ITEM_ACTION, SET_PERFORMANCE, ICON_GAUGE, T("Performans Modu"), T(preferences[shell->preference]));
     item_add(shell, ITEM_NOTE, 0, 0, shell->lite ? T("Şu an animasyonlar kapalı.") : T("Şu an animasyonlar açık."), NULL);
 #ifdef FOS_HAVE_GSTREAMER
@@ -500,7 +502,7 @@ static void settings_tab_open(Shell *shell, int tab) {
 /* Drawing */
 
 static void draw_toggle(Shell *shell, float x, float y, bool on, bool covered) {
-    SDL_Color track = on ? (SDL_Color){62, 180, 104, 255} : covered ? (SDL_Color){168, 168, 176, 255} : (SDL_Color){78, 78, 88, 255};
+    SDL_Color track = on ? (SDL_Color){62, 180, 104, 255} : covered ? (SDL_Color){168, 168, 176, 255} : theme.track;
     art_shape(&shell->art, SPRITE_PANEL, x, y, 52, 28, 14, track, track, 0, 1);
     art_shape(&shell->art, SPRITE_PANEL, x + (on ? 27 : 3), y + 3, 22, 22, 11, white, white, 0, 1);
 }
@@ -510,21 +512,21 @@ static void draw_item(Shell *shell, const Item *item, float y, bool focused) {
     const bool plain = settings_open(shell);
     if (y > UI_HEIGHT || y + item->height < (shell->setup ? 0 : NAV_BOTTOM)) return;
     if (item->kind == ITEM_SECTION) {
-        if (plain) text(shell, FONT_SMALL, item->title, side_x + 22, y + 26, 0, 0, soft, 1);
-        else text(shell, FONT_CLOCK, item->title, side_x, y + 18, 0, 0, white, 1);
+        if (plain) text(shell, FONT_SMALL, item->title, side_x + 22, y + 26, 0, 0, theme.soft, 1);
+        else text(shell, FONT_CLOCK, item->title, side_x, y + 18, 0, 0, theme.strong, 1);
         return;
     }
     if (item->kind == ITEM_NOTE) {
-        paragraph(shell, FONT_SMALL, item->title, (float)side_x + (plain ? 22 : 4), y + 16, side_w - (plain ? 44 : 8), item->lines, muted, 1);
+        paragraph(shell, FONT_SMALL, item->title, (float)side_x + (plain ? 22 : 4), y + 16, side_w - (plain ? 44 : 8), item->lines, theme.muted, 1);
         return;
     }
     panel(shell, side_x, y, side_w, ITEM_H, 14, focused ? 1 : 0, plain ? 0.015f : 0, focused ? 1 : item->kind == ITEM_INFO ? 0.42f : 0.62f);
-    SDL_Color color = focused ? ink : white, quiet = focused ? quiet_ink : soft;
+    SDL_Color color = focused ? ink : theme.strong, quiet = focused ? quiet_ink : theme.soft;
     float middle = y + ITEM_H / 2.0f, right = side_x + side_w - 22;
     /* Only what differs from row to row needs an icon in the settings: the strength of a network, the kind of a device. */
     bool marked = !plain || item->id == SET_NETWORK || item->id == SET_DEVICE || item->id == SET_SHARE;
     const int left = side_x + (marked ? 62 : 22), room = SDL_min(420, side_w / 2);
-    if (marked) art_icon(&shell->art, item->icon, side_x + 20, y + 15, 24, item->on && item->kind == ITEM_ACTION && !focused ? amber : color, 1);
+    if (marked) art_icon(&shell->art, item->icon, side_x + 20, y + 15, 24, item->on && item->kind == ITEM_ACTION && !focused ? theme.amber : color, 1);
     if (item->kind == ITEM_TOGGLE) {
         draw_toggle(shell, right - 52, y + 13, item->on, focused);
         right -= 70;
@@ -539,7 +541,7 @@ static void draw_item(Shell *shell, const Item *item, float y, bool focused) {
         right -= text(shell, FONT_BODY, item->value, right, middle, 1, 0, color, 1);
         right = side_x + side_w - 100;
         const int bar = side_w > 700 ? 360 : 230;
-        SDL_Color track = focused ? (SDL_Color){190, 190, 198, 255} : (SDL_Color){74, 74, 84, 255};
+        SDL_Color track = focused ? (SDL_Color){190, 190, 198, 255} : theme.track;
         fill(shell->renderer, (int)right - bar, (int)middle - 3, bar, 6, track);
         fill(shell->renderer, (int)right - bar, (int)middle - 3, bar * item->level / 100, 6, color);
         art_shape(&shell->art, SPRITE_PANEL, right - (float)bar + (float)(bar * item->level) / 100 - 9, middle - 9, 18, 18, 9, color, color, 0, 1);
@@ -550,7 +552,7 @@ static void draw_item(Shell *shell, const Item *item, float y, bool focused) {
     float raise = item->level >= 0 ? 4 : 0;
     text(shell, FONT_BODY, item->title, left, middle - raise, 0, (int)(right - width) - left - 24, color, 1);
     if (item->level >= 0) {
-        fill(shell->renderer, left, (int)y + ITEM_H - 11, side_x + side_w - 22 - left, 3, focused ? (SDL_Color){190, 190, 198, 255} : (SDL_Color){74, 74, 84, 255});
+        fill(shell->renderer, left, (int)y + ITEM_H - 11, side_x + side_w - 22 - left, 3, focused ? (SDL_Color){190, 190, 198, 255} : theme.track);
         fill(shell->renderer, left, (int)y + ITEM_H - 11, (side_x + side_w - 22 - left) * item->level / 100, 3, color);
     }
 }
@@ -575,15 +577,15 @@ static void settings_cover(Shell *shell, int y, int height, float alpha) {
 
 /* One list at a time: first the sections, then what is in one of them. The picture on the left tells which. */
 static void draw_settings(Shell *shell) {
-    static const SDL_Color plate_top = {92, 94, 106, 255}, plate_bottom = {56, 57, 67, 255};
+    static const SDL_Color plate_top = {150, 152, 162, 255}, plate_bottom = {104, 106, 118, 255};
     const float middle = 320, list = (float)side_left(shell);
     const int width = side_width(shell), tab = shell->settings_tab;
-    text(shell, FONT_TITLE, shell->item_focus ? T(settings_tabs[tab]) : T("Ayarlar"), UI_WIDTH / 2.0f, 96, 0.5f, 0, soft, 1);
+    text(shell, FONT_TITLE, shell->item_focus ? T(settings_tabs[tab]) : T("Ayarlar"), UI_WIDTH / 2.0f, 96, 0.5f, 0, theme.soft, 1);
     art_shape(&shell->art, SPRITE_PANEL, middle - 140, 196, 280, 280, 64, plate_top, plate_bottom, 0, 1);
     art_shape(&shell->art, SPRITE_RING, middle - 140, 196, 280, 280, 64, white, white, 0, 0.12f);
-    art_icon(&shell->art, settings_icons[tab], middle - 62, 274, 124, white, 0.94f);
+    art_glyph_icon(&shell->art, settings_icons[tab], middle, 336, 150, 0, white, 1);
     const char *about = T(settings_about[tab]);
-    text(shell, FONT_BODY, about, middle, 520, 0.5f, 500, muted, 1);
+    text(shell, FONT_BODY, about, middle, 520, 0.5f, 500, theme.muted, 1);
     if (shell->item_focus) {
         draw_items(shell);
         /* Rows leave softly at both ends. */
@@ -600,8 +602,8 @@ static void draw_settings(Shell *shell) {
         for (int i = 0; i < SETTINGS_COUNT; ++i) {
             float y = (float)(SETTINGS_TOP + SETTINGS_STEP * i);
             bool covered = focused && fabsf(marker - y) < 27;
-            text(shell, FONT_BODY, T(settings_tabs[i]), list + 22, y + ITEM_H / 2.0f, 0, 0, covered ? ink : white, 1);
-            art_icon(&shell->art, ICON_CHEVRON, list + (float)width - 36, y + 20, 14, covered ? quiet_ink : soft, 1);
+            text(shell, FONT_BODY, T(settings_tabs[i]), list + 22, y + ITEM_H / 2.0f, 0, 0, covered ? ink : theme.strong, 1);
+            art_icon(&shell->art, ICON_CHEVRON, list + (float)width - 36, y + 20, 14, covered ? quiet_ink : theme.soft, 1);
         }
     }
     if (shell->section_ease < 1) settings_cover(shell, NAV_BOTTOM, UI_HEIGHT - NAV_BOTTOM, 1 - shell->section_ease);
@@ -613,9 +615,8 @@ static void draw_notice(Shell *shell) {
     int box = (int)(width > 1000 ? 1000 : width) + 56;
     box += box & 1;
     float x = (UI_WIDTH - box) / 2.0f, y = shell->player.active && shell->film.choice >= 0 ? 88 : 648; /* Not over subtitles. */
-    static const SDL_Color dark = {24, 24, 30, 252};
-    art_shape(&shell->art, SPRITE_PANEL, x, y, box, 48, 24, dark, dark, 0, 1);
-    text(shell, FONT_BODY, shell->notice, UI_WIDTH / 2.0f, y + 24, 0.5f, 1000, white, 1);
+    art_shape(&shell->art, SPRITE_PANEL, x, y, box, 48, 24, theme.sheet_top, theme.sheet_top, 0, 1);
+    text(shell, FONT_BODY, shell->notice, UI_WIDTH / 2.0f, y + 24, 0.5f, 1000, theme.strong, 1);
 }
 
 static void draw_saver(Shell *shell) {
@@ -677,22 +678,21 @@ static bool share_form_key(Shell *shell, SDL_Keycode key);
 
 static void draw_dialog(Shell *shell) {
     Dialog *dialog = &shell->dialog;
-    static const SDL_Color sheet_top = {38, 38, 46, 255}, sheet_bottom = {26, 26, 32, 255};
-    fill(shell->renderer, 0, 0, UI_WIDTH, UI_HEIGHT, (SDL_Color){0, 0, 0, 168});
+    fill(shell->renderer, 0, 0, UI_WIDTH, UI_HEIGHT, theme.veil);
     if (dialog->kind == DIALOG_KEYBOARD) {
         const int rows = keyboard_rows(dialog);
         const float x = 188, y = rows > 4 ? 82 : 118;
-        art_shape(&shell->art, SPRITE_PANEL, x, y, 904, 246 + 62.0f * rows, 24, sheet_top, sheet_bottom, 0, 1);
-        text(shell, FONT_CLOCK, dialog->title, x + 34, y + 38, 0, 836, white, 1);
-        text(shell, FONT_SMALL, dialog->text, x + 34, y + 68, 0, 836, soft, 1);
-        art_shape(&shell->art, SPRITE_PANEL, x + 32, y + 90, 840, 52, 12, (SDL_Color){14, 14, 18, 255}, (SDL_Color){14, 14, 18, 255}, 0, 1);
+        art_shape(&shell->art, SPRITE_PANEL, x, y, 904, 246 + 62.0f * rows, 24, theme.sheet_top, theme.sheet_bottom, 0, 1);
+        text(shell, FONT_CLOCK, dialog->title, x + 34, y + 38, 0, 836, theme.strong, 1);
+        text(shell, FONT_SMALL, dialog->text, x + 34, y + 68, 0, 836, theme.soft, 1);
+        art_shape(&shell->art, SPRITE_PANEL, x + 32, y + 90, 840, 52, 12, theme.field, theme.field, 0, 1);
         char shown[sizeof(dialog->input) * 3 + 4] = "";
         size_t length = strlen(dialog->input), first = length > 58 ? length - 58 : 0;
         while (first && ((unsigned char)dialog->input[first] & 0xc0) == 0x80) ++first; /* Not in the middle of a letter. */
         if (dialog->secret && !dialog->reveal) for (size_t i = first; i < length; ++i) strcat(shown, ((unsigned char)dialog->input[i] & 0xc0) == 0x80 ? "" : "•");
         else snprintf(shown, sizeof(shown), "%s", dialog->input + first);
-        float width = text(shell, FONT_BODY, shown, x + 50, y + 116, 0, 0, white, 1);
-        fill(shell->renderer, (int)(x + 52 + width), (int)y + 104, 2, 24, amber);
+        float width = text(shell, FONT_BODY, shown, x + 50, y + 116, 0, 0, theme.strong, 1);
+        fill(shell->renderer, (int)(x + 52 + width), (int)y + 104, 2, 24, theme.amber);
         for (int row = 0; row < rows; ++row)
             for (int column = 0; column < KEYBOARD_COLUMNS; ++column) {
                 float kx = x + 32 + 84.0f * column, ky = y + 160 + 62.0f * row;
@@ -700,7 +700,7 @@ static void draw_dialog(Shell *shell) {
                 char label[8];
                 keyboard_label(dialog, row, column, label);
                 panel(shell, kx + 2, ky, 80, 54, 12, current ? 1 : 0, 0, 1);
-                text(shell, FONT_HEAD, label, kx + 42, ky + 27, 0.5f, 0, current ? ink : white, 1);
+                text(shell, FONT_HEAD, label, kx + 42, ky + 27, 0.5f, 0, current ? ink : theme.strong, 1);
             }
         bool complete = (int)strlen(dialog->input) >= dialog->minimum;
         for (int i = 0; i < KEYBOARD_ACTIONS; ++i) {
@@ -708,7 +708,7 @@ static void draw_dialog(Shell *shell) {
             bool current = dialog->row == rows && dialog->column == i;
             panel(shell, kx + 2, ky, 136, 54, 12, current ? 1 : 0, 0, 1);
             text(shell, FONT_BODY, keyboard_action(dialog, i), kx + 70, ky + 27, 0.5f, 0,
-                 current ? ink : i == 5 ? (complete ? amber : muted) : white, 1);
+                 current ? ink : i == 5 ? (complete ? theme.amber : theme.muted) : theme.strong, 1);
         }
         return;
     }
@@ -720,19 +720,19 @@ static void draw_dialog(Shell *shell) {
     int head = dialog->text[0] ? 104 : 74, height = head + visible * 58 + 26;
     const int width = dialog->broad ? 980 : 580;
     float x = (float)(UI_WIDTH - width) / 2, y = (UI_HEIGHT - height) / 2.0f;
-    art_shape(&shell->art, SPRITE_PANEL, x, y, width, height, 24, sheet_top, sheet_bottom, 0, 1);
-    text(shell, FONT_CLOCK, dialog->title, UI_WIDTH / 2.0f, y + 42, 0.5f, width - 60, white, 1);
-    text(shell, dialog->large ? FONT_TITLE : FONT_SMALL, dialog->text, UI_WIDTH / 2.0f, y + 74, 0.5f, width - 50, dialog->large ? white : soft, 1);
+    art_shape(&shell->art, SPRITE_PANEL, x, y, width, height, 24, theme.sheet_top, theme.sheet_bottom, 0, 1);
+    text(shell, FONT_CLOCK, dialog->title, UI_WIDTH / 2.0f, y + 42, 0.5f, width - 60, theme.strong, 1);
+    text(shell, dialog->large ? FONT_TITLE : FONT_SMALL, dialog->text, UI_WIDTH / 2.0f, y + 74, 0.5f, width - 50, dialog->large ? theme.strong : theme.soft, 1);
     for (int i = 0; i < visible; ++i) {
         int option = dialog->scroll + i;
         float ky = y + head + 58.0f * i;
         bool current = option == dialog->selected;
         panel(shell, x + 26, ky, width - 52, 50, 14, current ? 1 : 0, 0, 1);
-        if (dialog->broad) text(shell, FONT_BODY, dialog->options[option], x + 78, ky + 25, 0, width - 140, current ? ink : white, 1);
-        else text(shell, FONT_BODY, dialog->options[option], UI_WIDTH / 2.0f, ky + 25, 0.5f, 430, current ? ink : white, 1);
+        if (dialog->broad) text(shell, FONT_BODY, dialog->options[option], x + 78, ky + 25, 0, width - 140, current ? ink : theme.strong, 1);
+        else text(shell, FONT_BODY, dialog->options[option], UI_WIDTH / 2.0f, ky + 25, 0.5f, 430, current ? ink : theme.strong, 1);
         if ((i == 0 && option > 0) || (i == visible - 1 && option + 1 < dialog->count))
-            text(shell, FONT_SMALL, i ? "↓" : "↑", x + 50, ky + 25, 0.5f, 0, current ? quiet_ink : muted, 1);
-        if (option == dialog->active) art_icon(&shell->art, ICON_CHECK, x + width - 70, ky + 15, 20, current ? ink : amber, 1);
+            text(shell, FONT_SMALL, i ? "↓" : "↑", x + 50, ky + 25, 0.5f, 0, current ? quiet_ink : theme.muted, 1);
+        if (option == dialog->active) art_icon(&shell->art, ICON_CHECK, x + width - 70, ky + 15, 20, current ? ink : theme.amber, 1);
     }
 }
 
@@ -870,6 +870,12 @@ static void item_activate(Shell *shell, const Item *item) {
             dialog->active = nearest_option(saver_minutes, COUNT_OF(saver_minutes), options->saver);
             dialog_select(dialog, dialog->active);
             break;
+        case SET_THEME:
+            dialog = dialog_open(shell, DIALOG_LIST, SET_THEME, T("Görünüm"), T("Otomatik seçiminde gündüz açık, akşam koyu olur"));
+            for (int i = 0; i < THEME_COUNT; ++i) dialog_option(dialog, T(themes[i]));
+            dialog->active = options->theme;
+            dialog_select(dialog, dialog->active);
+            break;
         case SET_BACKDROP:
             dialog = dialog_open(shell, DIALOG_LIST, SET_BACKDROP, T("Arka Plan"), "");
             for (int i = 0; i < COUNT_OF(backdrops); ++i) dialog_option(dialog, T(backdrops[i]));
@@ -971,7 +977,7 @@ static void item_activate(Shell *shell, const Item *item) {
 }
 
 static void settings_reset(Shell *shell) {
-    static const char *names[] = {"performance", "volume", "screensaver", "backdrop", "clock12", "resume_row", "zone", "device_name", "audio_output",
+    static const char *names[] = {"performance", "volume", "screensaver", "theme", "backdrop", "clock12", "resume_row", "zone", "device_name", "audio_output",
                                   "film_web", "key_sounds", "match_rate", "screen_margin", "display_mode", "sound_language", "subtitle_language", "subtitle_size", "home_order"};
     char directory[PATH_MAX], path[PATH_MAX];
     if (!settings_directory(directory, sizeof(directory), false)) return;
@@ -981,6 +987,7 @@ static void settings_reset(Shell *shell) {
     unsetenv("TZ");
     tzset();
     options_load(shell);
+    theme_update(shell);
     shell->store.ordered = false;
     tiles_collect(shell);
     shell->options.speaker[0] = '\0';
@@ -1032,6 +1039,12 @@ static void dialog_accept(Shell *shell) {
         case SET_SAVER:
             options->saver = saver_minutes[choice];
             option_save(shell, "screensaver", options->saver);
+            break;
+        case SET_THEME:
+            options->theme = choice;
+            option_save(shell, "theme", choice);
+            theme_update(shell);
+            motion_start(shell);
             break;
         case SET_BACKDROP:
             options->backdrop = choice;

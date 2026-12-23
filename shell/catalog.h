@@ -128,21 +128,46 @@ static float picture_light_words(int x, int y) {
 
 static const Uint8 picture_grain[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
 
-/* A sheet that turns the first light into the second. */
-static SDL_Surface *picture_sheet(void) {
+/* A sheet that turns the first light into the second. On light pages it only darkens the part with the words. */
+static SDL_Surface *picture_sheet(bool day) {
     SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, SCENE_W, SCENE_H, 32, SDL_PIXELFORMAT_ARGB8888);
     for (int y = 0; surface && y < SCENE_H; ++y) {
         Uint32 *row = (Uint32 *)((Uint8 *)surface->pixels + y * surface->pitch);
         for (int x = 0; x < SCENE_W; ++x) {
             float keep = picture_light_words(x, y) / picture_light(x, y), cover = 255 * (1 - (keep > 1 ? 1 : keep));
+            if (day) cover = 255 * 0.62f * (1 - picture_step((float)x, 0.34f * SCENE_W, 0.42f * SCENE_W)) * (1 - picture_leave(y));
             row[x] = (Uint32)(cover + (float)picture_grain[y & 3][x & 3] / 16) << 24 | 0x0a0a0d;
         }
     }
     return surface;
 }
 
+static SDL_atomic_t picture_day; /* Pictures are for light pages now. */
+
+/* For a light page: darker only behind the title and the clock, and pale grey below. */
+static void picture_shade_day(SDL_Surface *surface) {
+    for (int y = 0; y < SCENE_H; ++y) {
+        Uint32 *row = (Uint32 *)((Uint8 *)surface->pixels + y * surface->pitch);
+        float leave = picture_leave(y), top = 0.58f + 0.42f * picture_step((float)y, 10, 120);
+        for (int x = 0; x < SCENE_W; ++x) {
+            float light = top * (1 - 0.45f * (1 - picture_step((float)x, 60, 640)) * (1 - picture_step((float)y, 110, 230)));
+            float grain = (float)picture_grain[y & 3][x & 3] / 16;
+            Uint32 pixel = 0xff000000u;
+            for (int shift = 0; shift < 24; shift += 8) {
+                float value = (float)(row[x] >> shift & 255) * light, base = shift == 16 ? 232 : shift ? 234 : 240;
+                pixel |= (Uint32)(value + (base - value) * leave + grain) << shift;
+            }
+            row[x] = pixel;
+        }
+    }
+}
+
 /* Darken a large frame where the text and the rows of the page lie over it. */
 static void picture_shade(SDL_Surface *surface) {
+    if (SDL_AtomicGet(&picture_day)) {
+        picture_shade_day(surface);
+        return;
+    }
     for (int y = 0; y < SCENE_H; ++y) {
         Uint32 *row = (Uint32 *)((Uint8 *)surface->pixels + y * surface->pitch);
         for (int x = 0; x < SCENE_W; ++x) {

@@ -200,17 +200,22 @@ static void hero_backdrop(Shell *shell, int top, float alpha) {
     }
     /* Words need a darker left half. The wallpaper is dark enough. */
     float pictured = (film->back_key ? film->back_ease : 0) + (film->back_old ? 1 - film->back_ease : 0);
-    if (words * pictured * alpha <= 0.01f) return;
-    if (!shell->sheet) {
-        SDL_Surface *surface = picture_sheet();
+    if (theme_light) pictured *= fmaxf(1 - dim / 0.5f, 0); /* The words have gone, and the page has become pale. */
+    if (words * pictured * alpha > 0.01f && !shell->sheet) {
+        SDL_Surface *surface = picture_sheet(shell->light);
         shell->sheet = surface ? SDL_CreateTextureFromSurface(shell->renderer, surface) : NULL;
         SDL_FreeSurface(surface);
-        if (!shell->sheet) return;
-        SDL_SetTextureBlendMode(shell->sheet, SDL_BLENDMODE_BLEND);
+        if (shell->sheet) SDL_SetTextureBlendMode(shell->sheet, SDL_BLENDMODE_BLEND);
     }
-    SDL_Rect area = {0, top, UI_WIDTH, UI_HEIGHT - top};
-    SDL_SetTextureAlphaMod(shell->sheet, (Uint8)(255 * fminf(1, words * pictured * alpha)));
-    SDL_RenderCopy(shell->renderer, shell->sheet, &area, &area);
+    if (words * pictured * alpha > 0.01f && shell->sheet) {
+        SDL_Rect area = {0, top, UI_WIDTH, UI_HEIGHT - top};
+        SDL_SetTextureAlphaMod(shell->sheet, (Uint8)(255 * fminf(1, words * pictured * alpha)));
+        SDL_RenderCopy(shell->renderer, shell->sheet, &area, &area);
+    }
+    /* The page of a film is dark in both themes, but its picture was made for a light page. */
+    if (!shell->light || theme_light) return;
+    for (int y = SDL_max(top, 320); y < 440; y += 4) fill(shell->renderer, 0, y, UI_WIDTH, 4, (SDL_Color){10, 10, 13, (Uint8)(255 * alpha * picture_step((float)y, 316, 116))});
+    fill(shell->renderer, 0, 440, UI_WIDTH, UI_HEIGHT - 440, (SDL_Color){10, 10, 13, (Uint8)(255 * alpha)});
 }
 
 static void hero_slide(Shell *shell, int index, float left, float top, float alpha) {
@@ -235,12 +240,12 @@ static void hero_slide(Shell *shell, int index, float left, float top, float alp
     /* The name and one line in the corner. The rest comes when the focus is up here. */
     float words = alpha * hero_words(shell);
     bool large = text_width(shell, FONT_HERO, work->name) <= HERO_TEXT_W;
-    text(shell, large ? FONT_HERO : FONT_TITLE, work->name, left - 2, top + 106, 0, HERO_TEXT_W, white, alpha);
-    if (resume) text(shell, FONT_SMALL, label, left + 2, top + 154, 0, HERO_TEXT_W, amber, alpha);
-    else film_details(shell, index, facts, left + 2, top + 154, HERO_TEXT_W, white, alpha);
+    text(shell, large ? FONT_HERO : FONT_TITLE, work->name, left - 2, top + 106, 0, HERO_TEXT_W, theme.strong, alpha);
+    if (resume) text(shell, FONT_SMALL, label, left + 2, top + 154, 0, HERO_TEXT_W, theme.amber, alpha);
+    else film_details(shell, index, facts, left + 2, top + 154, HERO_TEXT_W, theme.strong, alpha);
     if (words <= 0.01f) return;
-    if (resume) film_details(shell, index, facts, left + 2, top + 186, HERO_TEXT_W, white, words);
-    paragraph(shell, FONT_BODY, work->overview, left + 2, top + (resume ? 220 : 192), HERO_TEXT_W, 2, summary_color, words);
+    if (resume) film_details(shell, index, facts, left + 2, top + 186, HERO_TEXT_W, theme.strong, words);
+    paragraph(shell, FONT_BODY, work->overview, left + 2, top + (resume ? 220 : 192), HERO_TEXT_W, 2, theme.summary, words);
 }
 
 static void draw_slides(Shell *shell, int row, float alpha) {

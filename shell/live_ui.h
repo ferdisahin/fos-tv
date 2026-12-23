@@ -252,22 +252,22 @@ static void tv_logo(Shell *shell, const Channel *channel, float x, float y, int 
 static void tv_channel_row(Shell *shell, int channel, float y, bool covered) {
     LiveUi *tv = &shell->tv;
     const Channel *item = &tv->list->channels[channel];
-    SDL_Color color = covered ? ink : white, quiet = covered ? quiet_ink : soft;
+    SDL_Color color = covered ? ink : theme.strong, quiet = covered ? quiet_ink : theme.soft;
     char value[64], from[24];
     snprintf(value, sizeof(value), "%d", channel + 1);
-    text(shell, FONT_SMALL, value, SIDE_X + 46, y + 26, 1, 0, covered ? quiet_ink : muted, 1);
+    text(shell, FONT_SMALL, value, SIDE_X + 46, y + 26, 1, 0, covered ? quiet_ink : theme.muted, 1);
     tv_logo(shell, item, SIDE_X + 58, y + 7, 64, 38, 0);
     int64_t now = (int64_t)time(NULL);
     const Programme *next, *programme = live_programme(tv->guide, channel, now, &next);
     float right = SIDE_X + SIDE_W - 20;
     if (tv_favorite(shell, item->key)) {
-        art_icon(&shell->art, ICON_STAR, right - 18, y + 17, 18, covered ? ink : amber, 1);
+        art_icon(&shell->art, ICON_STAR, right - 18, y + 17, 18, covered ? ink : theme.amber, 1);
         right -= 32;
     }
     if (programme) {
-        fill(shell->renderer, (int)right - 110, (int)y + 25, 110, 3, covered ? (SDL_Color){190, 190, 198, 255} : (SDL_Color){78, 78, 88, 255});
+        fill(shell->renderer, (int)right - 110, (int)y + 25, 110, 3, covered ? (SDL_Color){190, 190, 198, 255} : theme.track);
         fill(shell->renderer, (int)right - 110, (int)y + 25,
-             (int)(110 * (now - programme->start) / (programme->stop - programme->start)), 3, covered ? ink : amber);
+             (int)(110 * (now - programme->start) / (programme->stop - programme->start)), 3, covered ? ink : theme.amber);
         time_text(shell, (time_t)programme->start, from, sizeof(from));
         right -= 124;
         right -= text(shell, FONT_SMALL, from, right, y + 26, 1, 0, quiet, 1) + 14;
@@ -281,21 +281,21 @@ static void draw_tv(Shell *shell) {
     LiveUi *tv = &shell->tv;
     bool focused = shell->row > 0;
     int count = tv_section_count(shell), channels = tv->list ? tv->list->count : 0;
-    text(shell, FONT_HERO, T("Canlı TV"), PAGE_X - 2, 132, 0, 0, white, 1);
+    text(shell, FONT_HERO, T("Canlı TV"), PAGE_X - 2, 132, 0, 0, theme.strong, 1);
     char value[160];
     snprintf(value, sizeof(value), tv->loading ? T("%d kanal · güncelleniyor…") : T("%d kanal"), channels);
-    text(shell, FONT_BODY, value, PAGE_X + 3, 180, 0, 0, soft, 1);
+    text(shell, FONT_BODY, value, PAGE_X + 3, 180, 0, 0, theme.soft, 1);
 
     for (int i = 0; i < TV_ROWS && tv->section_scroll + i < count; ++i)
         panel(shell, PAGE_X, FILE_TOP + (float)FILE_STEP * i, TV_SIDE_W, 52, 14, 0, 0, 0.40f);
     float marker = tv->section_y.value;
     bool left = focused && !tv->side;
     if (left) panel(shell, PAGE_X, marker, TV_SIDE_W, 52, 14, 1, 0, 1);
-    else art_shape(&shell->art, SPRITE_PANEL, PAGE_X, marker, TV_SIDE_W, 52, 14, (SDL_Color){70, 70, 80, 235}, (SDL_Color){58, 58, 67, 235}, 0, 1);
+    else art_shape(&shell->art, SPRITE_PANEL, PAGE_X, marker, TV_SIDE_W, 52, 14, theme.chosen, theme.chosen, 0, 1);
     for (int i = 0; i < TV_ROWS && tv->section_scroll + i < count; ++i) {
         int section = tv->section_scroll + i;
         float y = FILE_TOP + (float)FILE_STEP * i;
-        SDL_Color color = left && fabsf(marker - y) < 26 ? ink : white;
+        SDL_Color color = left && fabsf(marker - y) < 26 ? ink : theme.strong;
         bool lists = section == TV_SECTION_LISTS;
         Icon icon = section == TV_SECTION_SEARCH ? ICON_SEARCH : section == TV_SECTION_FAVORITES ? ICON_STAR :
                     section == TV_SECTION_ALL ? ICON_TV : lists ? ICON_GEAR : ICON_LIST;
@@ -308,7 +308,7 @@ static void draw_tv(Shell *shell) {
     if (tv->section == TV_SECTION_SEARCH && tv->search[0]) snprintf(value, sizeof(value), T("“%.60s” için %d sonuç"), tv->search, tv->shown_count);
     else if (tv->shown_count) snprintf(value, sizeof(value), "%d / %d", tv->selected + 1, tv->shown_count);
     else value[0] = '\0';
-    text(shell, FONT_BODY, value, PAGE_RIGHT, 180, 1, 0, muted, 1);
+    text(shell, FONT_BODY, value, PAGE_RIGHT, 180, 1, 0, theme.muted, 1);
 
     if (!tv->shown_count) {
         const char *title = T("Kanal yok"), *detail = T("Kanal eklemek için Kanal Listeleri bölümünü aç.");
@@ -326,9 +326,9 @@ static void draw_tv(Shell *shell) {
             detail = T("Bu işlem listenin büyüklüğüne göre biraz sürebilir.");
         }
         panel(shell, SIDE_X, FILE_TOP, SIDE_W, 120, 18, 0, 0, 0.92f);
-        art_icon(&shell->art, ICON_TV, SIDE_X + 32, FILE_TOP + 40, 40, soft, 1);
-        text(shell, FONT_HEAD, title, SIDE_X + 100, FILE_TOP + 47, 0, 720, white, 1);
-        text(shell, FONT_SMALL, detail, SIDE_X + 100, FILE_TOP + 75, 0, 730, muted, 1);
+        art_icon(&shell->art, ICON_TV, SIDE_X + 32, FILE_TOP + 40, 40, theme.soft, 1);
+        text(shell, FONT_HEAD, title, SIDE_X + 100, FILE_TOP + 47, 0, 720, theme.strong, 1);
+        text(shell, FONT_SMALL, detail, SIDE_X + 100, FILE_TOP + 75, 0, 730, theme.muted, 1);
         return;
     }
     for (int i = 0; i < TV_ROWS && tv->scroll + i < tv->shown_count; ++i)
@@ -383,22 +383,22 @@ static void draw_live(Shell *shell) {
         const char *status = tv->message[0] ? tv->message : player->buffering ? T("Yayın bekleniyor…") : T("Yayın açılıyor…");
         static const SDL_Color dark = {18, 18, 23, 235};
         art_shape(&shell->art, SPRITE_PANEL, 340, 306, 600, 84, 20, dark, dark, 0, 1);
-        text(shell, FONT_CLOCK, status, UI_WIDTH / 2.0f, tv->attempts ? 336 : 348, 0.5f, 560, white, 1);
+        text(shell, FONT_CLOCK, status, UI_WIDTH / 2.0f, tv->attempts ? 336 : 348, 0.5f, 560, theme.strong, 1);
         if (tv->attempts) {
             char value[64];
             snprintf(value, sizeof(value), T("Yeniden deneniyor (%d)"), tv->attempts);
-            text(shell, FONT_SMALL, value, UI_WIDTH / 2.0f, 364, 0.5f, 0, soft, 1);
+            text(shell, FONT_SMALL, value, UI_WIDTH / 2.0f, 364, 0.5f, 0, theme.soft, 1);
         }
     } else if (!player->texture && !player->direct) {
-        art_icon(&shell->art, ICON_NOTE, UI_WIDTH / 2.0f - 40, 240, 80, soft, 1);
-        text(shell, FONT_TITLE, channel->name, UI_WIDTH / 2.0f, 370, 0.5f, 1000, white, 1);
+        art_icon(&shell->art, ICON_NOTE, UI_WIDTH / 2.0f - 40, 240, 80, theme.soft, 1);
+        text(shell, FONT_TITLE, channel->name, UI_WIDTH / 2.0f, 370, 0.5f, 1000, theme.strong, 1);
     }
     if (tv->number) {
         char value[16];
         static const SDL_Color dark = {18, 18, 23, 235};
         snprintf(value, sizeof(value), "%d", tv->number);
         art_shape(&shell->art, SPRITE_PANEL, PAGE_RIGHT - 160, 40, 160, 72, 18, dark, dark, 0, 1);
-        text(shell, FONT_TITLE, value, PAGE_RIGHT - 80, 76, 0.5f, 150, white, 1);
+        text(shell, FONT_TITLE, value, PAGE_RIGHT - 80, 76, 0.5f, 150, theme.strong, 1);
     }
     if (running && !tv->details && !player->direct && ticks >= shell->player_controls_until) return;
 
@@ -409,40 +409,40 @@ static void draw_live(Shell *shell) {
     if (tv->details && !player->direct) {
         const Programme *shown = programme ? programme : next;
         art_shape(&shell->art, SPRITE_PANEL, PAGE_X, 336, PAGE_W, 206, 22, top, bottom, 0, 1);
-        text(shell, FONT_HEAD, shown ? tv->guide->text + shown->title : T("Bu kanalın yayın akışı bilgisi yok"), PAGE_X + 32, 370, 0, 640, white, 1);
+        text(shell, FONT_HEAD, shown ? tv->guide->text + shown->title : T("Bu kanalın yayın akışı bilgisi yok"), PAGE_X + 32, 370, 0, 640, theme.strong, 1);
         const char *detail = shown && shown->detail ? tv->guide->text + shown->detail : shown ? T("Bu program için açıklama verilmemiş.") :
                              T("Kanal listesi bir yayın akışı adresi içeriyorsa programlar burada görünür.");
-        paragraph(shell, FONT_SMALL, detail, PAGE_X + 32, 404, 640, 5, soft, 1);
-        text(shell, FONT_SMALL, T("SIRADAKİLER"), PAGE_X + 730, 370, 0, 0, muted, 1);
+        paragraph(shell, FONT_SMALL, detail, PAGE_X + 32, 404, 640, 5, theme.soft, 1);
+        text(shell, FONT_SMALL, T("SIRADAKİLER"), PAGE_X + 730, 370, 0, 0, theme.muted, 1);
         const Programme *item = next, *end = tv->guide ? tv->guide->items + tv->guide->count : NULL;
         for (int i = 0; i < 5 && item && item < end && item->channel == next->channel; ++i, ++item) {
             time_text(shell, (time_t)item->start, from, sizeof(from));
-            text(shell, FONT_SMALL, from, PAGE_X + 730, 402 + 26.0f * i, 0, 0, amber, 1);
-            text(shell, FONT_SMALL, tv->guide->text + item->title, PAGE_X + 806, 402 + 26.0f * i, 0, 330, white, 1);
+            text(shell, FONT_SMALL, from, PAGE_X + 730, 402 + 26.0f * i, 0, 0, theme.amber, 1);
+            text(shell, FONT_SMALL, tv->guide->text + item->title, PAGE_X + 806, 402 + 26.0f * i, 0, 330, theme.strong, 1);
         }
-        if (!next) text(shell, FONT_SMALL, T("Bilgi yok"), PAGE_X + 730, 402, 0, 0, soft, 1);
+        if (!next) text(shell, FONT_SMALL, T("Bilgi yok"), PAGE_X + 730, 402, 0, 0, theme.soft, 1);
     }
     art_shape(&shell->art, SPRITE_PANEL, PAGE_X, 558, PAGE_W, 134, 22, top, bottom, 0, 1);
     tv_logo(shell, channel, PAGE_X + 28, 584, 104, 62, 0);
     snprintf(value, sizeof(value), "%d", tv->channel + 1);
     float x = PAGE_X + 156;
-    x += text(shell, FONT_CLOCK, value, x, 596, 0, 0, amber, 1) + 14;
-    x += text(shell, FONT_CLOCK, channel->name, x, 596, 0, 520, white, 1) + 16;
-    if (tv_favorite(shell, channel->key)) art_icon(&shell->art, ICON_STAR, x, 586, 20, amber, 1);
+    x += text(shell, FONT_CLOCK, value, x, 596, 0, 0, theme.amber, 1) + 14;
+    x += text(shell, FONT_CLOCK, channel->name, x, 596, 0, 520, theme.strong, 1) + 16;
+    if (tv_favorite(shell, channel->key)) art_icon(&shell->art, ICON_STAR, x, 586, 20, theme.amber, 1);
     if (programme) {
         time_text(shell, (time_t)programme->start, from, sizeof(from));
         time_text(shell, (time_t)programme->stop, to, sizeof(to));
-        text(shell, FONT_BODY, tv->guide->text + programme->title, PAGE_X + 156, 628, 0, 560, white, 1);
+        text(shell, FONT_BODY, tv->guide->text + programme->title, PAGE_X + 156, 628, 0, 560, theme.strong, 1);
         fill(renderer, PAGE_X + 734, 627, 280, 4, (SDL_Color){70, 70, 80, 255});
-        fill(renderer, PAGE_X + 734, 627, (int)(280 * (now - programme->start) / (programme->stop - programme->start)), 4, amber);
-        text(shell, FONT_SMALL, from, PAGE_X + 722, 629, 1, 0, soft, 1);
-        text(shell, FONT_SMALL, to, PAGE_X + 1026, 629, 0, 0, soft, 1);
-    } else text(shell, FONT_BODY, channel->group, PAGE_X + 156, 628, 0, 560, soft, 1);
+        fill(renderer, PAGE_X + 734, 627, (int)(280 * (now - programme->start) / (programme->stop - programme->start)), 4, theme.amber);
+        text(shell, FONT_SMALL, from, PAGE_X + 722, 629, 1, 0, theme.soft, 1);
+        text(shell, FONT_SMALL, to, PAGE_X + 1026, 629, 0, 0, theme.soft, 1);
+    } else text(shell, FONT_BODY, channel->group, PAGE_X + 156, 628, 0, 560, theme.soft, 1);
     if (shell->muted) snprintf(value, sizeof(value), T("Sessiz"));
     else snprintf(value, sizeof(value), T("Ses %%%d"), shell->volume);
     clock_text(shell, from, sizeof(from));
-    x = PAGE_RIGHT - 28 - text(shell, FONT_CLOCK, from, PAGE_RIGHT - 28, 596, 1, 0, white, 1) - 18;
-    x -= text(shell, FONT_SMALL, value, x, 597, 1, 0, soft, 1) + 18;
+    x = PAGE_RIGHT - 28 - text(shell, FONT_CLOCK, from, PAGE_RIGHT - 28, 596, 1, 0, theme.strong, 1) - 18;
+    x -= text(shell, FONT_SMALL, value, x, 597, 1, 0, theme.soft, 1) + 18;
     if (running) {
         art_shape(&shell->art, SPRITE_PANEL, x - 60, 584, 60, 26, 8, (SDL_Color){196, 48, 48, 255}, (SDL_Color){176, 36, 40, 255}, 0, 1);
         text(shell, FONT_SMALL, T("CANLI"), x - 30, 597, 0.5f, 0, white, 1);
@@ -450,9 +450,9 @@ static void draw_live(Shell *shell) {
     if (next) {
         time_text(shell, (time_t)next->start, from, sizeof(from));
         snprintf(value, sizeof(value), T("Sonra  %s  %.90s"), from, tv->guide->text + next->title);
-        text(shell, FONT_SMALL, value, PAGE_X + 156, 664, 0, 520, muted, 1);
+        text(shell, FONT_SMALL, value, PAGE_X + 156, 664, 0, 520, theme.muted, 1);
     }
-    text(shell, FONT_SMALL, T("↑ ↓  Kanal     ← →  Ses     Enter  Bilgi     Esc  Liste"), PAGE_RIGHT - 28, 664, 1, 0, muted, 1);
+    text(shell, FONT_SMALL, T("↑ ↓  Kanal     ← →  Ses     Enter  Bilgi     Esc  Liste"), PAGE_RIGHT - 28, 664, 1, 0, theme.muted, 1);
 }
 
 /* Playback */

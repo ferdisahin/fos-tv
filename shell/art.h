@@ -12,6 +12,8 @@
  * or a rollback always moves code and artwork together.
  */
 
+#include "theme.h"
+
 #define ASSET(symbol, file) \
     __asm__(".pushsection .rodata\n.balign 16\n.global fos_" #symbol "\nfos_" #symbol ":\n.incbin \"assets/" file "\"\n" \
             "1:\n.balign 4\n.global fos_" #symbol "_size\nfos_" #symbol "_size:\n.int 1b - fos_" #symbol "\n.popsection\n"); \
@@ -37,7 +39,7 @@ typedef enum {
     ICON_RADIO, ICON_PAUSE, ICON_NEXT, ICON_PREVIOUS, ICON_STORE, ICON_DOWNLOAD, ICON_TRASH, ICON_BACK
 } Icon;
 
-typedef enum { SPRITE_PANEL, SPRITE_RING, SPRITE_GLOW, SPRITE_ICON } SpriteKind;
+typedef enum { SPRITE_PANEL, SPRITE_RING, SPRITE_GLOW, SPRITE_ICON, SPRITE_GLYPH } SpriteKind;
 
 typedef struct {
     int kind;
@@ -62,6 +64,8 @@ typedef struct {
     SDL_Texture *backdrop;
     SDL_Surface *quiet_picture; /* A plain dark one for the pages without films. */
     SDL_Texture *quiet;
+    SDL_Surface *day_wallpaper, *day_quiet_picture; /* The same two for light pages, made when first needed. */
+    SDL_Texture *day_backdrop, *day_quiet;
     Sprite sprites[ART_SPRITES];
     Uint64 order;
     float scale;
@@ -258,6 +262,8 @@ static float sd_icon(int icon, float x, float y) {
     }
 }
 
+#include "glyphs.h"
+
 static float art_coverage(float distance, float scale) {
     float alpha = 0.5f - distance * scale;
     return alpha < 0 ? 0 : alpha > 1 ? 1 : alpha;
@@ -268,6 +274,20 @@ static Uint32 art_pixel(float r, float g, float b, float a) {
     g = g < 0 ? 0 : g > 255 ? 255 : g;
     b = b < 0 ? 0 : b > 255 ? 255 : b;
     return (Uint32)(a * 255.0f + 0.5f) << 24 | (Uint32)(r + 0.5f) << 16 | (Uint32)(g + 0.5f) << 8 | (Uint32)(b + 0.5f);
+}
+
+/* How solid a sign is at one point. Each layer throws a thin shade on those behind it. */
+static float art_glyph(int icon, float x, float y, float unit, float scale) {
+    GlyphLayer layers[GLYPH_LAYERS];
+    int count = glyph_layers(icon, x * unit, y * unit, layers);
+    float alpha = 0, down = SDL_clamp(y * unit / 40 + 0.5f, 0, 1);
+    for (int i = 0; i < count; ++i) {
+        float distance = layers[i].distance / unit;
+        float cover = art_coverage(distance, scale) * (layers[i].top + (layers[i].bottom - layers[i].top) * down);
+        float shade = i ? 1 - 0.42f * SDL_clamp(1 - distance * unit / 3.2f, 0, 1) : 1;
+        alpha = cover + alpha * shade * (1 - cover);
+    }
+    return alpha;
 }
 
 static SDL_Texture *art_texture(SDL_Renderer *renderer, SDL_Surface *surface) {
@@ -300,6 +320,10 @@ static SDL_Surface *art_render(const SpriteKey *key, float scale) {
             float x = (px + 0.5f) / scale - full_w / 2;
             if (key->kind == SPRITE_ICON) {
                 row[px] = art_pixel(r, g, b, a * art_coverage(sd_icon(key->icon, x * unit, y * unit) / unit, scale));
+                continue;
+            }
+            if (key->kind == SPRITE_GLYPH) {
+                row[px] = art_pixel(r, g, b, a * art_glyph(key->icon, x, y, unit, scale));
                 continue;
             }
             float distance = sd_box(x, y, half_w, half_h, (float)key->radius);
@@ -344,6 +368,7 @@ static void art_draw(Art *art, const SpriteKey *key, float x, float y, float w, 
 /* Draw a rounded shape. Sprites keep their base size; grow stretches them around the centre. */
 static void art_shape(Art *art, SpriteKind kind, float x, float y, int w, int h, int radius,
                       SDL_Color top, SDL_Color bottom, float grow, float alpha) {
+    if (theme_light && kind == SPRITE_GLOW) y += 6; /* On a light page it is a shadow. */
     SpriteKey key;
     memset(&key, 0, sizeof(key));
     key.kind = kind;
@@ -363,6 +388,18 @@ static void art_icon(Art *art, Icon icon, float x, float y, int size, SDL_Color 
     key.width = key.height = size;
     key.top = key.bottom = color;
     art_draw(art, &key, x, y, (float)size, (float)size, alpha);
+}
+
+/* A large layered sign around its centre. It grows with its tile. */
+static void art_glyph_icon(Art *art, Icon icon, float x, float y, int size, float grow, SDL_Color color, float alpha) {
+    SpriteKey key;
+    memset(&key, 0, sizeof(key));
+    key.kind = SPRITE_GLYPH;
+    key.icon = icon;
+    key.width = key.height = size;
+    key.top = key.bottom = color;
+    float full = (float)size * (1 + grow);
+    art_draw(art, &key, x - full / 2, y - full / 2, full, full, alpha);
 }
 
 /* Fit a picture into a rounded card, cropping its edges and shading the lower part for text. */
@@ -462,6 +499,15 @@ static void art_layer_part(Art *art, SDL_Texture *texture, const SDL_Surface *pi
     if (art->canvas) {
         SDL_RenderFlush(art->renderer);
         Uint32 weight = (Uint32)(alpha * 256.0f), add = (Uint32)(alpha * (1 - dim) * 256.0f);
+        if (theme_light && dim > 0) {
+            Uint32 rest = weight - add, rb = 0xe800f0 * rest >> 8 & 0xff00ff, g = 0xea * rest & 0xff00;
+            for (int y = area.y; y < area.y + area.h; ++y) {
+                Uint32 *target = (Uint32 *)((Uint8 *)art->canvas->pixels + y * art->canvas->pitch) + area.x;
+                art_mix_row(target, (const Uint32 *)((const Uint8 *)picture->pixels + y * picture->pitch) + area.x, area.w, 256 - weight, add);
+                for (int x = 0; x < area.w; ++x) target[x] += rb | g;
+            }
+            return;
+        }
         for (int y = area.y; y < area.y + area.h; ++y) {
             Uint32 *target = (Uint32 *)((Uint8 *)art->canvas->pixels + y * art->canvas->pitch) + area.x;
             const Uint32 *source = (const Uint32 *)((const Uint8 *)picture->pixels + y * picture->pitch) + area.x;
@@ -469,6 +515,15 @@ static void art_layer_part(Art *art, SDL_Texture *texture, const SDL_Surface *pi
             else art_mix_row(target, source, area.w, 256 - weight, add);
         }
         return;
+    }
+    if (theme_light && dim > 0) {
+        /* Light pages fade to light: first a part of that, then the picture over it, together as solid as alpha. */
+        float over = alpha * (1 - dim), under = over < 1 ? 1 - (1 - alpha) / (1 - over) : 0;
+        SDL_SetRenderDrawBlendMode(art->renderer, SDL_BLENDMODE_BLEND);
+        SDL_SetRenderDrawColor(art->renderer, 232, 234, 240, (Uint8)(under * 255 + 0.5f));
+        SDL_RenderFillRect(art->renderer, &area);
+        alpha = over;
+        dim = 0;
     }
     Uint8 light = (Uint8)((1 - dim) * 255);
     SDL_SetTextureBlendMode(texture, alpha >= 1 ? SDL_BLENDMODE_NONE : SDL_BLENDMODE_BLEND);
@@ -482,16 +537,17 @@ static void art_layer(Art *art, SDL_Texture *texture, const SDL_Surface *picture
     art_layer_part(art, texture, picture, (SDL_Rect){0, top, ART_WIDTH, ART_HEIGHT - top}, dim, alpha);
 }
 
-static void art_backdrop(Art *art, int top, float dim, float alpha) {
-    art_layer(art, art->backdrop, art->wallpaper, top, dim, alpha);
+/* How far a large picture has given way to the pale grey at the bottom of a light page. */
+static float picture_leave(int y) {
+    float t = SDL_clamp((float)(y - 396) / 130, 0, 1);
+    return t * t * (3 - 2 * t);
 }
 
-static void art_quiet(Art *art, int top, float dim, float alpha) {
-    art_layer(art, art->quiet, art->quiet_picture, top, dim, alpha);
-}
-
-/* Nearly black, with a trace of warm light at one corner and of cool light at the other. A little noise hides the steps. */
-static SDL_Surface *art_quiet_picture(void) {
+/*
+ * Nearly black, with a trace of warm light at one corner and of cool light at the other. A little noise hides the steps.
+ * By day it is a pale grey instead.
+ */
+static SDL_Surface *art_quiet_picture(bool day) {
     SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, ART_WIDTH, ART_HEIGHT, 32, SDL_PIXELFORMAT_ARGB8888);
     if (!surface) return NULL;
     Uint32 noise = 2463534242u;
@@ -509,10 +565,58 @@ static SDL_Surface *art_quiet_picture(void) {
             float grain = (float)(noise & 255) / 256.0f, base = 17 - 5 * v;
             Uint32 red = (Uint32)(base + 17 * warm + 2 * cool + grain), green = (Uint32)(base + 0.5f + 13 * warm + 5 * cool + grain),
                    blue = (Uint32)(base + 3.5f + 12 * warm + 11 * cool + grain);
+            if (day) {
+                red = (Uint32)(226 - 12 * v + 14 * warm + 2 * cool + grain);
+                green = (Uint32)(229 - 11 * v + 8 * warm + 6 * cool + grain);
+                blue = (Uint32)(236 - 9 * v + 14 * cool + grain);
+            }
             row[x] = 0xff000000u | red << 16 | green << 8 | blue;
         }
     }
     return surface;
+}
+
+/* The landscape by day: the same light and shade in other colours, which leave to the pale grey of the pages below. */
+static void art_wallpaper_day(SDL_Surface *surface) {
+    for (int y = 0; y < surface->h; ++y) {
+        Uint32 *row = (Uint32 *)((Uint8 *)surface->pixels + y * surface->pitch);
+        float leave = picture_leave(y);
+        for (int x = 0; x < surface->w; ++x) {
+            float light = (float)((row[x] >> 16 & 255) * 2 + (row[x] >> 8 & 255)) / 765.0f;
+            light = powf(light, 0.75f);
+            float r = 56 + 200 * light, g = 76 + 142 * light, b = 114 + 70 * light;
+            row[x] = art_pixel(r + (232 - r) * leave, g + (234 - g) * leave, b + (240 - b) * leave, 1);
+        }
+    }
+}
+
+static bool art_day(Art *art) {
+    if (art->day_wallpaper || art->day_backdrop) return true;
+    SDL_Surface *wallpaper = art_embedded(fos_wallpaper, fos_wallpaper_size), *quiet = art_quiet_picture(true);
+    if (!wallpaper || !quiet) {
+        SDL_FreeSurface(wallpaper);
+        SDL_FreeSurface(quiet);
+        return false;
+    }
+    art_wallpaper_day(wallpaper);
+    if (art->canvas) {
+        art->day_wallpaper = wallpaper;
+        art->day_quiet_picture = quiet;
+        return true;
+    }
+    art->day_backdrop = art_texture(art->renderer, wallpaper);
+    art->day_quiet = art_texture(art->renderer, quiet);
+    return art->day_backdrop && art->day_quiet;
+}
+
+static void art_backdrop(Art *art, int top, float dim, float alpha) {
+    if (theme_light && art_day(art)) art_layer(art, art->day_backdrop, art->day_wallpaper, top, dim, alpha);
+    else art_layer(art, art->backdrop, art->wallpaper, top, dim, alpha);
+}
+
+static void art_quiet(Art *art, int top, float dim, float alpha) {
+    if (theme_light && art_day(art)) art_layer(art, art->day_quiet, art->day_quiet_picture, top, 0, alpha);
+    else art_layer(art, art->quiet, art->quiet_picture, top, dim, alpha);
 }
 
 static bool art_open(Art *art, SDL_Renderer *renderer, SDL_Surface *canvas, float scale) {
@@ -520,7 +624,7 @@ static bool art_open(Art *art, SDL_Renderer *renderer, SDL_Surface *canvas, floa
     art->canvas = canvas;
     art->scale = scale;
     art->wallpaper = art_embedded(fos_wallpaper, fos_wallpaper_size);
-    art->quiet_picture = art_quiet_picture();
+    art->quiet_picture = art_quiet_picture(false);
     if (!art->wallpaper || !art->quiet_picture) return false;
     if (canvas) return true;
     art->backdrop = art_texture(renderer, art->wallpaper);
@@ -534,6 +638,10 @@ static void art_close(Art *art) {
         if (art->sprites[i].texture) SDL_DestroyTexture(art->sprites[i].texture);
     if (art->backdrop) SDL_DestroyTexture(art->backdrop);
     if (art->quiet) SDL_DestroyTexture(art->quiet);
+    if (art->day_backdrop) SDL_DestroyTexture(art->day_backdrop);
+    if (art->day_quiet) SDL_DestroyTexture(art->day_quiet);
+    SDL_FreeSurface(art->day_wallpaper);
+    SDL_FreeSurface(art->day_quiet_picture);
     SDL_FreeSurface(art->wallpaper);
     SDL_FreeSurface(art->quiet_picture);
 }

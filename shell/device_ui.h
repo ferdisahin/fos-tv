@@ -220,10 +220,10 @@ static void margin_apply(const Shell *shell) {
 /* Lines at the very edge, while the edge is being set. */
 static void draw_edges(Shell *shell) {
     if (shell->page != PAGE_SETTINGS || !shell->item_focus || shell->row < 1 || shell->item >= shell->item_count || shell->items[shell->item].id != SET_MARGIN) return;
-    fill(shell->renderer, 0, 0, UI_WIDTH, 3, amber);
-    fill(shell->renderer, 0, UI_HEIGHT - 3, UI_WIDTH, 3, amber);
-    fill(shell->renderer, 0, 0, 3, UI_HEIGHT, amber);
-    fill(shell->renderer, UI_WIDTH - 3, 0, 3, UI_HEIGHT, amber);
+    fill(shell->renderer, 0, 0, UI_WIDTH, 3, theme.amber);
+    fill(shell->renderer, 0, UI_HEIGHT - 3, UI_WIDTH, 3, theme.amber);
+    fill(shell->renderer, 0, 0, 3, UI_HEIGHT, theme.amber);
+    fill(shell->renderer, UI_WIDTH - 3, 0, 3, UI_HEIGHT, theme.amber);
 }
 
 static void build_screen(Shell *shell) {

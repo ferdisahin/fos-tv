@@ -162,13 +162,13 @@ static const Tile *tile_at(const Shell *shell, int index) {
 /* The home page and the page of apps show the same tiles. */
 static void tiles_collect(Shell *shell) {
     static const Tile first[] = {
-        {"", "Kitaplık", ICON_FILM, {250, 140, 52, 255}, {226, 66, 48, 255}, PAGE_FILMS, 0},
-        {"", "Canlı TV", ICON_TV, {74, 134, 250, 255}, {34, 70, 208, 255}, PAGE_TV, 0},
+        {"", "Kitaplık", ICON_FILM, {255, 150, 60, 255}, {240, 92, 44, 255}, PAGE_FILMS, 0},
+        {"", "Canlı TV", ICON_TV, {70, 150, 255, 255}, {30, 98, 240, 255}, PAGE_TV, 0},
     }, own[] = {
-        {"", "Müzik", ICON_NOTE, {252, 84, 108, 255}, {214, 28, 72, 255}, PAGE_MUSIC, 0},
-        {"", "Dosyalar", ICON_FOLDER, {52, 190, 176, 255}, {16, 116, 126, 255}, PAGE_FILES, 0},
-        {"", "Uygulamalar", ICON_STORE, {128, 92, 226, 255}, {78, 46, 166, 255}, PAGE_APPS, 0},
-        {"", "Ayarlar", ICON_GEAR, {132, 134, 146, 255}, {82, 84, 96, 255}, PAGE_SETTINGS, 0},
+        {"", "Müzik", ICON_NOTE, {255, 96, 122, 255}, {242, 40, 80, 255}, PAGE_MUSIC, 0},
+        {"", "Dosyalar", ICON_FOLDER, {60, 206, 184, 255}, {18, 158, 150, 255}, PAGE_FILES, 0},
+        {"", "Uygulamalar", ICON_STORE, {160, 112, 250, 255}, {114, 70, 228, 255}, PAGE_APPS, 0},
+        {"", "Ayarlar", ICON_GEAR, {150, 152, 162, 255}, {104, 106, 118, 255}, PAGE_SETTINGS, 0},
     };
     StoreUi *store = &shell->store;
     store->tile_count = 0;
@@ -931,7 +931,7 @@ static void draw_card(Shell *shell, const AppFacts *app, float x, float y, float
     const StoreUi *store = &shell->store;
     const AppFacts *own = app_find(&store->installed, app->id);
     bool bright = focus > 0.5f;
-    SDL_Color color = bright ? ink : white;
+    SDL_Color color = bright ? ink : theme.strong;
     panel(shell, x, y, CARD_W, CARD_H, 18, focus, 0.012f, 0.85f);
     art_shape(&shell->art, SPRITE_PANEL, x + 14, y + 14, 76, 76, 18, app->top, app->bottom, 0, 1);
     draw_logo(shell, app->logo, app->icon, x + 25, y + 25, 54, plate_ink(app->top), 1);
@@ -943,19 +943,19 @@ static void draw_card(Shell *shell, const AppFacts *app, float x, float y, float
     bool offer = !installing && (!own || update);
     int width = (int)text_width(shell, FONT_SMALL, value) + (offer ? 32 : 8);
     float right = x + CARD_W - 18;
-    SDL_Color plate = bright ? (SDL_Color){32, 32, 38, 255} : (SDL_Color){255, 255, 255, 36};
+    SDL_Color plate = bright ? (SDL_Color){32, 32, 38, 255} : theme.chip;
     if (offer) art_shape(&shell->art, SPRITE_PANEL, right - (float)width, y + 36, width, 32, 16, plate, plate, 0, 1);
-    text(shell, FONT_SMALL, value, right - (float)width / 2, y + 52, 0.5f, 0, offer ? white : bright ? quiet_ink : muted, 1);
+    text(shell, FONT_SMALL, value, right - (float)width / 2, y + 52, 0.5f, 0, offer ? bright ? white : theme.strong : bright ? quiet_ink : theme.muted, 1);
     int room = CARD_W - 108 - width - 34;
     text(shell, FONT_HEAD, app->name, x + 106, y + 28, 0, room, color, 1);
-    paragraph(shell, FONT_SMALL, app->summary, x + 106, y + 54, room, 2, bright ? quiet_ink : soft, 1);
+    paragraph(shell, FONT_SMALL, app->summary, x + 106, y + 54, room, 2, bright ? quiet_ink : theme.soft, 1);
 }
 
 static void draw_apps(Shell *shell) {
     const StoreUi *store = &shell->store;
     float top = -shell->scroll.value;
     int last = 0;
-    text(shell, FONT_HERO, T("Uygulamalar"), PAGE_X - 2, top + 132, 0, 0, white, 1);
+    text(shell, FONT_HERO, T("Uygulamalar"), PAGE_X - 2, top + 132, 0, 0, theme.strong, 1);
     for (int pass = 0; pass < 2; ++pass)
         for (int r = 1; r < shell->row_count; ++r) {
             const Row *row = &shell->rows[r];
@@ -967,10 +967,10 @@ static void draw_apps(Shell *shell) {
             }
         }
     float y = (float)last + top + 82;
-    text(shell, FONT_HEAD, T("Mağaza"), PAGE_X, y, 0, 0, white, 1);
+    text(shell, FONT_HEAD, T("Mağaza"), PAGE_X, y, 0, 0, theme.strong, 1);
     const char *state = store->state == STORE_READING ? T("Mağaza okunuyor…") : store->state == STORE_UNREACHABLE ? T("Mağazaya ulaşılamadı. İnternet bağlantısını kontrol et.") : "";
-    text(shell, FONT_SMALL, state, PAGE_RIGHT, y, 1, 0, muted, 1);
-    if (!store->card_count && store->state == STORE_READY) text(shell, FONT_BODY, T("Mağazada henüz uygulama yok."), PAGE_X, y + 46, 0, 0, soft, 1);
+    text(shell, FONT_SMALL, state, PAGE_RIGHT, y, 1, 0, theme.muted, 1);
+    if (!store->card_count && store->state == STORE_READY) text(shell, FONT_BODY, T("Mağazada henüz uygulama yok."), PAGE_X, y + 46, 0, 0, theme.soft, 1);
 }
 
 static void draw_app_detail(Shell *shell) {
@@ -979,9 +979,9 @@ static void draw_app_detail(Shell *shell) {
     if (!app) return;
     art_shape(&shell->art, SPRITE_PANEL, PAGE_X, 122, 132, 132, 30, app->top, app->bottom, 0, 1);
     draw_logo(shell, app->logo, app->icon, PAGE_X + 18, 140, 96, plate_ink(app->top), 1);
-    text(shell, text_width(shell, FONT_TITLE, app->name) > SIDE_X - PAGE_X - 24 ? FONT_CLOCK : FONT_TITLE, app->name, PAGE_X, 296, 0, SIDE_X - PAGE_X - 24, white, 1);
-    float y = 334 + paragraph(shell, FONT_BODY, app->summary, PAGE_X + 2, 336, SIDE_X - PAGE_X - 40, 6, soft, 1) + 14;
-    paragraph(shell, FONT_SMALL, app->notice, PAGE_X + 2, y, SIDE_X - PAGE_X - 40, 4, muted, 1);
+    text(shell, text_width(shell, FONT_TITLE, app->name) > SIDE_X - PAGE_X - 24 ? FONT_CLOCK : FONT_TITLE, app->name, PAGE_X, 296, 0, SIDE_X - PAGE_X - 24, theme.strong, 1);
+    float y = 334 + paragraph(shell, FONT_BODY, app->summary, PAGE_X + 2, 336, SIDE_X - PAGE_X - 40, 6, theme.soft, 1) + 14;
+    paragraph(shell, FONT_SMALL, app->notice, PAGE_X + 2, y, SIDE_X - PAGE_X - 40, 4, theme.muted, 1);
     draw_items(shell);
 }
 
@@ -994,30 +994,30 @@ static void draw_entry(Shell *shell, const AppEntry *entry, float x, float y, fl
             {{92, 58, 134, 255}, {52, 32, 82, 255}}, {{132, 82, 38, 255}, {80, 46, 22, 255}}, {{62, 68, 88, 255}, {36, 40, 54, 255}},
         };
         const SDL_Color *shade = shades[live_hash(entry->path) % 6];
-        if (focus > 0.01f) art_shape(&shell->art, SPRITE_GLOW, x, y, POSTER_W, FOLDER_H, 16, glow_color, glow_color, grow, focus);
+        if (focus > 0.01f) art_shape(&shell->art, SPRITE_GLOW, x, y, POSTER_W, FOLDER_H, 16, theme.glow, theme.glow, grow, focus);
         art_shape(&shell->art, SPRITE_PANEL, x, y, POSTER_W, FOLDER_H, 16, shade[0], shade[1], grow, 1);
         if (focus > 0.01f) art_shape(&shell->art, SPRITE_RING, x, y, POSTER_W, FOLDER_H, 16, white, white, grow, focus);
         text(shell, FONT_HEAD, entry->title, x + POSTER_W / 2.0f, y + FOLDER_H / 2.0f, 0.5f, POSTER_W - 20, white, 1);
         return;
     }
     Channel station = {.name = entry->title, .group = entry->title, .logo = entry->picture};
-    if (focus > 0.01f) art_shape(&shell->art, SPRITE_GLOW, x, y, POSTER_W, PLATE_H, 16, glow_color, glow_color, grow, focus);
+    if (focus > 0.01f) art_shape(&shell->art, SPRITE_GLOW, x, y, POSTER_W, PLATE_H, 16, theme.glow, theme.glow, grow, focus);
     tv_logo(shell, &station, x, y, POSTER_W, PLATE_H, grow);
     if (focus > 0.01f) art_shape(&shell->art, SPRITE_RING, x, y, POSTER_W, PLATE_H, 16, white, white, grow, focus);
     const ListenUi *listen = &shell->listen;
     if (listening(shell) && listen->app[0] && strcmp(listen->list.entries[listen->at].url, entry->url) == 0) {
         art_shape(&shell->art, SPRITE_PANEL, x + POSTER_W - 38, y + 8, 30, 30, 15, (SDL_Color){20, 20, 24, 220}, (SDL_Color){20, 20, 24, 220}, 0, 1);
-        art_icon(&shell->art, ICON_SPEAKER, x + POSTER_W - 32, y + 14, 18, amber, 1);
+        art_icon(&shell->art, ICON_SPEAKER, x + POSTER_W - 32, y + 14, 18, theme.amber, 1);
     }
-    text(shell, FONT_SMALL, entry->title, x + POSTER_W / 2.0f, y + PLATE_H + 18 + 5 * focus, 0.5f, POSTER_W - 4, focus > 0.5f ? white : soft, 1);
-    text(shell, FONT_SMALL, entry->detail, x + POSTER_W / 2.0f, y + PLATE_H + 38 + 5 * focus, 0.5f, POSTER_W - 4, muted, 1);
+    text(shell, FONT_SMALL, entry->title, x + POSTER_W / 2.0f, y + PLATE_H + 18 + 5 * focus, 0.5f, POSTER_W - 4, focus > 0.5f ? theme.strong : theme.soft, 1);
+    text(shell, FONT_SMALL, entry->detail, x + POSTER_W / 2.0f, y + PLATE_H + 38 + 5 * focus, 0.5f, POSTER_W - 4, theme.muted, 1);
 }
 
 static void draw_app(Shell *shell) {
     const AppPage *page = app_page_now(shell);
     if (!page) return;
     float top = -shell->scroll.value;
-    text(shell, FONT_HERO, page->title, PAGE_X - 2, top + 132, 0, 860, white, 1);
+    text(shell, FONT_HERO, page->title, PAGE_X - 2, top + 132, 0, 860, theme.strong, 1);
     for (int pass = 0; pass < 2; ++pass)
         for (int r = 1; r < shell->row_count; ++r) {
             const Row *row = &shell->rows[r];
@@ -1033,8 +1033,8 @@ static void draw_app(Shell *shell) {
                 const char *detail = page->loading ? "" : page->error ? T("Yeniden denemek için Enter'a bas.") : T("Başka bir ad yazmayı dene.");
                 float focus = page->loading ? 0 : focus_of(shell, r, 0);
                 panel(shell, PAGE_X, y, PAGE_W, 110, 18, focus, 0.008f, 0.8f);
-                text(shell, FONT_HEAD, title, PAGE_X + 36, y + (detail[0] ? 42 : 55), 0, 0, focus > 0.5f ? ink : white, 1);
-                text(shell, FONT_SMALL, detail, PAGE_X + 36, y + 70, 0, 0, focus > 0.5f ? quiet_ink : muted, 1);
+                text(shell, FONT_HEAD, title, PAGE_X + 36, y + (detail[0] ? 42 : 55), 0, 0, focus > 0.5f ? ink : theme.strong, 1);
+                text(shell, FONT_SMALL, detail, PAGE_X + 36, y + 70, 0, 0, focus > 0.5f ? quiet_ink : theme.muted, 1);
                 continue;
             }
             const AppEntry *entries;
@@ -1042,7 +1042,7 @@ static void draw_app(Shell *shell) {
             int count;
             bool shelf = row->kind == ROW_SHELF;
             if (!app_section(shell, shelf ? row->first : 0, &title, &entries, &count)) continue;
-            if (shelf || row->first == 0) text(shell, FONT_HEAD, title, PAGE_X, y - 24, 0, 0, white, 1);
+            if (shelf || row->first == 0) text(shell, FONT_HEAD, title, PAGE_X, y - 24, 0, 0, theme.strong, 1);
             float slide = shelf ? shell->shelf_x[row->first].value : 0;
             for (int order = 0; order <= row->count; ++order) {
                 /* The focused entry comes after the others. */

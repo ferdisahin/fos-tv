@@ -217,26 +217,26 @@ static void draw_listen(Shell *shell) {
         Channel station = {.name = entry->title, .group = entry->title, .logo = entry->picture};
         tv_logo(shell, &station, x, y, LISTEN_PLATE_W, LISTEN_PLATE_H, 0);
     } else {
-        art_shape(&shell->art, SPRITE_PANEL, x, y, LISTEN_PLATE_W, LISTEN_PLATE_H, 20, (SDL_Color){92, 54, 146, 255}, (SDL_Color){46, 28, 82, 255}, 0, 1);
-        art_icon(&shell->art, ICON_NOTE, middle - 36, y + 54, 72, white, 0.9f);
+        art_shape(&shell->art, SPRITE_PANEL, x, y, LISTEN_PLATE_W, LISTEN_PLATE_H, 20, (SDL_Color){255, 96, 122, 255}, (SDL_Color){242, 40, 80, 255}, 0, 1);
+        art_glyph_icon(&shell->art, ICON_NOTE, middle, y + LISTEN_PLATE_H / 2.0f, 96, 0, white, 1);
     }
     const char *title = !listen->app[0] && player->song[0] ? player->song : entry->title;
-    text(shell, text_width(shell, FONT_TITLE, title) > 1000 ? FONT_CLOCK : FONT_TITLE, title, middle, 346, 0.5f, 1000, white, 1);
+    text(shell, text_width(shell, FONT_TITLE, title) > 1000 ? FONT_CLOCK : FONT_TITLE, title, middle, 346, 0.5f, 1000, theme.strong, 1);
     char song[360];
     listen_song(shell, song, sizeof(song));
     if (!listen->app[0]) snprintf(song, sizeof(song), "%s", player->artist);
-    text(shell, FONT_BODY, song[0] ? song : entry->detail, middle, 392, 0.5f, 1000, song[0] ? amber : soft, 1);
+    text(shell, FONT_BODY, song[0] ? song : entry->detail, middle, 392, 0.5f, 1000, song[0] ? theme.amber : theme.soft, 1);
     const char *state = player->failed ? listen->app[0] ? T("Bu yayına şu anda ulaşılamıyor.") : T("Bu dosya çalınamadı.") : listen->retry_at ? T("Yeniden bağlanılıyor…") :
                         player->paused ? T("Duraklatıldı") : !listen->steady || player->buffering ? T("Bağlanıyor…") : "";
-    if (listen->app[0]) text(shell, FONT_SMALL, state[0] ? state : T("CANLI YAYIN"), middle, 430, 0.5f, 0, state[0] ? soft : muted, 1);
+    if (listen->app[0]) text(shell, FONT_SMALL, state[0] ? state : T("CANLI YAYIN"), middle, 430, 0.5f, 0, state[0] ? theme.soft : theme.muted, 1);
     else {
         char from[24], to[24];
         double ratio = player->duration > 0 ? player->position / player->duration : 0;
         format_time(player->position, from, sizeof(from));
         format_time(player->duration, to, sizeof(to));
-        progress(shell, middle - 260, 436, 520, ratio);
-        text(shell, FONT_SMALL, from, middle - 276, 437, 1, 0, muted, 1);
-        text(shell, FONT_SMALL, player->failed ? state : to, middle + 276, 437, 0, 0, muted, 1);
+        progress(shell, middle - 260, 436, 520, ratio, theme.strong);
+        text(shell, FONT_SMALL, from, middle - 276, 437, 1, 0, theme.muted, 1);
+        text(shell, FONT_SMALL, player->failed ? state : to, middle + 276, 437, 0, 0, theme.muted, 1);
     }
     int buttons = listen->app[0] ? 4 : 3;
     x = middle - (float)(buttons * 72 + (buttons - 1) * 18) / 2;
@@ -245,12 +245,12 @@ static void draw_listen(Shell *shell) {
         Icon icon = i == LISTEN_PREVIOUS ? ICON_PREVIOUS : i == LISTEN_NEXT ? ICON_NEXT : i == LISTEN_FAVORITE ? ICON_STAR :
                     player->paused || player->failed ? ICON_PLAY : ICON_PAUSE;
         panel(shell, x, 488, 72, 72, 36, current ? 1 : 0, 0.04f, 1);
-        art_icon(&shell->art, icon, x + 22, 510, 28, star ? current ? (SDL_Color){196, 104, 24, 255} : amber : current ? ink : white, 1);
+        art_icon(&shell->art, icon, x + 22, 510, 28, star ? current ? (SDL_Color){196, 104, 24, 255} : theme.amber : current ? ink : theme.strong, 1);
     }
     const char *names[] = {T("Önceki"), player->paused || player->failed ? T("Çal") : T("Duraklat"), T("Sonraki"),
                            buttons == 4 && app_favorite(shell, listen->app, entry) ? T("Favorilerden Çıkar") : T("Favorilere Ekle")};
-    text(shell, FONT_SMALL, names[listen->button], middle, 586, 0.5f, 0, soft, 1);
-    text(shell, FONT_SMALL, T("Geri tuşuna basınca menüde çalmaya devam eder."), middle, 664, 0.5f, 0, muted, 1);
+    text(shell, FONT_SMALL, names[listen->button], middle, 586, 0.5f, 0, theme.soft, 1);
+    text(shell, FONT_SMALL, T("Geri tuşuna basınca menüde çalmaya devam eder."), middle, 664, 0.5f, 0, theme.muted, 1);
     if (shell->page_ease < 1) art_quiet(&shell->art, 0, quiet_dim(shell), 1 - shell->page_ease);
 }
 

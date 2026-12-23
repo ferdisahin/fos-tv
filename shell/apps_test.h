@@ -39,6 +39,11 @@ static bool apps_test(Shell *shell) {
     APP_TEST(app_read("{\"id\":\"demo\",\"version\":\"1.2.0\",\"format\":1,\"name\":{\"tr\":\"Deneme\",\"en\":\"Demo\"},\"icon\":\"radio\",\"abilities\":[\"browse\",\"check\"],"
         "\"settings\":[{\"id\":\"key\",\"name\":\"Key\",\"secret\":true,\"required\":true,\"limit\":40}]}", &facts));
     APP_TEST(strcmp(facts.name, "Deneme") == 0 && facts.icon == ICON_RADIO && facts.abilities == (APP_BROWSE | APP_CHECK) && facts.field_count == 1 && facts.fields[0].required && facts.fields[0].secret);
+    /* Dull colours become lively and keep their tone. Greys stay. */
+    SDL_Color dull = {168, 72, 28, 255}, grey = {50, 50, 60, 255};
+    app_lively(&dull, 250);
+    app_lively(&grey, 250);
+    APP_TEST(dull.r == 250 && dull.g == 107 && dull.b == 41 && grey.r == 50 && grey.b == 60);
     AppFacts bad;
     /* A logo of two by one pixels: red, then clear. Damaged ones leave the icon. */
     int logo = app_logo("\"cW9pZgAAAAIAAAABBAD+/wAA/wAAAAAAAAAAAAAAAAE\"");

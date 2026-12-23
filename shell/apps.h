@@ -104,6 +104,15 @@ static bool app_text(const char *value, char *output, size_t size) {
     return output[0] != '\0';
 }
 
+/* Lift a colour until its strongest part reaches this. Greys and what is nearly black are meant so. */
+static void app_lively(SDL_Color *color, int most) {
+    int high = SDL_max(color->r, SDL_max(color->g, color->b)), low = SDL_min(color->r, SDL_min(color->g, color->b));
+    if (high >= most || high < 64 || high - low < 40) return;
+    color->r = (Uint8)(color->r * most / high);
+    color->g = (Uint8)(color->g * most / high);
+    color->b = (Uint8)(color->b * most / high);
+}
+
 static bool app_color(const char *value, SDL_Color *color) {
     char text[16];
     unsigned number;
@@ -223,6 +232,11 @@ static bool app_read(const char *data, AppFacts *app) {
     app->top = (SDL_Color){50, 50, 60, 245};
     app->bottom = (SDL_Color){30, 30, 37, 245};
     if (color && app_color(color, &app->top)) app_color(json_next(color), &app->bottom);
+    if (!app->logo) {
+        /* Beside the tiles of FOS TV itself a dull plate looks switched off. A logo has the colours that belong to it. */
+        app_lively(&app->top, 250);
+        app_lively(&app->bottom, 222);
+    }
     for (const char *entry = json_first(json_member(data, "abilities")); entry; entry = json_next(entry)) {
         json_text(entry, value, sizeof(value));
         for (size_t i = 0; i < sizeof(abilities) / sizeof(abilities[0]); ++i) if (strcmp(abilities[i].name, value) == 0) app->abilities |= abilities[i].ability;

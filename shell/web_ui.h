@@ -662,11 +662,11 @@ static void draw_web_site(Shell *shell, const WebSite *site, float x, float y, f
     for (int i = 1; letter[i]; ++i) if (((unsigned char)letter[i] & 0xc0) != 0x80) letter[i] = '\0';
     if (letter[0] >= 'a' && letter[0] <= 'z') letter[0] = (char)(letter[0] - 32);
     float grow = 0.05f * focus;
-    if (focus > 0.01f) art_shape(&shell->art, SPRITE_GLOW, x, y, WEB_TILE_W, 110, 18, glow_color, glow_color, grow, focus);
+    if (focus > 0.01f) art_shape(&shell->art, SPRITE_GLOW, x, y, WEB_TILE_W, 110, 18, theme.glow, theme.glow, grow, focus);
     art_shape(&shell->art, SPRITE_PANEL, x, y, WEB_TILE_W, 110, 18, plate[0], plate[1], grow, 1);
     if (focus > 0.01f) art_shape(&shell->art, SPRITE_RING, x, y, WEB_TILE_W, 110, 18, white, white, grow, focus);
-    text(shell, FONT_HERO, letter, x + WEB_TILE_W / 2.0f, y + 55, 0.5f, 0, white, 1);
-    text(shell, FONT_SMALL, start, x + WEB_TILE_W / 2.0f, y + 134, 0.5f, WEB_TILE_W, focus > 0.5f ? white : soft, 1);
+    text(shell, FONT_HERO, letter, x + WEB_TILE_W / 2.0f, y + 55, 0.5f, 0, theme.strong, 1);
+    text(shell, FONT_SMALL, start, x + WEB_TILE_W / 2.0f, y + 134, 0.5f, WEB_TILE_W, focus > 0.5f ? theme.strong : theme.soft, 1);
 }
 
 static void draw_web_start(Shell *shell) {
@@ -676,13 +676,13 @@ static void draw_web_start(Shell *shell) {
     float below = web->row == 0 ? 0 : web->row == 1 ? 280 + (float)(web->column / WEB_COLUMNS) * 160 + 150 : 254 + (float)lines * 160 + (lines ? 52 : 0) + 74;
     float up = SDL_max(below - (UI_HEIGHT - 16), 0), y = 150 - up;
     art_quiet(&shell->art, 0, quiet_dim(shell), 1);
-    text(shell, FONT_HERO, T("Tarayıcı"), PAGE_X - 2, 84 - up, 0, 0, white, 1);
+    text(shell, FONT_HERO, T("Tarayıcı"), PAGE_X - 2, 84 - up, 0, 0, theme.strong, 1);
     panel(shell, PAGE_X, y, PAGE_W, 64, 32, web->row == 0 ? 1 : 0, 0.01f, 1);
-    art_icon(&shell->art, ICON_SEARCH, PAGE_X + 26, y + 20, 24, web->row == 0 ? ink : white, 1);
-    text(shell, FONT_HEAD, T("Adres yaz ya da ara"), PAGE_X + 68, y + 32, 0, 0, web->row == 0 ? quiet_ink : soft, 1);
+    art_icon(&shell->art, ICON_SEARCH, PAGE_X + 26, y + 20, 24, web->row == 0 ? ink : theme.strong, 1);
+    text(shell, FONT_HEAD, T("Adres yaz ya da ara"), PAGE_X + 68, y + 32, 0, 0, web->row == 0 ? quiet_ink : theme.soft, 1);
     y += 104;
     if (web->site_count) {
-        text(shell, FONT_HEAD, T("Favoriler"), PAGE_X, y, 0, 0, white, 1);
+        text(shell, FONT_HEAD, T("Favoriler"), PAGE_X, y, 0, 0, theme.strong, 1);
         y += 26;
         for (int pass = 0; pass < 2; ++pass)
             for (int i = 0; i < web->site_count; ++i) {
@@ -692,7 +692,7 @@ static void draw_web_start(Shell *shell) {
         y += (float)((web->site_count - 1) / WEB_COLUMNS + 1) * 160 + 26;
     }
     if (web->recent_count) {
-        text(shell, FONT_HEAD, T("Son Gezilenler"), PAGE_X, y, 0, 0, white, 1);
+        text(shell, FONT_HEAD, T("Son Gezilenler"), PAGE_X, y, 0, 0, theme.strong, 1);
         y += 24;
         for (int i = 0; i < web->recent_count; ++i) {
             char host[100];
@@ -700,12 +700,12 @@ static void draw_web_start(Shell *shell) {
             bool current = web->row == 2 && i == web->column;
             web_host(web->recent[i].url, host, sizeof(host));
             panel(shell, x, y, WEB_TILE_W, 64, 14, current ? 1 : 0, 0.03f, 1);
-            text(shell, FONT_BODY, web->recent[i].name, x + 16, y + 23, 0, WEB_TILE_W - 32, current ? ink : white, 1);
-            text(shell, FONT_SMALL, host, x + 16, y + 45, 0, WEB_TILE_W - 32, current ? quiet_ink : muted, 1);
+            text(shell, FONT_BODY, web->recent[i].name, x + 16, y + 23, 0, WEB_TILE_W - 32, current ? ink : theme.strong, 1);
+            text(shell, FONT_SMALL, host, x + 16, y + 45, 0, WEB_TILE_W - 32, current ? quiet_ink : theme.muted, 1);
         }
     }
-    if (web->ended) text(shell, FONT_SMALL, T("Tarayıcı başlatılamadı."), PAGE_RIGHT, 88 - up, 1, 0, amber, 1);
-    else text(shell, FONT_SMALL, T("Menü için OK tuşunu basılı tut"), PAGE_RIGHT, 88 - up, 1, 0, muted, 1);
+    if (web->ended) text(shell, FONT_SMALL, T("Tarayıcı başlatılamadı."), PAGE_RIGHT, 88 - up, 1, 0, theme.amber, 1);
+    else text(shell, FONT_SMALL, T("Menü için OK tuşunu basılı tut"), PAGE_RIGHT, 88 - up, 1, 0, theme.muted, 1);
 }
 
 static void draw_web_film(Shell *shell) {
@@ -717,7 +717,7 @@ static void draw_web_film(Shell *shell) {
         fill(shell->renderer, 0, i * 2, UI_WIDTH, 2, (SDL_Color){0, 0, 0, (Uint8)(186 - i * 3)});
         fill(shell->renderer, 0, UI_HEIGHT - 180 + i * 3, UI_WIDTH, 3, (SDL_Color){0, 0, 0, (Uint8)(i * 215 / 60)});
     }
-    text(shell, FONT_CLOCK, web->title, PAGE_X, 46, 0, 1100, white, 1);
+    text(shell, FONT_CLOCK, web->title, PAGE_X, 46, 0, 1100, theme.strong, 1);
     bool live = film->duration <= 0;
     Icon icon = film->state == WEB_PLAYING || film->state == WEB_WAITING ? ICON_PAUSE : ICON_PLAY;
     art_shape(&shell->art, SPRITE_PANEL, PAGE_X, 628, 52, 52, 26, bright_top, bright_bottom, 0, 1);
@@ -725,13 +725,13 @@ static void draw_web_film(Shell *shell) {
     const float x = PAGE_X + 76;
     const int width = (int)(PAGE_RIGHT - x);
     fill(shell->renderer, (int)x, 640, width, 5, (SDL_Color){255, 255, 255, 70});
-    if (!live) fill(shell->renderer, (int)x, 640, (int)(width * SDL_clamp(film->position / film->duration, 0, 1)), 5, white);
+    if (!live) fill(shell->renderer, (int)x, 640, (int)(width * SDL_clamp(film->position / film->duration, 0, 1)), 5, theme.strong);
     format_time(film->position, value, sizeof(value));
-    text(shell, FONT_BODY, live ? T("CANLI YAYIN") : value, x, 668, 0, 0, live ? amber : white, 1);
+    text(shell, FONT_BODY, live ? T("CANLI YAYIN") : value, x, 668, 0, 0, live ? theme.amber : theme.strong, 1);
     const char *state = film->state == WEB_WAITING ? T("Yükleniyor…") : film->state == WEB_FAILED ? T("Bu video oynatılamadı.") : film->state == WEB_PAUSED ? T("Duraklatıldı") : film->muted ? T("Sessiz") : "";
-    text(shell, FONT_BODY, state, x + (float)width / 2, 668, 0.5f, 0, soft, 1);
+    text(shell, FONT_BODY, state, x + (float)width / 2, 668, 0.5f, 0, theme.soft, 1);
     format_time(film->duration, value, sizeof(value));
-    if (!live) text(shell, FONT_BODY, value, PAGE_RIGHT, 668, 1, 0, soft, 1);
+    if (!live) text(shell, FONT_BODY, value, PAGE_RIGHT, 668, 1, 0, theme.soft, 1);
 }
 
 static void draw_web(Shell *shell) {
@@ -747,12 +747,12 @@ static void draw_web(Shell *shell) {
         art_quiet(&shell->art, 0, quiet_dim(shell), 1);
         web_host(web->url, host, sizeof(host));
         if (web->failed[0] || web->ended) {
-            text(shell, FONT_TITLE, host, UI_WIDTH / 2.0f, 310, 0.5f, 1000, white, 1);
-            text(shell, FONT_BODY, web->failed[0] ? web->failed : T("Tarayıcı kapandı."), UI_WIDTH / 2.0f, 364, 0.5f, 1100, soft, 1);
-            text(shell, FONT_SMALL, T("Yeniden denemek için OK, çıkmak için Geri tuşuna bas."), UI_WIDTH / 2.0f, 408, 0.5f, 0, muted, 1);
+            text(shell, FONT_TITLE, host, UI_WIDTH / 2.0f, 310, 0.5f, 1000, theme.strong, 1);
+            text(shell, FONT_BODY, web->failed[0] ? web->failed : T("Tarayıcı kapandı."), UI_WIDTH / 2.0f, 364, 0.5f, 1100, theme.soft, 1);
+            text(shell, FONT_SMALL, T("Yeniden denemek için OK, çıkmak için Geri tuşuna bas."), UI_WIDTH / 2.0f, 408, 0.5f, 0, theme.muted, 1);
         } else {
-            text(shell, FONT_TITLE, host, UI_WIDTH / 2.0f, 330, 0.5f, 1000, white, 1);
-            text(shell, FONT_BODY, T("Açılıyor…"), UI_WIDTH / 2.0f, 380, 0.5f, 0, soft, 1);
+            text(shell, FONT_TITLE, host, UI_WIDTH / 2.0f, 330, 0.5f, 1000, theme.strong, 1);
+            text(shell, FONT_BODY, T("Açılıyor…"), UI_WIDTH / 2.0f, 380, 0.5f, 0, theme.soft, 1);
         }
     } else SDL_RenderCopy(shell->renderer, web->screen.texture, NULL, &(SDL_Rect){0, 0, UI_WIDTH, UI_HEIGHT});
     if (web->full) {
@@ -761,7 +761,7 @@ static void draw_web(Shell *shell) {
     }
     if (web->load < 100 && !web->failed[0] && !web->ended) {
         fill(shell->renderer, 0, 0, UI_WIDTH, 4, (SDL_Color){0, 0, 0, 90});
-        fill(shell->renderer, 0, 0, UI_WIDTH * SDL_max(web->load, 5) / 100, 4, amber);
+        fill(shell->renderer, 0, 0, UI_WIDTH * SDL_max(web->load, 5) / 100, 4, theme.amber);
     }
     if (!empty && (web->load < 100 || SDL_GetTicks64() < web->bar_until)) {
         static const SDL_Color glass = {20, 20, 26, 232};
@@ -771,13 +771,13 @@ static void draw_web(Shell *shell) {
         int width = SDL_min((int)text_width(shell, FONT_SMALL, label), 460) + 74;
         float x = (UI_WIDTH - (float)width) / 2;
         art_shape(&shell->art, SPRITE_PANEL, x, 18, width, 40, 20, glass, glass, 0, 1);
-        art_icon(&shell->art, web->secure ? ICON_LOCK : ICON_GLOBE, x + 20, 29, 18, web->secure ? white : amber, 1);
-        text(shell, FONT_SMALL, label, x + 50, 38, 0, 460, white, 1);
+        art_icon(&shell->art, web->secure ? ICON_LOCK : ICON_GLOBE, x + 20, 29, 18, web->secure ? theme.strong : theme.amber, 1);
+        text(shell, FONT_SMALL, label, x + 50, 38, 0, 460, theme.strong, 1);
     }
     if (web->mouse && !empty) {
         static const SDL_Color edge = {0, 0, 0, 170};
         art_shape(&shell->art, SPRITE_PANEL, (float)web->x - 13, (float)web->y - 13, 26, 26, 13, edge, edge, 0, 1);
-        art_shape(&shell->art, SPRITE_PANEL, (float)web->x - 10, (float)web->y - 10, 20, 20, 10, white, white, 0, 1);
+        art_shape(&shell->art, SPRITE_PANEL, (float)web->x - 10, (float)web->y - 10, 20, 20, 10, theme.strong, theme.strong, 0, 1);
     }
 }
 

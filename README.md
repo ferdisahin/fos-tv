@@ -8,7 +8,7 @@ FOS TV is an experimental Linux TV operating system, starting with the Raspberry
 
 ## Where things stand
 
-The project is at version **0.9.8**, an early development milestone. The independent BusyBox-based system now boots on a Raspberry Pi 4 from microSD, with a native launcher and local media playback. The interface is available in Turkish, English, German and Chinese.
+The project is at version **0.9.9**, an early development milestone. The independent BusyBox-based system now boots on a Raspberry Pi 4 from microSD, with a native launcher and local media playback. The interface is available in Turkish, English, German and Chinese.
 
 Here is what I have running on the Pi so far.
 
@@ -35,6 +35,7 @@ Here is what I have running on the Pi so far.
 - Wi-Fi setup on the screen: nearby networks, passwords typed on an on-screen keyboard (with a row of Turkish and other letters for names and searches), saved networks and region.
 - Bluetooth setup for speakers, headphones, keyboards and remotes, with a choice of audio output.
 - Bluetooth remotes, such as those of Google TV and Android TV: the first start asks for the two pairing keys and connects the remote by itself. Later ones are added under *Settings > Bluetooth > Add a Remote*. Tried with the remote of a realme TV stick.
+- A dark and a light look, or both by the time of day. Films and their pages stay dark.
 - A screen saver, a sleep timer, time zones, a device name and a settings reset.
 - Automatic, light, and standard performance modes with persistent settings.
 - Real system, memory, temperature, network, and storage information.
@@ -54,7 +55,11 @@ The headless display uses a shared framebuffer. The renderer and the remote disp
 <table>
   <tr>
     <td><img src="docs/screenshots/fos-0.9.7-film.png" alt="Page of the film Sintel with its cast"><br><sub>A film with its director and cast</sub></td>
-    <td><img src="docs/screenshots/fos-0.9.7-store.png" alt="The page of apps with the store"><br><sub>Apps and the store</sub></td>
+    <td><img src="docs/screenshots/fos-0.9.9-store.png" alt="The page of apps with the store"><br><sub>Apps and the store</sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/fos-0.9.9-light-home.png" alt="Home screen with the light look and no films yet"><br><sub>The light look, before any film is added</sub></td>
+    <td><img src="docs/screenshots/fos-0.9.9-light-store.png" alt="Apps and the store with the light look"><br><sub>Apps with the light look</sub></td>
   </tr>
   <tr>
     <td><img src="docs/screenshots/fos-0.9.7-browser.png" alt="Start page of the browser with favourites"><br><sub>Start page of the browser</sub></td>
@@ -82,13 +87,13 @@ The headless display uses a shared framebuffer. The renderer and the remote disp
   </tr>
 </table>
 
-![The settings of FOS TV](docs/screenshots/fos-0.9.7-settings.png)
+![The settings of FOS TV](docs/screenshots/fos-0.9.9-settings.png)
 
 ![The film Sintel playing in FOS TV](docs/screenshots/fos-0.9.7-playback.png)
 
 ![Newly added films below the apps](docs/screenshots/fos-0.9.7-films.png)
 
-The pictures come from FOS TV on a Raspberry Pi 4. Only the pages for Wi-Fi, Bluetooth and the first setup were taken in its ARM64 build container with made-up networks and devices, so that no real ones are published.
+The pictures come from FOS TV on a Raspberry Pi 4. Those with films, radio and live TV are from version 0.9.7, with its older icons. Only the pages for Wi-Fi, Bluetooth and the first setup were taken in its ARM64 build container with made-up networks and devices, so that no real ones are published.
 
 The films are open films of the Blender Foundation under [CC BY](https://creativecommons.org/licenses/by/3.0/): *Sintel* (© Blender Foundation, [durian.blender.org](https://durian.blender.org)), *Big Buck Bunny* ([peach.blender.org](https://peach.blender.org)), *Elephants Dream* ([orange.blender.org](https://orange.blender.org)), *Tears of Steel* ([mango.blender.org](https://mango.blender.org)) and *Cosmos Laundromat* ([gooseberry.blender.org](https://gooseberry.blender.org)).
 

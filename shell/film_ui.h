@@ -492,7 +492,7 @@ static void film_card(Shell *shell, int file, float x, float y, int w, int h, fl
     PictureSlot *slot = film_frame(shell, file);
     float grow = 0.045f * focus;
     SDL_FRect target = {x - w * grow / 2, y - h * grow / 2, w * (1 + grow), h * (1 + grow)};
-    if (focus > 0.01f) art_shape(&shell->art, SPRITE_GLOW, x, y, w, h, 14, glow_color, glow_color, grow, focus);
+    if (focus > 0.01f) art_shape(&shell->art, SPRITE_GLOW, x, y, w, h, 14, theme.glow, theme.glow, grow, focus);
     SDL_Texture *card = film_texture(shell, slot, w, h, 14, true);
     if (card) SDL_RenderCopyF(shell->renderer, card, NULL, &target);
     else film_plate(shell, item->key, work->kind == WORK_SERIES ? ICON_TV : ICON_FILM, x, y, w, h, grow);
@@ -500,7 +500,7 @@ static void film_card(Shell *shell, int file, float x, float y, int w, int h, fl
 
     const ResumePoint *resume = work->count > 1 ? NULL : resume_find(&shell->resume, item->key);
     text(shell, FONT_SMALL, work->name, x + 14, y + h - (resume ? 24 : 18), 0, w - 28, white, 1);
-    if (resume) progress(shell, x + 15, y + h - 12, w - 28, resume->position / resume->duration);
+    if (resume) progress(shell, x + 15, y + h - 12, w - 28, resume->position / resume->duration, white);
 }
 
 /* The poster of a work. Without one, a frame of the video carries the name. */
@@ -513,7 +513,7 @@ static void film_poster(Shell *shell, int index, int file, float x, float y, int
     PictureSlot *slot = film_picture(shell, work->key, PICTURE_POSTER, work->poster);
     bool poster = slot && (slot->surface || !slot->done);
     if (!poster) slot = film_frame(shell, work->first);
-    if (focus > 0.01f) art_shape(&shell->art, SPRITE_GLOW, x, y, w, h, 14, glow_color, glow_color, grow, focus);
+    if (focus > 0.01f) art_shape(&shell->art, SPRITE_GLOW, x, y, w, h, 14, theme.glow, theme.glow, grow, focus);
     SDL_Texture *card = film_texture(shell, slot, w, h, 14, !poster);
     if (card) SDL_RenderCopyF(shell->renderer, card, NULL, &target);
     else film_plate(shell, work->key, work->kind == WORK_SERIES ? ICON_TV : ICON_FILM, x, y, w, h, grow);
@@ -521,17 +521,17 @@ static void film_poster(Shell *shell, int index, int file, float x, float y, int
     if (focus > 0.01f) art_shape(&shell->art, SPRITE_RING, x, y, w, h, 14, white, white, grow, focus);
     const ArchiveFile *item = &shell->film.data->files[file >= 0 ? file : work->first];
     const ResumePoint *resume = file >= 0 || work->count == 1 ? resume_find(&shell->resume, item->key) : NULL;
-    if (resume) progress(shell, x + 14, y + h - 12, w - 28, resume->position / resume->duration);
+    if (resume) progress(shell, x + 14, y + h - 12, w - 28, resume->position / resume->duration, white);
     else if (work->count == 1 && watched_find(&shell->film.watched, shell->film.data->files[work->first].key)) {
         art_shape(&shell->art, SPRITE_PANEL, x + w - 38, y + 10, 28, 28, 14, (SDL_Color){20, 20, 24, 200}, (SDL_Color){20, 20, 24, 200}, 0, 1);
-        art_icon(&shell->art, ICON_CHECK, x + w - 32, y + 16, 16, amber, 1);
+        art_icon(&shell->art, ICON_CHECK, x + w - 32, y + 16, 16, theme.amber, 1);
     }
     if (file >= 0 && focus > 0.01f) {
         /* These start at once, without the page of the film. */
         art_shape(&shell->art, SPRITE_PANEL, x + w / 2.0f - 27, y + h / 2.0f - 27, 54, 54, 27, (SDL_Color){20, 20, 24, 200}, (SDL_Color){20, 20, 24, 200}, 0, focus);
         art_icon(&shell->art, ICON_PLAY, x + w / 2.0f - 12, y + h / 2.0f - 13, 26, white, focus);
     }
-    if (captions) text(shell, FONT_SMALL, work->name, x + w / 2.0f, y + h + 18 + 6 * focus, 0.5f, w - 4, focus > 0.5f ? white : soft, 1);
+    if (captions) text(shell, FONT_SMALL, work->name, x + w / 2.0f, y + h + 18 + 6 * focus, 0.5f, w - 4, focus > 0.5f ? theme.strong : theme.soft, 1);
     if (captions < 2) return;
     char detail[96] = "", span[32];
     if (file >= 0 && resume) {
@@ -540,7 +540,7 @@ static void film_poster(Shell *shell, int index, int file, float x, float y, int
         else snprintf(detail, sizeof(detail), T("%s kaldı"), span);
     } else if (work->kind == WORK_SERIES) snprintf(detail, sizeof(detail), T("%d bölüm"), work->count);
     else if (work->year) snprintf(detail, sizeof(detail), "%d", work->year);
-    text(shell, FONT_SMALL, detail, x + w / 2.0f, y + h + 39 + 6 * focus, 0.5f, w - 4, muted, 1);
+    text(shell, FONT_SMALL, detail, x + w / 2.0f, y + h + 39 + 6 * focus, 0.5f, w - 4, theme.muted, 1);
 }
 
 static int film_action(const Shell *shell, int column) {
@@ -560,7 +560,7 @@ static void draw_episode(Shell *shell, int r, float y) {
     if (y > UI_HEIGHT || y + EPISODE_H < 0) return;
     float focus = focus_of(shell, r, 0);
     bool bright = focus > 0.5f;
-    SDL_Color color = bright ? ink : white, quiet = bright ? quiet_ink : muted;
+    SDL_Color color = bright ? ink : theme.strong, quiet = bright ? quiet_ink : theme.muted;
     panel(shell, PAGE_X, y, PAGE_W, EPISODE_H, 16, focus, 0.006f, 0.55f + 0.45f * focus);
     PictureSlot *slot = film_frame(shell, shell->rows[r].first);
     SDL_Texture *card = film_texture(shell, slot, 121, 68, 10, false);
@@ -582,10 +582,10 @@ static void draw_episode(Shell *shell, int r, float y) {
     bool line = file->overview[0] || resume;
     text(shell, FONT_BODY, name, PAGE_X + 150, y + (line ? 28 : 42), 0, 760, color, 1);
     if (file->overview[0]) text(shell, FONT_SMALL, file->overview, PAGE_X + 150, y + 56, 0, 800, quiet, 1);
-    else if (resume) progress(shell, PAGE_X + 150, y + 56, 400, resume->position / resume->duration);
+    else if (resume) progress(shell, PAGE_X + 150, y + 56, 400, resume->position / resume->duration, color);
     float x = PAGE_RIGHT - 24;
     x -= text(shell, FONT_SMALL, length, x, y + 42, 1, 0, quiet, 1) + 14;
-    if (watched_find(&shell->film.watched, file->key)) art_icon(&shell->art, ICON_CHECK, x - 20, y + 32, 20, bright ? ink : amber, 1);
+    if (watched_find(&shell->film.watched, file->key)) art_icon(&shell->art, ICON_CHECK, x - 20, y + 32, 20, bright ? ink : theme.amber, 1);
 }
 
 /* The name of a button on the page of a film. */
@@ -619,10 +619,10 @@ static void draw_cast(Shell *shell, const Work *work, float y) {
             size_t length = 1;
             while ((name[length] & 0xc0) == 0x80 && length < 4) ++length;
             snprintf(letter, sizeof(letter), "%.*s", (int)length, name);
-            art_shape(&shell->art, SPRITE_PANEL, x, y, FACE_W, FACE_W, FACE_W / 2, (SDL_Color){62, 64, 76, 255}, (SDL_Color){34, 35, 43, 255}, 0, 1);
-            text(shell, FONT_TITLE, letter, x + FACE_W / 2.0f, y + FACE_W / 2.0f, 0.5f, 0, soft, 1);
+            art_shape(&shell->art, SPRITE_PANEL, x, y, FACE_W, FACE_W, FACE_W / 2, theme.track, theme.chosen, 0, 1);
+            text(shell, FONT_TITLE, letter, x + FACE_W / 2.0f, y + FACE_W / 2.0f, 0.5f, 0, theme.soft, 1);
         }
-        text(shell, FONT_SMALL, name, x + FACE_W / 2.0f, y + FACE_W + 20, 0.5f, FACE_STEP - 8, white, 1);
+        text(shell, FONT_SMALL, name, x + FACE_W / 2.0f, y + FACE_W + 20, 0.5f, FACE_STEP - 8, theme.strong, 1);
     }
 }
 
@@ -644,8 +644,8 @@ static void draw_about(Shell *shell, const Work *work, float y) {
     const char *lines[][2] = {{T("Özgün Ad"), work->other}, {work->kind == WORK_SERIES ? T("Klasör") : T("Dosya"), place}, {T("Çözünürlük"), size}, {T("Eklenme"), date}, {T("Bilgi Kaynağı"), from}};
     for (int i = 0; i < COUNT_OF(lines); ++i) {
         if (!lines[i][1][0]) continue;
-        text(shell, FONT_BODY, lines[i][0], PAGE_X, y + 14, 0, 220, muted, 1);
-        text(shell, FONT_BODY, lines[i][1], PAGE_X + 240, y + 14, 0, PAGE_W - 240, white, 1);
+        text(shell, FONT_BODY, lines[i][0], PAGE_X, y + 14, 0, 220, theme.muted, 1);
+        text(shell, FONT_BODY, lines[i][1], PAGE_X + 240, y + 14, 0, PAGE_W - 240, theme.strong, 1);
         y += 34;
     }
 }
@@ -660,22 +660,22 @@ static void draw_detail(Shell *shell) {
         text_fold(work->other, folded[1], sizeof(folded[1]));
         bool other = work->other[0] && strcmp(folded[0], folded[1]) != 0, large = text_width(shell, FONT_HERO, work->name) <= DETAIL_W + 60;
         float y = top + (other ? 122 : 136);
-        text(shell, large ? FONT_HERO : FONT_TITLE, work->name, PAGE_X - 2, y, 0, DETAIL_W + 60, white, fade);
+        text(shell, large ? FONT_HERO : FONT_TITLE, work->name, PAGE_X - 2, y, 0, DETAIL_W + 60, theme.strong, fade);
         y += 46;
         if (other) {
-            text(shell, FONT_BODY, work->other, PAGE_X + 2, y, 0, DETAIL_W, soft, fade);
+            text(shell, FONT_BODY, work->other, PAGE_X + 2, y, 0, DETAIL_W, theme.soft, fade);
             y += 32;
         }
         film_facts(shell, film->work, facts, sizeof(facts));
-        film_details(shell, film->work, facts, PAGE_X + 2, y, DETAIL_W + 60, white, fade);
+        film_details(shell, film->work, facts, PAGE_X + 2, y, DETAIL_W + 60, theme.strong, fade);
         y += 38;
         const char *empty = work->looked || !SDL_AtomicGet(&shell->films.working) ? T("Bu video için özet bulunamadı. Adını düzelterek yeniden arayabilirsin.") : T("Bilgiler aranıyor…");
         int lines = SDL_min((int)((top + DETAIL_ACTIONS - 4 - y) / (font_sizes[FONT_BODY] * 1.4f)), 4);
-        paragraph(shell, FONT_BODY, work->overview[0] ? work->overview : empty, PAGE_X + 2, y, DETAIL_W, lines, work->overview[0] ? summary_color : muted, fade);
+        paragraph(shell, FONT_BODY, work->overview[0] ? work->overview : empty, PAGE_X + 2, y, DETAIL_W, lines, work->overview[0] ? theme.summary : theme.muted, fade);
         if (work->director[0]) {
             float x = PAGE_X + 2;
-            x += text(shell, FONT_BODY, work->kind == WORK_SERIES ? T("Yaratıcı") : T("Yönetmen"), x, top + DETAIL_ACTIONS + 74, 0, 0, amber, fade) + 16;
-            text(shell, FONT_BODY, work->director, x, top + DETAIL_ACTIONS + 74, 0, 800, white, fade);
+            x += text(shell, FONT_BODY, work->kind == WORK_SERIES ? T("Yaratıcı") : T("Yönetmen"), x, top + DETAIL_ACTIONS + 74, 0, 0, theme.amber, fade) + 16;
+            text(shell, FONT_BODY, work->director, x, top + DETAIL_ACTIONS + 74, 0, 800, theme.strong, fade);
         }
     }
     int parts[FILM_TABS], count = film_parts(film, parts), part = film_part(film, parts, count);
@@ -708,8 +708,8 @@ static void draw_detail(Shell *shell) {
                 for (int i = 0; i < count; ++i) {
                     float focus = i == part ? focus_of(shell, r, i) : 0;
                     if (focus > 0.01f) panel(shell, x, y, (int)widths[i], 40, 20, focus, 0, focus);
-                    text(shell, FONT_HEAD, labels[i], x + widths[i] / 2, y + 20, 0.5f, 0, focus > 0.5f ? ink : i == part ? white : muted, 1);
-                    if (i == part && focus <= 0.5f) fill(shell->renderer, (int)x + 18, (int)y + 39, (int)widths[i] - 36, 3, white);
+                    text(shell, FONT_HEAD, labels[i], x + widths[i] / 2, y + 20, 0.5f, 0, focus > 0.5f ? ink : i == part ? theme.strong : theme.muted, 1);
+                    if (i == part && focus <= 0.5f) fill(shell->renderer, (int)x + 18, (int)y + 39, (int)widths[i] - 36, 3, theme.strong);
                     x += widths[i] + 8;
                 }
             } else if (row->kind == ROW_SIMILAR) {
@@ -1077,7 +1077,7 @@ static void draw_panel(Shell *shell) {
         char value[120];
         bool current = i == shell->film.panel_row;
         float ky = y + 22 + 58.0f * i;
-        SDL_Color color = current ? ink : white;
+        SDL_Color color = current ? ink : theme.strong;
         panel(shell, x + 22, ky, 536, 50, 14, current ? 1 : 0, 0, 1);
         art_icon(&shell->art, icons[i], x + 40, ky + 14, 22, color, 1);
         text(shell, FONT_BODY, T(names[i]), x + 76, ky + 25, 0, 0, color, 1);
@@ -1090,7 +1090,7 @@ static void draw_panel(Shell *shell) {
             text(shell, FONT_BODY, "‹", x + 262, ky + 24, 0.5f, 0, quiet_ink, 1);
             text(shell, FONT_BODY, "›", x + 540, ky + 24, 0.5f, 0, quiet_ink, 1);
         }
-        text(shell, FONT_BODY, value, x + 401, ky + 25, 0.5f, 250, current ? ink : soft, 1);
+        text(shell, FONT_BODY, value, x + 401, ky + 25, 0.5f, 250, current ? ink : theme.soft, 1);
     }
 }
 
@@ -1169,11 +1169,11 @@ static void draw_next(Shell *shell) {
     int left = now < shell->film.next_at ? (int)((shell->film.next_at - now + 999) / 1000) : 0;
     art_shape(&shell->art, SPRITE_PANEL, 390, 270, 500, 170, 24, (SDL_Color){34, 34, 42, 246}, (SDL_Color){24, 24, 30, 246}, 0, 1);
     snprintf(value, sizeof(value), T("Sonraki bölüm %d saniye içinde"), left);
-    text(shell, FONT_SMALL, value, 640, 304, 0.5f, 0, soft, 1);
+    text(shell, FONT_SMALL, value, 640, 304, 0.5f, 0, theme.soft, 1);
     film_episode(file, value, sizeof(value));
-    text(shell, FONT_CLOCK, value, 640, 340, 0.5f, 460, white, 1);
-    text(shell, FONT_BODY, file->title, 640, 374, 0.5f, 460, white, 1);
-    text(shell, FONT_SMALL, T("Enter  Şimdi başlat     Esc  Geri"), 640, 412, 0.5f, 0, muted, 1);
+    text(shell, FONT_CLOCK, value, 640, 340, 0.5f, 460, theme.strong, 1);
+    text(shell, FONT_BODY, file->title, 640, 374, 0.5f, 460, theme.strong, 1);
+    text(shell, FONT_SMALL, T("Enter  Şimdi başlat     Esc  Geri"), 640, 412, 0.5f, 0, theme.muted, 1);
 }
 
 /* Folders on the network and typed names */
@@ -1200,9 +1200,9 @@ static void draw_share_form(Shell *shell) {
     static const char *hints[] = {"IP adresi, örneğin 192.168.1.20", "Paylaşılan klasörün adı, örneğin Filmler", "Parolasız paylaşımda boş bırak", "Parolasız paylaşımda boş bırak"};
     ShareForm *form = &shell->share_form;
     const float x = 270, y = 112;
-    art_shape(&shell->art, SPRITE_PANEL, x, y, 740, 486, 24, (SDL_Color){38, 38, 46, 255}, (SDL_Color){26, 26, 32, 255}, 0, 1);
-    text(shell, FONT_CLOCK, form->old[0] && !form->created ? T("Ağ Klasörünü Düzenle") : T("Ağ Klasörü Ekle"), x + 34, y + 42, 0, 660, white, 1);
-    text(shell, FONT_SMALL, T("Bilgisayarında veya NAS cihazında paylaşıma açtığın klasör"), x + 34, y + 72, 0, 660, soft, 1);
+    art_shape(&shell->art, SPRITE_PANEL, x, y, 740, 486, 24, theme.sheet_top, theme.sheet_bottom, 0, 1);
+    text(shell, FONT_CLOCK, form->old[0] && !form->created ? T("Ağ Klasörünü Düzenle") : T("Ağ Klasörü Ekle"), x + 34, y + 42, 0, 660, theme.strong, 1);
+    text(shell, FONT_SMALL, T("Bilgisayarında veya NAS cihazında paylaşıma açtığın klasör"), x + 34, y + 72, 0, 660, theme.soft, 1);
     for (int i = 0; i < 4; ++i) {
         const char *value = share_field(&form->share, i, NULL);
         bool current = form->field == i;
@@ -1213,14 +1213,14 @@ static void draw_share_form(Shell *shell) {
         if (i == 3) for (size_t c = first; c < length; ++c) strcat(shown, "•");
         else snprintf(shown, sizeof(shown), "%s", value + first);
         panel(shell, x + 26, ky, 688, 54, 14, current ? 1 : 0, 0, 1);
-        text(shell, FONT_BODY, T(names[i]), x + 48, ky + 27, 0, 170, current ? ink : white, 1);
-        float width = text(shell, FONT_BODY, shown[0] ? shown : T(hints[i]), x + 220, ky + 27, 0, 480, shown[0] ? (current ? ink : white) : current ? quiet_ink : muted, 1);
+        text(shell, FONT_BODY, T(names[i]), x + 48, ky + 27, 0, 170, current ? ink : theme.strong, 1);
+        float width = text(shell, FONT_BODY, shown[0] ? shown : T(hints[i]), x + 220, ky + 27, 0, 480, shown[0] ? (current ? ink : theme.strong) : current ? quiet_ink : theme.muted, 1);
         if (current) fill(shell->renderer, (int)(x + 222 + (shown[0] ? width : -6)), (int)ky + 15, 2, 24, ink);
     }
-    text(shell, FONT_BODY, form->message, x + 34, y + 366, 0, 672, form->failed ? amber : soft, 1);
+    text(shell, FONT_BODY, form->message, x + 34, y + 366, 0, 672, form->failed ? theme.amber : theme.soft, 1);
     panel(shell, x + 26, y + 394, 688, 54, 14, form->field == 4 ? 1 : 0, 0, 1);
-    text(shell, FONT_BODY, form->waiting ? T("Bağlanıyor…") : T("Bağlan"), x + 370, y + 421, 0.5f, 0, form->field == 4 ? ink : amber, 1);
-    text(shell, FONT_SMALL, T("Enter  Ekran klavyesi     Esc  Vazgeç"), x + 370, y + 468, 0.5f, 0, muted, 1);
+    text(shell, FONT_BODY, form->waiting ? T("Bağlanıyor…") : T("Bağlan"), x + 370, y + 421, 0.5f, 0, form->field == 4 ? ink : theme.amber, 1);
+    text(shell, FONT_SMALL, T("Enter  Ekran klavyesi     Esc  Vazgeç"), x + 370, y + 468, 0.5f, 0, theme.muted, 1);
 }
 
 static void share_form_say(ShareForm *form, const char *message, int field) {
