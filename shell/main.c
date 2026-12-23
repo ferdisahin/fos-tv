@@ -31,6 +31,7 @@
 #include "app_ask.h"
 #include "apps.h"
 #include "shares.h"
+#include "app_screen.h"
 
 #define UI_WIDTH 1280
 #define UI_HEIGHT 720
@@ -206,6 +207,51 @@ typedef struct {
     int height;
     int lines; /* Of a note. */
 } Item;
+
+/* The browser, see web_ui.h. */
+#define WEB_SITES 15
+#define WEB_RECENT 5
+
+typedef struct {
+    char url[600];
+    char name[80];
+} WebSite;
+
+typedef enum { WEB_NO_FILM, WEB_PLAYING, WEB_PAUSED, WEB_WAITING, WEB_ENDED, WEB_FAILED } WebFilmState;
+
+typedef struct {
+    WebFilmState state;
+    double position, duration; /* No duration when it is live. */
+    int width, height;
+    bool muted;
+} WebFilm;
+
+typedef struct {
+    bool open;
+    char app[32];
+    AppScreen screen;
+    bool ended;       /* The engine does not run. */
+    Uint64 started_at;
+    bool on_page;     /* Otherwise the first page of the browser. */
+    int row, column;
+    WebSite sites[WEB_SITES], recent[WEB_RECENT];
+    int site_count, recent_count;
+    char url[600], title[160], failed[200], blocked[120];
+    bool back, secure, ads;
+    bool fresh;       /* Nothing of the new page is in sight yet. */
+    int load, zoom;
+    Uint64 bar_until, blocked_at;
+    WebFilm film;
+    bool full, grown;
+    Uint64 controls_until, pressed_at;
+    bool had_controls, had_bar;
+    bool asking, asking_menu, field_sends;
+    bool mouse;
+    int x, y, speed;
+    SDL_Keycode last_key;
+    Uint64 moved_at, held_at;
+    int held;
+} WebUi;
 
 typedef enum { DIALOG_NONE, DIALOG_LIST, DIALOG_KEYBOARD, DIALOG_FORM } DialogKind;
 
@@ -443,6 +489,7 @@ typedef struct {
     Apps apps;
     Asker asker;
     StoreUi store;
+    WebUi web;
     ListenUi listen;
     Updates updates;
     int updates_version, updates_received;
@@ -635,6 +682,9 @@ static void playback_start(Shell *shell, const char *path, const char *title, bo
 static void note_position(Shell *shell);
 static bool handle_key(Shell *shell, SDL_Keycode key);
 
+static void draw_web(Shell *shell);
+static void web_open(Shell *shell, const char *app);
+static void web_close(Shell *shell);
 static bool listening(const Shell *shell);
 static void listen_stop(Shell *shell);
 
@@ -645,6 +695,7 @@ static void listen_stop(Shell *shell);
 #include "setup.h"
 #include "listen.h"
 #include "subtitle_ui.h"
+#include "web_ui.h"
 #include "apps_ui.h"
 
 static bool controls_visible(Shell *shell);
@@ -653,10 +704,11 @@ static void draw_screen(Shell *shell) {
     if (shell->saver) draw_saver(shell);
     else if (shell->player.active) draw_player(shell);
     else if (shell->setup) draw_setup(shell);
+    else if (shell->web.open) draw_web(shell);
     else if (shell->listen.open) draw_listen(shell);
     else draw_page(shell);
     if (!shell->saver) {
-        if (!shell->player.active && !shell->setup) draw_edges(shell);
+        if (!shell->player.active && !shell->setup && !shell->web.open) draw_edges(shell);
         if (shell->dialog.kind) draw_dialog(shell);
         draw_notice(shell);
     }
@@ -704,7 +756,7 @@ static bool layer_due(Shell *shell) {
 static bool mirror_due(Shell *shell) {
     RemoteDisplay *remote = &shell->remote;
     /* Reading the picture back takes time, so leave more room for a film. */
-    return remote->pending && remote_watched(remote) && SDL_GetTicks64() - remote->copied_at >= (shell->player.active ? 200 : 66);
+    return remote->pending && remote_watched(remote) && SDL_GetTicks64() - remote->copied_at >= (shell->player.active || (shell->web.open && shell->web.full) ? 200 : 66);
 }
 
 /* Draw the picture of the TV once more at the size of the remote display. */
@@ -1090,9 +1142,11 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
     if (key == SDLK_HOME || key == SDLK_AC_HOME) {
         if (shell->player.active) playback_stop(shell);
         shell->listen.open = false;
+        web_close(shell);
         page_open(shell, PAGE_HOME, 1);
         return true;
     }
+    if (shell->web.open) return web_key(shell, key);
     if (!shell->player.active && listening(shell)) {
         if (shell->listen.open) return listen_key(shell, key);
         /* The keys of the remote control also work from the menus. */
@@ -1208,6 +1262,7 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
 static bool hold_key(Shell *shell, SDL_Event *event) {
     StoreUi *store = &shell->store;
     bool down = event->type == SDL_KEYDOWN;
+    if (shell->web.open && is_enter(event->key.keysym.sym)) return web_hold(shell, event);
     if (!is_enter(event->key.keysym.sym)) {
         if (down) store->held = 0;
         return !down;
@@ -1278,8 +1333,11 @@ static int init(Shell *shell, bool self_test, bool remote_mode) {
         SDL_DisplayMode wanted;
         const char *driver = SDL_GetCurrentVideoDriver();
         bool smooth = !self_test && driver && strcmp(driver, "KMSDRM") == 0 && (display_wanted(shell, &wanted) || display_smooth(&wanted));
-        if (smooth) flags = SDL_WINDOW_FULLSCREEN;
-        shell->window = SDL_CreateWindow("FOS TV", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, smooth ? wanted.w : UI_WIDTH, smooth ? wanted.h : UI_HEIGHT, flags);
+        /* The graphics processor without a screen, for tests on a device that has no TV. */
+        bool unseen = driver && strcmp(driver, "offscreen") == 0;
+        if (unseen) wanted = (SDL_DisplayMode){.w = 1920, .h = 1080};
+        if (smooth || unseen) flags = smooth ? SDL_WINDOW_FULLSCREEN : 0;
+        shell->window = SDL_CreateWindow("FOS TV", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, smooth || unseen ? wanted.w : UI_WIDTH, smooth || unseen ? wanted.h : UI_HEIGHT, flags);
         if (!shell->window) return 1;
         if (smooth) {
             if (SDL_SetWindowDisplayMode(shell->window, &wanted) != 0) fprintf(stderr, "FOS_DISPLAY_MODE %s\n", SDL_GetError());
@@ -1290,10 +1348,10 @@ static int init(Shell *shell, bool self_test, bool remote_mode) {
             shell->renderer = SDL_CreateRenderer(shell->window, -1, SDL_RENDERER_SOFTWARE);
         } else {
             /* Films need OpenGL ES, see gpu_video.h. */
-            if (smooth) SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengles2");
+            if (smooth || unseen) SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengles2");
             shell->renderer = SDL_CreateRenderer(shell->window, -1, SDL_RENDERER_ACCELERATED);
 #ifdef FOS_HAVE_GSTREAMER
-            if (shell->renderer && smooth && gpu_video_open(shell->renderer)) screen_video_open(shell->window);
+            if (shell->renderer && (smooth || unseen) && gpu_video_open(shell->renderer) && smooth) screen_video_open(shell->window);
 #endif
             if (!shell->renderer) shell->renderer = SDL_CreateRenderer(shell->window, -1, SDL_RENDERER_SOFTWARE);
         }
@@ -1330,6 +1388,7 @@ static int init(Shell *shell, bool self_test, bool remote_mode) {
 }
 
 static void cleanup(Shell *shell) {
+    web_close(shell);
     cec_stop(&shell->cec);
     remote_keys_stop(&shell->remote_keys);
     sounds_stop(&shell->sounds);
@@ -1663,6 +1722,7 @@ static int audio_test(Shell *shell, const char *path) {
 static bool saver_due(Shell *shell) {
     const Player *player = &shell->player;
     if (player->active && !player->paused && !player->finished && !player->failed) shell->last_input = SDL_GetTicks64();
+    if (web_playing(shell)) shell->last_input = SDL_GetTicks64();
     return !shell->saver && shell->options.saver && SDL_GetTicks64() - shell->last_input >= (Uint64)shell->options.saver * 60000;
 }
 
@@ -1679,6 +1739,7 @@ int main(int argc, char **argv) {
     if (argc == 4 && strcmp(argv[1], "--face") == 0) return poster_main(argv[2], argv[3], PICTURE_FACE);
     if (argc == 2 && strcmp(argv[1], "--shares") == 0) return shares_main();
     if (argc == 4 && strcmp(argv[1], "--app") == 0) return app_main(argv[2], argv[3]);
+    if (argc == 3 && strcmp(argv[1], "--screen") == 0) return screen_main(argv[2]);
     if (argc == 4 && strcmp(argv[1], "--logo") == 0) return logo_main(argv[2], argv[3]);
 
     bool self_test = argc > 1 && strcmp(argv[1], "--self-test") == 0;
@@ -1779,6 +1840,12 @@ int main(int argc, char **argv) {
                 received = SDL_PollEvent(&event) != 0 || ((shell.remote.enabled || shell.remote.mirror) && remote_wait(&shell.remote, &event, 0));
                 waited = !received && player_wait(&shell.player, wait > 15 ? wait : 15);
             }
+            if (shell.web.open && !playing && shell.web.screen.file >= 0 && !shell.saver && wait > 0) {
+                /* The pages of the browser set the pace. */
+                received = SDL_PollEvent(&event) != 0 || ((shell.remote.enabled || shell.remote.mirror) && remote_wait(&shell.remote, &event, 0));
+                if (!received) screen_wait(&shell.web.screen, wait > 15 ? 15 : wait);
+                waited = !received;
+            }
             if (received || waited) {
             } else if (shell.remote.enabled) {
                 received = SDL_PollEvent(&event) != 0;
@@ -1796,6 +1863,7 @@ int main(int argc, char **argv) {
             }
             if (tv_sync(&shell) && shell.page == PAGE_TV) redraw = true;
             if (services_sync(&shell)) redraw = true;
+            if (web_tick(&shell)) redraw = true;
             if (!playing && listen_tick(&shell)) redraw = true;
             if (shell.notice[0] && SDL_GetTicks64() >= shell.notice_until) {
                 shell.notice[0] = '\0';

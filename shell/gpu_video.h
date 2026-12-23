@@ -273,6 +273,63 @@ static bool gpu_video_draw(SDL_Renderer *renderer, SDL_Texture *texture, const G
     return ok;
 }
 
+/* Pictures that another program has drawn, see app_screen.h. */
+static uint32_t gpu_image_format(uint32_t format) {
+    /* SDL trades red and blue when it reads such a texture, so name them the other way round. */
+    static const uint32_t pairs[][2] = {{GST_MAKE_FOURCC('X', 'R', '2', '4'), GST_MAKE_FOURCC('X', 'B', '2', '4')}, {GST_MAKE_FOURCC('A', 'R', '2', '4'), GST_MAKE_FOURCC('A', 'B', '2', '4')}};
+    for (int i = 0; i < 2 && gpu_video.swapped; ++i) for (int k = 0; k < 2; ++k) if (format == pairs[i][k]) return pairs[i][1 - k];
+    return format;
+}
+
+static EGLImageKHR gpu_image_planes(int width, int height, uint32_t format, uint64_t modifier, int planes, const int *files, const uint32_t *offsets, const uint32_t *strides) {
+    static const EGLint names[4][5] = {
+        {EGL_DMA_BUF_PLANE0_FD_EXT, EGL_DMA_BUF_PLANE0_OFFSET_EXT, EGL_DMA_BUF_PLANE0_PITCH_EXT, EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT, EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT},
+        {EGL_DMA_BUF_PLANE1_FD_EXT, EGL_DMA_BUF_PLANE1_OFFSET_EXT, EGL_DMA_BUF_PLANE1_PITCH_EXT, EGL_DMA_BUF_PLANE1_MODIFIER_LO_EXT, EGL_DMA_BUF_PLANE1_MODIFIER_HI_EXT},
+        {EGL_DMA_BUF_PLANE2_FD_EXT, EGL_DMA_BUF_PLANE2_OFFSET_EXT, EGL_DMA_BUF_PLANE2_PITCH_EXT, EGL_DMA_BUF_PLANE2_MODIFIER_LO_EXT, EGL_DMA_BUF_PLANE2_MODIFIER_HI_EXT},
+        {EGL_DMA_BUF_PLANE3_FD_EXT, EGL_DMA_BUF_PLANE3_OFFSET_EXT, EGL_DMA_BUF_PLANE3_PITCH_EXT, EGL_DMA_BUF_PLANE3_MODIFIER_LO_EXT, EGL_DMA_BUF_PLANE3_MODIFIER_HI_EXT},
+    };
+    GpuVideo *gpu = &gpu_video;
+    EGLint list[52] = {EGL_WIDTH, width, EGL_HEIGHT, height, EGL_LINUX_DRM_FOURCC_EXT, (EGLint)gpu_image_format(format)}, n = 6;
+    if (!gpu->ready) return NULL;
+    for (int i = 0; i < planes; ++i) {
+        const EGLint values[5] = {files[i], (EGLint)offsets[i], (EGLint)strides[i], (EGLint)(modifier & 0xffffffffu), (EGLint)(modifier >> 32)};
+        for (int k = 0; k < (modifier == 0x00ffffffffffffffull ? 3 : 5); ++k) {
+            list[n++] = names[i][k];
+            list[n++] = values[k];
+        }
+    }
+    list[n] = EGL_NONE;
+    return gpu->create(gpu->eglGetCurrentDisplay(), EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, NULL, list);
+}
+
+static void gpu_image_free(EGLImageKHR image) {
+    if (gpu_video.ready) gpu_video.destroy(gpu_video.eglGetCurrentDisplay(), image);
+}
+
+/* A texture of SDL that is the picture itself, not a copy of it. A copy of every picture would keep the graphics processor busy. */
+static SDL_Texture *gpu_image_texture(SDL_Renderer *renderer, int width, int height, EGLImageKHR image) {
+    GpuVideo *gpu = &gpu_video;
+    SDL_Texture *texture = gpu->ready ? SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STATIC, width, height) : NULL;
+    if (!texture) return NULL;
+    SDL_RenderFlush(renderer);
+    bool ok = SDL_GL_BindTexture(texture, NULL, NULL) == 0;
+    if (ok) {
+        while (gpu->glGetError() != GL_NO_ERROR) {}
+        gpu->target(GL_TEXTURE_2D, image);
+        ok = gpu->glGetError() == GL_NO_ERROR;
+        SDL_GL_UnbindTexture(texture);
+    }
+    if (ok) return texture;
+    SDL_DestroyTexture(texture);
+    return NULL;
+}
+
+/* Hand over what was drawn so far. The kernel then keeps others from changing its pictures until they are read. */
+static void gpu_flush(SDL_Renderer *renderer) {
+    SDL_RenderFlush(renderer);
+    if (gpu_video.ready) gpu_video.glFlush();
+}
+
 /* Copy the interface, drawn into a texture of SDL, to a buffer that the display shows above the film. */
 static bool gpu_layer_draw(SDL_Renderer *renderer, SDL_Texture *texture, int fd, int width, int height, int pitch, bool hdr) {
     GpuVideo *gpu = &gpu_video;

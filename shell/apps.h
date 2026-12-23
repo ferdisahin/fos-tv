@@ -19,13 +19,13 @@
 #define APPS_AGE 600000
 #define APP_LIMIT 40
 #define APP_FIELDS 4
-#define APP_PACKAGE (24u << 20)
+#define APP_PACKAGE (400u << 20) /* An app that draws its own pictures brings a system. */
 #define APP_MEMBERS 16
 #define APP_ABOUT (256u << 10) /* app.json with a logo */
 #define APP_LOGOS 64
 #define APP_LOGO 256 /* Longest side */
 
-typedef enum { APP_BROWSE = 1, APP_FILMS = 2, APP_SUBTITLES = 4, APP_CHECK = 8 } AppAbility;
+typedef enum { APP_BROWSE = 1, APP_FILMS = 2, APP_SUBTITLES = 4, APP_CHECK = 8, APP_SCREEN = 16 } AppAbility;
 
 typedef struct {
     char id[24];
@@ -205,7 +205,7 @@ static bool app_read(const char *data, AppFacts *app) {
         {"globe", ICON_GLOBE}, {"star", ICON_STAR}, {"play", ICON_PLAY},
     };
     static const struct { const char *name; AppAbility ability; } abilities[] = {
-        {"browse", APP_BROWSE}, {"films", APP_FILMS}, {"subtitles", APP_SUBTITLES}, {"check", APP_CHECK},
+        {"browse", APP_BROWSE}, {"films", APP_FILMS}, {"subtitles", APP_SUBTITLES}, {"check", APP_CHECK}, {"screen", APP_SCREEN},
     };
     char value[40];
     memset(app, 0, sizeof(*app));
@@ -372,7 +372,8 @@ static bool app_place(const AppFacts *offer, const char *data, size_t length) {
     app_erase(fresh);
     app_erase(old);
     bool ok = mkdir(fresh, 0755) == 0 && chmod(fresh, 0755) == 0 && app_unpack(data, length, fresh) && app_describe(fresh, &app) &&
-              strcmp(app.id, offer->id) == 0 && app.number == offer->number && access(program, X_OK) == 0;
+              strcmp(app.id, offer->id) == 0 && app.number == offer->number &&
+              (app.abilities & APP_SCREEN ? snprintf(program, sizeof(program), "%s/system.img", fresh) > 0 && access(program, R_OK) == 0 : access(program, X_OK) == 0);
     if (ok) {
         bool had = rename(place, old) == 0;
         ok = rename(fresh, place) == 0;
@@ -388,18 +389,25 @@ static bool app_place(const AppFacts *offer, const char *data, size_t length) {
     return ok;
 }
 
+/* The same file in a folder of this device. Byte for byte, and only what the owner of this system has put there. */
+static int store_file(const char *url, size_t limit, struct stat *status) {
+    char path[PATH_MAX];
+    const char *name = strrchr(url, '/');
+    if (!name || snprintf(path, sizeof(path), "%s%s", update_setting("FOS_STORE_DIR", "/var/lib/fos/store"), name) >= (int)sizeof(path)) return -1;
+    int source = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (source < 0) return -1;
+    if (fstat(source, status) == 0 && S_ISREG(status->st_mode) && status->st_uid == geteuid() && status->st_size > 0 && (size_t)status->st_size <= limit) return source;
+    close(source);
+    return -1;
+}
+
 /* From the web, or from a folder of this device that has the same files. That is for trying apps that are not published. */
 static Download store_get(const char *url, size_t limit, int seconds) {
-    char path[PATH_MAX];
     Download file = request_send("GET", url, NULL, NULL, limit, seconds);
-    const char *name = strrchr(url, '/');
-    if (file.status == 200 || !name || snprintf(path, sizeof(path), "%s%s", update_setting("FOS_STORE_DIR", "/var/lib/fos/store"), name) >= (int)sizeof(path)) return file;
-    /* Byte for byte, and only what the owner of this system has put there. */
     struct stat status;
-    int source = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    int source = file.status == 200 ? -1 : store_file(url, limit, &status);
     char *data = NULL;
-    if (source >= 0 && fstat(source, &status) == 0 && S_ISREG(status.st_mode) && status.st_uid == geteuid() && status.st_size > 0 &&
-        (size_t)status.st_size <= limit && (data = malloc((size_t)status.st_size + 1))) {
+    if (source >= 0 && (data = malloc((size_t)status.st_size + 1))) {
         size_t length = 0;
         ssize_t count;
         while (length < (size_t)status.st_size && (count = read(source, data + length, (size_t)status.st_size - length)) > 0) length += (size_t)count;
@@ -418,16 +426,35 @@ static InstallState app_install(Apps *apps, const AppFacts *offer) {
     struct statvfs space;
     if (offer->format > APPS_FORMAT || !apps_root(root, sizeof(root)) || statvfs(root, &space) != 0 ||
         (unsigned long long)space.f_bavail * space.f_frsize < (unsigned long long)offer->size * 2 + (4 << 20)) return INSTALL_FAILED;
+    char path[PATH_MAX + 16];
+    snprintf(path, sizeof(path), "%s/.download", root);
+    unlink(path);
+    int file = open(path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (file < 0) return INSTALL_FAILED;
+    unlink(path); /* It goes away with the last use, whatever happens. */
     SDL_AtomicSet(&apps->received, 0);
     request_received = &apps->received;
-    Download file = store_get(offer->url, APP_PACKAGE, 600);
+    request_file = file;
+    Download answer = request_send("GET", offer->url, NULL, NULL, (size_t)offer->size, 3600);
+    request_file = -1;
     request_received = NULL;
-    InstallState state = INSTALL_UNREACHABLE;
-    if (file.status == 200) {
-        state = INSTALL_DAMAGED;
-        if ((long)file.length == offer->size && update_digest(file.data, file.length, offer->digest)) state = app_place(offer, file.data, file.length) ? INSTALL_DONE : INSTALL_FAILED;
+    free(answer.data);
+    struct stat status;
+    if (answer.status != 200) {
+        close(file);
+        file = store_file(offer->url, (size_t)offer->size, &status);
     }
-    free(file.data);
+    InstallState state = INSTALL_UNREACHABLE;
+    if (file >= 0) {
+        state = INSTALL_DAMAGED;
+        size_t size = (size_t)offer->size;
+        char *data = fstat(file, &status) == 0 && status.st_size == offer->size ? mmap(NULL, size, PROT_READ, MAP_PRIVATE, file, 0) : MAP_FAILED;
+        if (data != MAP_FAILED) {
+            if (update_digest(data, size, offer->digest)) state = app_place(offer, data, size) ? INSTALL_DONE : INSTALL_FAILED;
+            munmap(data, size);
+        }
+        close(file);
+    }
     fprintf(stderr, "FOS_APP_INSTALL id=%s version=%s result=%d\n", offer->id, offer->version, state);
     return state;
 }

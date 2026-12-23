@@ -15,7 +15,7 @@ The program runs under a user of its own, without any rights, and with limits fo
 | `name`, `summary`, `notice` | A text, or an object with `tr`, `en`, `de` and `zh` |
 | `icon`, `colors` | `radio`, `film`, `music`, `tv`, `subtitles`, `server`, `globe`, `star` or `play`, and two colours for the tile |
 | `logo` | Made by `make-app.py` from a `logo.png` beside `app.json` (up to 256 pixels, transparent). Without it the icon is shown |
-| `abilities` | `browse` (pages), `films` (details of films), `subtitles`, `check` (try the settings) |
+| `abilities` | `browse` (pages), `films` (details of films), `subtitles`, `check` (try the settings), `screen` (draws its own pictures, see below) |
 | `settings` | Up to four fields with `id`, `name`, `hint`, `secret`, `required` and `limit` |
 
 ## Questions
@@ -34,6 +34,14 @@ The question is the first argument. The input is a JSON object with `language`, 
 Kinds that FOS does not know are left out, so an app can use later ones. Only `http` and `https` addresses are accepted.
 
 `sdk/fos_app.h` has the frame of a program in C, with requests over HTTPS and JSON. The [radio app](https://github.com/ferdisahin/fos-app-radio) is a complete example.
+
+## Apps that draw
+
+An app with the ability `screen`, such as the [browser](https://github.com/ferdisahin/fos-app-browser), keeps running and draws its own pictures. Its package has a `system.img` (squashfs, zstd) instead of `app`: a small system of its own with everything the program needs, and the program at `/usr/bin/fos-screen`. FOS mounts it without unpacking it.
+
+The program sees nothing but that image, a private folder at `/data`, the graphics processor and the video decoder. It has its own user, processes and temporary files, and reaches neither the files of the device nor the remote control, the screen or the sound output. It does have the network. It hands over finished pictures and sound through sockets, and FOS puts its menus above them. `sdk/fos_screen.h` describes the packets. The words that FOS and the program exchange belong to the browser for now, so a second app of this kind needs some work in the interface as well.
+
+A package can have up to 400 MB. It is stored on the data partition and removed completely with the app.
 
 ## The store
 

@@ -178,9 +178,9 @@ static void tiles_collect(Shell *shell) {
         if (i == store->installed.count) for (int j = 0; j < COUNT_OF(own); ++j) store->tiles[store->tile_count++] = own[j];
         if (i == 2 * store->installed.count) break;
         const AppFacts *app = &store->installed.items[i % store->installed.count];
-        if (!(app->abilities & APP_BROWSE) != (i >= store->installed.count) || !app_enabled(app->id)) continue;
+        if (!(app->abilities & (APP_BROWSE | APP_SCREEN)) != (i >= store->installed.count) || !app_enabled(app->id)) continue;
         Tile *tile = &store->tiles[store->tile_count++];
-        *tile = (Tile){"", "", app->icon, app->top, app->bottom, app->abilities & APP_BROWSE ? PAGE_APP : PAGE_APPS, app->logo};
+        *tile = (Tile){"", "", app->icon, app->top, app->bottom, app->abilities & (APP_BROWSE | APP_SCREEN) ? PAGE_APP : PAGE_APPS, app->logo};
         strcpy(tile->id, app->id);
         SDL_strlcpy(tile->name, app->name, sizeof(tile->name));
     }
@@ -272,7 +272,7 @@ static void build_app(Shell *shell) {
     }
     if (app) {
         bool on = app_enabled(app->id);
-        if ((app->abilities & APP_BROWSE) && on) item_add(shell, ITEM_ACTION, SET_APP_OPEN, ICON_PLAY, T("Aç"), NULL);
+        if ((app->abilities & (APP_BROWSE | APP_SCREEN)) && on) item_add(shell, ITEM_ACTION, SET_APP_OPEN, ICON_PLAY, T("Aç"), NULL);
         item_add(shell, ITEM_TOGGLE, SET_APP_ON, ICON_CHECK, T("Etkin"), NULL)->on = on;
         if (app->field_count) item_add(shell, ITEM_SECTION, 0, 0, T("Ayarlar"), NULL);
         bool missing = false;
@@ -373,6 +373,7 @@ static void app_remove(Shell *shell, const char *id) {
     struct dirent *entry;
     snprintf(prefix, sizeof(prefix), "app.%s.", id);
     if (strcmp(shell->listen.app, id) == 0) listen_stop(shell);
+    if (strcmp(shell->web.app, id) == 0) web_close(shell);
     apps_remove(&shell->apps, id);
     DIR *settings = settings_directory(directory, sizeof(directory), false) ? opendir(directory) : NULL;
     while (settings && (entry = readdir(settings))) if (strncmp(entry->d_name, prefix, strlen(prefix)) == 0) setting_forget(entry->d_name);
@@ -385,6 +386,7 @@ static void subtitle_wait(Shell *shell, const char *title);
 static void tile_accept(Shell *shell, const Dialog *done);
 
 static void app_accept(Shell *shell, const Dialog *done) {
+    if (done->id >= SET_WEB_MENU && done->id <= SET_WEB_CLEAR) web_accept(shell, done);
     if (done->id == SET_TILE_MENU || done->id == SET_TILE_REMOVE) tile_accept(shell, done);
     if (done->id == SET_APP_REMOVE && done->selected == 1) app_remove(shell, shell->store.detail);
     if (done->id == SET_SUBTITLE_WAIT) subtitle_cancel(shell);
@@ -400,6 +402,10 @@ static void app_accept(Shell *shell, const Dialog *done) {
 static void app_typed(Shell *shell, int id, const char *typed, uint64_t subject) {
     const AppFacts *app = app_find(&shell->store.installed, shell->store.detail);
     char name[80];
+    if (id >= SET_WEB_MENU && id <= SET_WEB_CLEAR) {
+        web_typed(shell, id, typed);
+        return;
+    }
     if (id == SET_APP_SEARCH) {
         if (typed[0]) app_search(shell, typed);
         return;
@@ -657,6 +663,10 @@ static void app_run_open(Shell *shell, const char *id) {
     StoreUi *store = &shell->store;
     const AppFacts *app = app_find(&store->installed, id);
     if (!app) return;
+    if (app->abilities & APP_SCREEN) {
+        web_open(shell, app->id);
+        return;
+    }
     app_leave(shell);
     store->from_page = shell->page == PAGE_APPS ? PAGE_APPS : PAGE_HOME;
     store->from_row = shell->row;

@@ -21,6 +21,7 @@ enum {
     SET_LIVE_SEARCH, SET_LIVE_CHANNEL, SET_LIVE_VIEW, SET_LIVE_LISTS, SET_LIVE_SOURCE, SET_LIVE_FILE, SET_LIVE_ADDRESS, SET_LIVE_GUIDE,
     SET_FILM_SEARCH, SET_FILM_NAME, SET_SHARE_ADDRESS, SET_SHARE_FOLDER, SET_SHARE_USER, SET_SHARE_PASSWORD, SET_SHARE, SET_SHARE_FORM, SET_WEB, SET_SOUNDS, SET_MATCH,
     SET_APP_INSTALL, SET_APP_OPEN, SET_APP_ON, SET_APP_FIELD, SET_APP_REMOVE, SET_APP_SEARCH, SET_TILE_MENU, SET_TILE_REMOVE, SET_SUBTITLE_WAIT, SET_SUBTITLE_PICK,
+    SET_WEB_MENU, SET_WEB_ADDRESS, SET_WEB_FIELD, SET_WEB_CHOICE, SET_WEB_CONFIRM, SET_WEB_CLEAR,
     SET_USB, SET_DISPLAY, SET_DISPLAY_KEEP, SET_MARGIN, SET_UPDATE, SET_UPDATE_BACK
 };
 
@@ -1096,14 +1097,17 @@ static void keyboard_accept(Shell *shell) {
 
 static void keyboard_type(Dialog *dialog, const char *value) {
     size_t length = strlen(dialog->input);
+    bool web = dialog->id == SET_WEB_ADDRESS || dialog->id == SET_WEB_FIELD;
     for (; *value; ++value)
-        if (*value >= 32 && *value < 127 && (int)length < dialog->limit) dialog->input[length++] = *value;
+        if (((*value >= 32 && *value < 127) || ((unsigned char)*value >= 128 && web)) && (int)length < dialog->limit) dialog->input[length++] = *value;
     dialog->input[length] = '\0';
 }
 
 static void keyboard_erase(Dialog *dialog) {
     size_t length = strlen(dialog->input);
-    if (length) dialog->input[length - 1] = '\0';
+    /* A letter can have several bytes. */
+    while (length && ((unsigned char)dialog->input[--length] & 0xc0) == 0x80) {}
+    dialog->input[length] = '\0';
 }
 
 static bool keyboard_key(Shell *shell, SDL_Keycode key) {

@@ -14,6 +14,7 @@ Here is what I have running on the Pi so far.
 
 - A home screen that belongs to the picture: a film fills the screen, the apps sit on one glass shelf, and the page bar only appears when the focus goes up to it. Rows of posters follow below.
 - Apps from a store. They are separate programs that run without rights, and can be switched off, updated or removed. The first three are Radio, TMDB and OpenSubtitles.
+- A web browser for the remote control, as an app: films from web pages fill the screen with one key, and pop-up windows stay closed.
 - Internet radio and music that keep playing while you move through the menus.
 - A page for each film with its director, cast and similar titles from your library.
 - A first setup on the screen: a Bluetooth remote, language, internet, time zone and a last page, all with a remote. It can be opened again from the settings.
@@ -188,6 +189,7 @@ Shared folders are added under *Settings > Storage > Add Network Folder*, with t
 
 *Uygulamalar* on the home screen opens the store. Nothing is built in: each app is a small program with a repository and releases of its own, and is only on the device after you install it. Installed apps appear as tiles on the home screen. Hold OK on a tile, or press Menu, to move, open or remove it. [docs/apps.md](docs/apps.md) explains how they work and how to write one.
 
+- **Browser** opens web pages with the arrow keys and OK. A film on a page fills the screen when it starts, and the remote pauses and seeks it. Hold OK for the menu with the address, a pointer, favourites and text size. It uses WPE WebKit in a system of its own, apart from the files of the device. Services with copy protection, such as Netflix or Disney+, do not play in it.
 - **Radio** plays internet stations from the free directory at [radio-browser.info](https://www.radio-browser.info), by country, genre or name. The menu key adds a favourite.
 - **TMDB** gives posters, wide pictures, summaries, ratings, casts and episode names, and is asked before Wikipedia and TVmaze. It needs your own free API key from your themoviedb.org account (*Settings > API*), which is stored on the device only. Details are renewed after five months, because TMDB does not allow keeping them longer than six. This product uses the TMDB API but is not endorsed or certified by TMDB.
 - **OpenSubtitles** finds subtitles for a film or episode with *Altyazı Bul* on its page, or from the subtitle panel while it plays. A few downloads a day work without an account, and more after signing in with your own OpenSubtitles.com account. Searching sends the title, year and a checksum of the video file. Subtitles provided by [OpenSubtitles.com](https://opensubtitles.com). The service requires one key per application, which whoever builds the app puts into `private/key`. Without one, the app says that it is not active.

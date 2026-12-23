@@ -28,6 +28,9 @@ static GCancellable *request_cancel;
 /* Counts the bytes of a long download for the thread that set it. */
 static _Thread_local SDL_atomic_t *request_received;
 
+/* When it is set, an answer that says its length goes into this file instead of the memory. The result has no data then. */
+static _Thread_local int request_file = -1;
+
 /* Before the first thread that sends requests. */
 static void request_open(void) {
 #ifdef FOS_HAVE_GSTREAMER
@@ -144,7 +147,8 @@ static Download request_once(const char *method, const char *url, const char *he
     g_string_free(text, TRUE);
 
     GInputStream *input = g_io_stream_get_input_stream(G_IO_STREAM(connection));
-    size_t capacity = 32768, used = 0, start = 0;
+    size_t capacity = 32768, used = 0, start = 0, filed = 0;
+    bool filing = false;
     long long expected = -1;
     char *data = malloc(capacity), value[64];
     bool chunked = false, whole = false;
@@ -162,7 +166,7 @@ static Download request_once(const char *method, const char *url, const char *he
             break;
         }
         used += (size_t)count;
-        if (request_received) SDL_AtomicSet(request_received, (int)used);
+        if (request_received) SDL_AtomicSet(request_received, (int)(filed + used));
         data[used] = '\0';
         if (!start) {
             char *end = strstr(data, "\r\n\r\n");
@@ -176,12 +180,34 @@ static Download request_once(const char *method, const char *url, const char *he
             chunked = request_header(data, "Transfer-Encoding", value, sizeof(value)) && strcasecmp(value, "chunked") == 0;
             if (!chunked && request_header(data, "Content-Length", value, sizeof(value))) expected = atoll(value);
             if (result.status == 204 || result.status == 304) expected = 0;
+            filing = request_file >= 0 && result.status == 200;
+            if (filing && (expected < 0 || (unsigned long long)expected > limit)) break;
+        }
+        if (filing) {
+            size_t part = SDL_min(used - start, (size_t)expected - filed), done = 0;
+            while (done < part) {
+                ssize_t written = write(request_file, data + start + done, part - done);
+                if (written < 0 && errno == EINTR) continue;
+                if (written <= 0) break;
+                done += (size_t)written;
+            }
+            if (done < part) break;
+            filed += part;
+            used = start; /* The head stays, so that the offsets do. */
+            whole = filed == (size_t)expected;
+            continue;
         }
         whole = chunked ? used >= start + 5 && memcmp(data + used - 2, "\r\n", 2) == 0 && request_whole(data + start, used - start)
                         : expected >= 0 && used - start >= (size_t)expected;
     }
     g_io_stream_close(G_IO_STREAM(connection), NULL, NULL);
     g_object_unref(connection);
+    if (filing) {
+        free(data);
+        if (!whole) result.status = 0;
+        result.length = whole ? filed : 0;
+        return result;
+    }
     size_t length = whole ? used - start : 0;
     if (whole && expected >= 0) length = (size_t)expected;
     if (whole) memmove(data, data + start, length);
