@@ -4,7 +4,7 @@ I started FOS because I wanted a TV system that could run on inexpensive hardwar
 
 FOS TV is an experimental Linux TV operating system, starting with the Raspberry Pi 4. The shell is written in C with SDL2, and GStreamer handles media playback.
 
-![FOS TV home screen with made-up films](docs/screenshots/fos-0.9.5-home.png)
+![FOS TV home screen with made-up films](docs/screenshots/fos-0.9.6-home.png)
 
 ## Where things stand
 
@@ -12,17 +12,17 @@ The project is at version **0.9.6**, an early development milestone. The indepen
 
 Here is what I have running on the Pi so far.
 
-- A full-screen launcher: a film picture that fills the screen, large tiles for apps, and rows of posters, driven by a keyboard or remote.
+- A home screen that belongs to the picture: a film fills the screen, the apps sit on one glass shelf, and the page bar only appears when the focus goes up to it. Rows of posters follow below.
 - Apps from a store. They are separate programs that run without rights, and can be switched off, updated or removed. The first three are Radio, TMDB and OpenSubtitles.
 - Internet radio and music that keep playing while you move through the menus.
 - A page for each film with its director, cast and similar titles from your library.
-- A first setup on the screen: language, internet, time zone and a last page, all with a remote. It can be opened again from the settings.
+- A first setup on the screen: a Bluetooth remote, language, internet, time zone and a last page, all with a remote. It can be opened again from the settings.
 - Rows of posters for new and unfinished films. The background changes to a picture of the film or series under the focus.
 - Updates from the settings, with a checked download and an automatic return to the last version when the new one does not run.
 - A choice of display mode, and a free edge for TVs that cut off the picture.
 - USB drives shown with their own names, a message when they come and go, and a safe way to remove them.
 - Film summaries in the language of the interface, where Wikipedia has them, and otherwise in English or Turkish.
-- A sliding film area on the home screen: a wide picture of the film, its year, length and genre, with buttons to watch it or read more.
+- Several films take turns on the home screen. Going up from the shelf shows the summary, with buttons to watch the film or read more.
 - A film archive built from local, USB and network videos, with posters, summaries, search, and series sorted into seasons and episodes.
 - 4K, 10-bit and HDR10 films in HEVC, decoded by the Pi's video hardware and shown without copying the pictures. HDR reaches a TV that supports it, and is converted for others.
 - Dolby Digital, Dolby Digital Plus, DTS and TrueHD sound, played as stereo.
@@ -32,9 +32,8 @@ Here is what I have running on the Pi so far.
 - Live TV from M3U lists, with groups, search, favourites, logos, a programme guide and automatic reconnection.
 - A complete settings section: network, Bluetooth, sound, display, general, storage, system and power.
 - Wi-Fi setup on the screen: nearby networks, passwords typed on an on-screen keyboard, saved networks and region.
-- A home screen that belongs to the picture: the film fills the screen, the apps sit on one glass shelf, and the page bar only appears when the focus goes up to it.
 - Bluetooth setup for speakers, headphones, keyboards and remotes, with a choice of audio output.
-- Bluetooth remotes, such as those of Google TV and Android TV: the first start asks for the two pairing keys and connects the remote by itself. Later ones are added under Settings > Bluetooth.
+- Bluetooth remotes, such as those of Google TV and Android TV: the first start asks for the two pairing keys and connects the remote by itself. Later ones are added under *Settings > Bluetooth > Add a Remote*. Tried with the remote of a realme TV stick.
 - A screen saver, a sleep timer, time zones, a device name and a settings reset.
 - Automatic, light, and standard performance modes with persistent settings.
 - Real system, memory, temperature, network, and storage information.
@@ -46,6 +45,7 @@ Here is what I have running on the Pi so far.
 - Output at 1080 lines and 60 Hz on a TV, with pictures shown at the moment they are due. Optionally the TV switches to the frame rate of the film.
 - A film pauses while the TV drops the connection, for example when it changes its input, and continues after it.
 - Sounds for keys in the menus, which can be switched off.
+- A logo instead of text while the system starts. On the Pi here the home screen appears about 6 seconds after Linux starts, with the films of the last time, and Wi-Fi is ready after about 7.
 - Persistent volume, automatic network time synchronization, read-only USB media mounting and authenticated remote runtime updates.
 
 The headless display uses a shared framebuffer. The renderer and the remote display server are separate processes, which means I can restart the shell after changing the code without closing the Mac's live connection.
@@ -53,7 +53,7 @@ The headless display uses a shared framebuffer. The renderer and the remote disp
 <table>
   <tr>
     <td><img src="docs/screenshots/fos-0.9.5-film.png" alt="Page of a film with its cast"><br><sub>A film with its cast, shown with made-up names and drawn pictures</sub></td>
-    <td><img src="docs/screenshots/fos-0.9.5-store.png" alt="The page of apps with the store"><br><sub>Apps and the store</sub></td>
+    <td><img src="docs/screenshots/fos-0.9.6-store.png" alt="The page of apps with the store"><br><sub>Apps and the store</sub></td>
   </tr>
   <tr>
     <td><img src="docs/screenshots/fos-0.9.5-radio.png" alt="Rows of radio stations"><br><sub>Radio, shown with made-up stations</sub></td>
@@ -69,10 +69,11 @@ The headless display uses a shared framebuffer. The renderer and the remote disp
   </tr>
   <tr>
     <td><img src="docs/screenshots/fos-0.6-keyboard.png" alt="On-screen keyboard for a Wi-Fi password"><br><sub>On-screen keyboard</sub></td>
-    <td><img src="docs/screenshots/fos-0.6-bluetooth.png" alt="Bluetooth settings on FOS TV"><br><sub>Bluetooth settings, shown with made-up devices</sub></td>
+    <td><img src="docs/screenshots/fos-0.9.6-bluetooth.png" alt="Bluetooth settings on FOS TV"><br><sub>Bluetooth settings, shown with made-up devices</sub></td>
   </tr>
   <tr>
-    <td colspan="2"><img src="docs/screenshots/fos-0.9.2-setup.png" alt="Choosing a network during the first setup"><br><sub>First setup, with made-up networks</sub></td>
+    <td><img src="docs/screenshots/fos-0.9.6-remote.png" alt="Pairing a remote at the first start"><br><sub>First start: pairing the remote</sub></td>
+    <td><img src="docs/screenshots/fos-0.9.2-setup.png" alt="Choosing a network during the first setup"><br><sub>First setup, with made-up networks</sub></td>
   </tr>
 </table>
 
@@ -220,7 +221,7 @@ The wallpaper and the fonts are embedded in the shell, so an update or rollback 
 
 ## Install the image
 
-A ready image for the Raspberry Pi 4 is on the [releases page](https://github.com/ferdisahin/fos-tv/releases). Write `fos-tv-<version>-rpi4.img.xz` to a microSD card of 2 GB or more, for example with Raspberry Pi Imager (*Use custom*, no customisation). **This erases the card.** Connect the TV and a keyboard or USB remote, then switch on. From version 0.9.6 the data partition grows to the size of the card on the first start. The first setup asks for the language, Wi-Fi and time zone (from version 0.9.2; older images set up Wi-Fi under *Ayarlar > Ağ*).
+A ready image for the Raspberry Pi 4 is on the [releases page](https://github.com/ferdisahin/fos-tv/releases). Write `fos-tv-<version>-rpi4.img.xz` to a microSD card of 2 GB or more, for example with Raspberry Pi Imager (*Use custom*, no customisation). **This erases the card.** Connect the TV and switch on. From version 0.9.6 the first screen pairs a Bluetooth remote; a keyboard or USB remote works too. From version 0.9.6 the data partition grows to the size of the card on the first start. The first setup asks for the language, Wi-Fi and time zone (from version 0.9.2; older images set up Wi-Fi under *Ayarlar > Ağ*).
 
 The image contains no accounts with passwords, networks or keys. SSH and the remote display stay off until you supply your own key, as described in `fos/README.txt` on the boot partition.
 
@@ -228,7 +229,7 @@ The image contains no accounts with passwords, networks or keys. SSH and the rem
 
 From version 0.9.4 on, *Ayarlar > Sistem > Güncellemeleri Denetle* looks for a newer [release](https://github.com/ferdisahin/fos-tv/releases) and installs it. FOS only looks when you ask. The download comes from GitHub over HTTPS and must match the SHA-256 that GitHub lists for it; packages are not signed separately. If the new version ends three times in a row soon after it starts, the last one returns by itself. *Önceki Sürüme Dön* does the same by hand. Settings and files are kept. Older versions need the image.
 
-For a release `v<version>`, attach the package that `tools/make-update.sh` makes from a staging directory. It must contain every runtime file that changed since 0.9.4. For 0.9.6 these are `usr/bin/fos-shell`, `usr/bin/fos-storage`, `usr/lib/fos/streaming/fos-grow`, `usr/lib/fos/streaming/fos-splash`, `usr/bin/fos-session`, `usr/bin/fos-network`, `etc/init.d/rcS`, `usr/bin/fos-remote-server` and `usr/lib/fos/streaming/gstreamer/libgsticydemux.so`.
+For a release `v<version>`, attach the package that `tools/make-update.sh` makes from a staging directory. It must contain every runtime file that changed since 0.9.4. For 0.9.6 these are `usr/bin/fos-shell`, `usr/bin/fos-storage`, `usr/lib/fos/streaming/fos-grow`, `usr/lib/fos/streaming/fos-splash`, `usr/bin/fos-session`, `usr/bin/fos-network`, `usr/lib/fos/bluetooth/bluetoothd.conf`, `etc/init.d/rcS`, `usr/bin/fos-remote-server` and `usr/lib/fos/streaming/gstreamer/libgsticydemux.so`.
 
 ## Build an image
 
@@ -246,9 +247,9 @@ The resulting image is `/path/to/output/images/sdcard.img`. A separate media-ena
 
 - Check HDR colours and live TV by eye on a physical TV.
 - Measure complete cold-boot time from power-on and validate physical HDMI audio and CEC key reception.
-- Verify Wi-Fi association and Bluetooth pairing with real networks and devices. Scanning works on the Pi; joining and pairing have only been tested against simulated services.
+- Try Bluetooth speakers and more remotes. One real remote works; the pairing page of the first start has only been tested against a simulated service.
 - Verify USB drives by hand on the Pi. Mounting and removal have only been tested with a disk image.
-- Then add a music library and control from a phone.
+- Then add more apps, a music library and control from a phone.
 - Refine storage, recovery and application isolation.
 
 FOS is still in development. The focus right now is getting the fundamentals right on the Pi before expanding to more hardware.
