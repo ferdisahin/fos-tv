@@ -10,7 +10,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
-#define FOS_VERSION "0.9.2"
+#define FOS_VERSION "0.9.3"
 
 #include "languages.h"
 #include "system.h"
@@ -27,13 +27,15 @@
 #include "live.h"
 #include "archive.h"
 #include "subtitles.h"
+#include "opensubtitles.h"
 #include "shares.h"
 
 #define UI_WIDTH 1280
 #define UI_HEIGHT 720
 #define TEXT_CACHE_SIZE 160
 #define FILE_ROWS 7
-#define SETTINGS_COUNT 8
+#define SETTINGS_COUNT 9
+#define SETTINGS_STEP 52
 #define ITEM_LIMIT 96
 #define DIALOG_OPTIONS 16
 #define ROW_LIMIT 1400
@@ -140,6 +142,12 @@ typedef struct {
     int panel_row;
     Uint64 next_at;
     Uint64 decide_until;
+    /* Subtitles from the web */
+    SubtitleWish wish;
+    SubtitleOffer offers[OFFER_LIMIT];
+    int offer_count;
+    int asked; /* Number of the wish that is waited for, or 0. */
+    bool held; /* The film was paused for the list. */
 } FilmUi;
 
 typedef struct {
@@ -178,6 +186,7 @@ typedef struct {
     char title[128];
     char text[160];
     bool large;
+    bool broad; /* For long options. */
     /* List */
     char options[DIALOG_OPTIONS][100];
     char values[DIALOG_OPTIONS][24];
@@ -226,6 +235,12 @@ typedef struct {
     int zone;
     char name[48];
     char speaker[24];
+    /* Add-ons */
+    int tmdb;
+    int opensubtitles;
+    char tmdb_key[TMDB_KEY];
+    char subtitle_user[64];
+    char subtitle_password[128];
 } Options;
 
 typedef struct {
@@ -298,6 +313,9 @@ typedef struct {
 
     Films films;
     FilmUi film;
+    Addons addons;
+    int addons_version;
+    int tmdb_state;
     Shares shares;
     ShareForm share_form;
     ResumeList resume;
@@ -444,6 +462,7 @@ static bool handle_key(Shell *shell, SDL_Keycode key);
 
 #include "live_ui.h"
 #include "film_ui.h"
+#include "addons_ui.h"
 #include "hero.h"
 #include "setup.h"
 
@@ -772,7 +791,7 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
         dialog_confirm(shell, SET_POWEROFF, T("Cihaz kapatılsın mı?"), "", T("Kapat"));
         return true;
     }
-    if (shell->dialog.kind && !shell->player.active) {
+    if (shell->dialog.kind && (!shell->player.active || shell->dialog.id == SET_SUBTITLE_WAIT || shell->dialog.id == SET_SUBTITLE_PICK)) {
         bool typing = shell->dialog.kind == DIALOG_KEYBOARD || shell->dialog.kind == DIALOG_FORM;
         if (typing || (key != SDLK_HOME && key != SDLK_AC_HOME)) return dialog_key(shell, key);
         dialog_key(shell, SDLK_ESCAPE);
@@ -992,6 +1011,8 @@ static void cleanup(Shell *shell) {
     wifi_stop(&shell->wifi);
     bluetooth_stop(&shell->bluetooth);
     player_stop(&shell->player);
+    request_close();
+    addons_stop(&shell->addons);
     films_stop(&shell->films);
     film_free(shell);
     for (int i = 0; i < TEXT_CACHE_SIZE; ++i)
@@ -1063,6 +1084,7 @@ static bool language_test(void) {
     return failed || strcmp(T("Ayarlar"), "Ayarlar") != 0;
 }
 #include "film_test.h"
+#include "addons_test.h"
 
 static int core_test(Shell *shell) {
     char directory[] = "/tmp/fos-core-test-XXXXXX";
@@ -1140,6 +1162,7 @@ static int core_test(Shell *shell) {
     unlink(generation_path);
 
     if (language_test()) result = test_failed(__LINE__);
+    if (addons_test(shell)) result = test_failed(__LINE__);
     /* Page order and focus: up to the bar, across to the settings, down into them. */
     if (shell->page != PAGE_HOME || shell->row != 1) result = test_failed(__LINE__);
     handle_key(shell, SDLK_UP);
@@ -1350,7 +1373,16 @@ int main(int argc, char **argv) {
     watched_load(&shell.film.watched);
     shell.film.size = settings_number("subtitle_size", 1, 0, COUNT_OF(subtitle_sizes) - 1);
     SDL_AtomicSet(&shell.films.web, shell.options.web);
+    request_open();
+    /* The key of TMDB comes before the first lookup. */
+    if (shell.options.tmdb == ADDON_ON && tmdb_key_valid(shell.options.tmdb_key)) {
+        strcpy(shell.films.tmdb_key, shell.options.tmdb_key);
+        SDL_AtomicSet(&shell.films.tmdb, 1);
+    }
     if (!films_start(&shell.films)) fprintf(stderr, "FOS_ARCHIVE_UNAVAILABLE\n");
+    if (!addons_start(&shell.addons, &shell.films)) fprintf(stderr, "FOS_ADDONS_UNAVAILABLE\n");
+    addons_apply(&shell);
+    if (shell.options.tmdb == ADDON_ON && shell.options.tmdb_key[0]) addons_check(&shell.addons);
     shares_open(&shell.shares);
     tv_favorites_load(&shell);
     shell.tv.section = shell.tv.favorite_count ? TV_SECTION_FAVORITES : TV_SECTION_ALL;

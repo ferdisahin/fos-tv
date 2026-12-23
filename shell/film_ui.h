@@ -12,8 +12,8 @@
 #define EPISODE_H 84
 #define NEXT_EPISODE_MS 8000
 
-enum { ACTION_PLAY, ACTION_RESTART, ACTION_WATCHED, ACTION_NAME };
-enum { PANEL_TEXT, PANEL_SOUND, PANEL_SIZE, PANEL_DELAY, PANEL_VOLUME, PANEL_COUNT };
+enum { ACTION_PLAY, ACTION_RESTART, ACTION_WATCHED, ACTION_SUBTITLE, ACTION_NAME, ACTION_COUNT };
+enum { PANEL_TEXT, PANEL_SOUND, PANEL_SIZE, PANEL_DELAY, PANEL_VOLUME, PANEL_FIND, PANEL_COUNT };
 
 static const int subtitle_sizes[] = {26, 32, 40, 50};
 static const char *subtitle_size_names[] = {"Küçük", "Normal", "Büyük", "Çok Büyük"};
@@ -56,6 +56,17 @@ static SDL_Texture *film_texture(Shell *shell, PictureSlot *slot, int w, int h, 
     slot->widths[at] = w;
     slot->shaded[at] = shaded;
     return slot->cards[at];
+}
+
+/* Drop a picture that has changed, so that it is asked for again. */
+static void film_repaint(Shell *shell, uint64_t key) {
+    for (int i = 0; i < FILM_SLOTS; ++i) {
+        PictureSlot *slot = &shell->film.slots[i];
+        if (slot->key != key || slot->kind != PICTURE_POSTER) continue;
+        SDL_FreeSurface(slot->surface);
+        for (int c = 0; c < 2; ++c) if (slot->cards[c]) SDL_DestroyTexture(slot->cards[c]);
+        memset(slot, 0, sizeof(*slot));
+    }
 }
 
 static PictureSlot *film_frame(Shell *shell, int file) {
@@ -146,13 +157,28 @@ static int film_target(const Shell *shell, int index) {
     return last < 0 || last + 1 >= work->first + work->count ? work->first : last + 1;
 }
 
+static bool subtitles_offered(const Shell *shell);
+static void subtitle_search(Shell *shell, int file);
+
+/* The buttons of a film: two depend on where the viewer is and on the add-ons. */
+static int film_actions(const Shell *shell, int *actions) {
+    const FilmUi *film = &shell->film;
+    int target = film_target(shell, film->work), count = 0;
+    actions[count++] = ACTION_PLAY;
+    if (target >= 0 && resume_find(&shell->resume, film->data->files[target].key)) actions[count++] = ACTION_RESTART;
+    actions[count++] = ACTION_WATCHED;
+    if (target >= 0 && subtitles_offered(shell)) actions[count++] = ACTION_SUBTITLE;
+    actions[count++] = ACTION_NAME;
+    return count;
+}
+
 /* Rows of the film page. Included in the layout of ui.h. */
 static void film_layout(Shell *shell) {
     FilmUi *film = &shell->film;
     if (film->open) {
         const Work *work = &film->data->works[film->work];
-        add_row(shell, ROW_ACTIONS, film_target(shell, film->work) >= 0 && resume_find(&shell->resume, film->data->files[film_target(shell, film->work)].key) ? 4 : 3,
-                420, 44, 0);
+        int actions[ACTION_COUNT];
+        add_row(shell, ROW_ACTIONS, film_actions(shell, actions), 420, 44, 0);
         int y = 506;
         if (work->kind != WORK_SERIES && work->count < 2) return;
         if (film->season_count > 1) {
@@ -206,6 +232,8 @@ static bool films_sync(Shell *shell) {
         } else SDL_FreeSurface(result->surface);
     }
     shell->films.result_count = 0;
+    for (int i = 0; i < shell->films.repainted_count; ++i) film_repaint(shell, shell->films.repainted[i]);
+    shell->films.repainted_count = 0;
     SDL_CondBroadcast(shell->films.condition);
     SDL_UnlockMutex(shell->films.mutex);
     if (!archive) return true;
@@ -337,8 +365,9 @@ static void film_source(const char *source, char *value, size_t size) {
         return;
     }
     const char *from = source + sizeof(lead) - 1;
-    bool known = strncmp(from, wiki, sizeof(wiki) - 1) == 0;
-    snprintf(value, size, "%s%s%s", T("Kaynak: "), known ? T("Vikipedi") : "", from + (known ? sizeof(wiki) - 1 : 0));
+    const char *known = strstr(from, wiki);
+    if (known) snprintf(value, size, "%s%.*s%s%s", T("Kaynak: "), (int)(known - from), from, T(wiki), known + sizeof(wiki) - 1);
+    else snprintf(value, size, "%s%s", T("Kaynak: "), from);
 }
 
 static void film_plate(Shell *shell, uint64_t key, Icon icon, float x, float y, int w, int h, float grow) {
@@ -449,8 +478,8 @@ static void film_scene(Shell *shell) {
 }
 
 static int film_action(const Shell *shell, int column) {
-    const Row *row = &shell->rows[1];
-    return row->count == 4 ? column : column ? column + 1 : 0;
+    int actions[ACTION_COUNT], count = film_actions(shell, actions);
+    return actions[column < count ? column : count - 1];
 }
 
 static bool film_seen(const Shell *shell) {
@@ -493,6 +522,23 @@ static void draw_episode(Shell *shell, int r, float y) {
     if (watched_find(&shell->film.watched, file->key)) art_icon(&shell->art, ICON_CHECK, x - 20, y + 32, 20, bright ? ink : amber, 1);
 }
 
+/* The name of a button on the page of a film. */
+static Icon film_label(const Shell *shell, int column, char *label, size_t size) {
+    const FilmUi *film = &shell->film;
+    Icon icon = ICON_PLAY;
+    int target = film_target(shell, film->work), action = film_action(shell, column);
+    const ArchiveFile *file = &film->data->files[target];
+    if (action == ACTION_PLAY) {
+        const char *verb = film_action(shell, 1) == ACTION_RESTART ? T("Devam Et") : T("İzle");
+        if (file->episode) snprintf(label, size, T("S%d B%d  %s"), file->season, file->episode, verb);
+        else snprintf(label, size, "%s", verb);
+    } else if (action == ACTION_RESTART) snprintf(label, size, T("Baştan")), icon = ICON_RESTART;
+    else if (action == ACTION_WATCHED) snprintf(label, size, film_seen(shell) ? T("İzlenmedi Yap") : T("İzlendi Yap")), icon = ICON_CHECK;
+    else if (action == ACTION_SUBTITLE) snprintf(label, size, T("Altyazı Bul")), icon = ICON_SEARCH;
+    else snprintf(label, size, T("Adı Düzelt")), icon = ICON_KEYBOARD;
+    return icon;
+}
+
 static void draw_detail(Shell *shell) {
     FilmUi *film = &shell->film;
     const Work *work = &film->data->works[film->work];
@@ -524,20 +570,27 @@ static void draw_detail(Shell *shell) {
             const Row *row = &shell->rows[r];
             float y = row->y - shell->scroll.value;
             if (row->kind == ROW_ACTIONS) {
-                float x = DETAIL_TEXT_X;
+                char label[80];
+                float x = DETAIL_TEXT_X, total = -14;
                 for (int i = 0; i < row->count; ++i) {
-                    char label[80];
-                    Icon icon = ICON_PLAY;
-                    int target = film_target(shell, film->work), action = film_action(shell, i);
-                    const ArchiveFile *file = &film->data->files[target];
-                    if (action == ACTION_PLAY) {
-                        const char *verb = row->count == 4 ? T("Devam Et") : T("İzle");
-                        if (file->episode) snprintf(label, sizeof(label), T("S%d B%d  %s"), file->season, file->episode, verb);
-                        else snprintf(label, sizeof(label), "%s", verb);
-                    } else if (action == ACTION_RESTART) snprintf(label, sizeof(label), T("Baştan")), icon = ICON_RESTART;
-                    else if (action == ACTION_WATCHED) snprintf(label, sizeof(label), film_seen(shell) ? T("İzlenmedi Yap") : T("İzlendi Yap")), icon = ICON_CHECK;
-                    else snprintf(label, sizeof(label), T("Adı Düzelt")), icon = ICON_KEYBOARD;
-                    x += button(shell, icon, label, x, y, focus_of(shell, r, i), 1) + 14;
+                    film_label(shell, i, label, sizeof(label));
+                    total += text_width(shell, FONT_HEAD, label) + 90;
+                }
+                /* Five long names, as in German, only fit in smaller letters. */
+                bool small = total > PAGE_RIGHT - DETAIL_TEXT_X;
+                for (int i = 0; i < row->count; ++i) {
+                    Icon icon = film_label(shell, i, label, sizeof(label));
+                    float focus = focus_of(shell, r, i);
+                    if (!small) {
+                        x += button(shell, icon, label, x, y, focus, 1) + 14;
+                        continue;
+                    }
+                    int width = (int)text_width(shell, FONT_BODY, label) + 58;
+                    SDL_Color color = focus > 0.5f ? ink : white;
+                    panel(shell, x, y, width, 44, 22, focus, 0.03f, 1);
+                    art_icon(&shell->art, icon, x + 16, y + 12, 20, color, 1);
+                    text(shell, FONT_BODY, label, x + 42, y + 22, 0, 0, color, 1);
+                    x += width + 10;
                 }
             } else if (row->kind == ROW_SEASONS) {
                 float x = PAGE_X;
@@ -627,7 +680,8 @@ static bool film_activate(Shell *shell) {
     }
     int action = film_action(shell, column);
     if (action == ACTION_PLAY || action == ACTION_RESTART) return film_play(shell, film_target(shell, film->work), action == ACTION_RESTART);
-    if (action == ACTION_WATCHED) {
+    if (action == ACTION_SUBTITLE) subtitle_search(shell, film_target(shell, film->work));
+    else if (action == ACTION_WATCHED) {
         bool seen = !film_seen(shell);
         for (int i = work->first; i < work->first + work->count; ++i) {
             uint64_t key = film->data->files[i].key;
@@ -689,7 +743,8 @@ static void track_label(const char *language, const char *title, const char *fal
 static void film_begin(Shell *shell, const char *path) {
     FilmUi *film = &shell->film;
     subtitle_reset(shell);
-    film->file_count = subtitles_find(path, film->files);
+    film->file_count = subtitles_kept(shell->playing_key, film->files, subtitles_find(path, film->files));
+    film->held = false;
     film->choice = -1;
     film->decided = film->panel = false;
     film->decide_until = 0;
@@ -878,12 +933,18 @@ static void panel_value(const Shell *shell, int row, char *value, size_t size) {
     else snprintf(value, size, T("%%%d"), shell->volume);
 }
 
+/* Subtitles can be looked for when the film is in the archive. */
+static int panel_rows(const Shell *shell) {
+    return subtitles_offered(shell) && film_find(shell, shell->playing_key) >= 0 ? PANEL_COUNT : PANEL_FIND;
+}
+
 static void draw_panel(Shell *shell) {
-    static const char *names[PANEL_COUNT] = {"Altyazı", "Ses Dili", "Altyazı Boyutu", "Altyazı Zamanı", "Ses Düzeyi"};
-    static const Icon icons[PANEL_COUNT] = {ICON_LIST, ICON_SPEAKER, ICON_KEYBOARD, ICON_CLOCK, ICON_SPEAKER};
+    const int rows = panel_rows(shell);
+    static const char *names[PANEL_COUNT] = {"Altyazı", "Ses Dili", "Altyazı Boyutu", "Altyazı Zamanı", "Ses Düzeyi", "İnternetten Altyazı Bul"};
+    static const Icon icons[PANEL_COUNT] = {ICON_LIST, ICON_SPEAKER, ICON_KEYBOARD, ICON_CLOCK, ICON_SPEAKER, ICON_SEARCH};
     const float x = 350, y = 104;
-    art_shape(&shell->art, SPRITE_PANEL, x, y, 580, PANEL_COUNT * 58 + 38, 24, (SDL_Color){34, 34, 42, 246}, (SDL_Color){24, 24, 30, 246}, 0, 1);
-    for (int i = 0; i < PANEL_COUNT; ++i) {
+    art_shape(&shell->art, SPRITE_PANEL, x, y, 580, rows * 58 + 38, 24, (SDL_Color){34, 34, 42, 246}, (SDL_Color){24, 24, 30, 246}, 0, 1);
+    for (int i = 0; i < rows; ++i) {
         char value[120];
         bool current = i == shell->film.panel_row;
         float ky = y + 22 + 58.0f * i;
@@ -891,6 +952,10 @@ static void draw_panel(Shell *shell) {
         panel(shell, x + 22, ky, 536, 50, 14, current ? 1 : 0, 0, 1);
         art_icon(&shell->art, icons[i], x + 40, ky + 14, 22, color, 1);
         text(shell, FONT_BODY, T(names[i]), x + 76, ky + 25, 0, 0, color, 1);
+        if (i == PANEL_FIND) {
+            art_icon(&shell->art, ICON_CHEVRON, x + 524, ky + 17, 16, color, 1);
+            continue;
+        }
         panel_value(shell, i, value, sizeof(value));
         if (current) {
             text(shell, FONT_BODY, "‹", x + 262, ky + 24, 0.5f, 0, quiet_ink, 1);
@@ -903,8 +968,10 @@ static void draw_panel(Shell *shell) {
 static bool panel_key(Shell *shell, SDL_Keycode key) {
     FilmUi *film = &shell->film;
     Player *player = &shell->player;
-    if (key == SDLK_UP) film->panel_row = (film->panel_row + PANEL_COUNT - 1) % PANEL_COUNT;
-    else if (key == SDLK_DOWN) film->panel_row = (film->panel_row + 1) % PANEL_COUNT;
+    if (key == SDLK_UP) film->panel_row = (film->panel_row + panel_rows(shell) - 1) % panel_rows(shell);
+    else if (key == SDLK_DOWN) film->panel_row = (film->panel_row + 1) % panel_rows(shell);
+    else if (film->panel_row == PANEL_FIND && (is_enter(key) || key == SDLK_RIGHT)) subtitle_search(shell, film_find(shell, shell->playing_key));
+    else if (film->panel_row == PANEL_FIND && key == SDLK_LEFT) return false;
     else if (key == SDLK_LEFT || key == SDLK_RIGHT) {
         int step = key == SDLK_LEFT ? -1 : 1;
         if (film->panel_row == PANEL_TEXT) {
@@ -1186,13 +1253,7 @@ static void film_typed(Shell *shell, int id, const char *value, uint64_t subject
                 snprintf(path + used, sizeof(path) - used, "/%016llx", (unsigned long long)subject);
                 unlink(path);
             }
-            for (int i = 0; i < FILM_SLOTS; ++i) {
-                PictureSlot *slot = &shell->film.slots[i];
-                if (slot->key != subject || slot->kind != PICTURE_POSTER) continue;
-                SDL_FreeSurface(slot->surface);
-                for (int c = 0; c < 2; ++c) if (slot->cards[c]) SDL_DestroyTexture(slot->cards[c]);
-                memset(slot, 0, sizeof(*slot));
-            }
+            film_repaint(shell, subject);
             films_reload(&shell->films);
             notice(shell, shell->options.web ? T("Bilgiler yeniden aranıyor…") : T("Ad kaydedildi."));
         } else notice(shell, T("Ad kaydedilemedi."));

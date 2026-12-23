@@ -301,7 +301,7 @@ static float dim_target(const Shell *shell) {
 
 static float list_target(const Shell *shell) {
     if (shell->page == PAGE_TV) return FILE_TOP + (float)FILE_STEP * (shell->tv.selected - shell->tv.scroll);
-    return shell->page == PAGE_SETTINGS ? 236.0f + 58 * shell->settings_tab :
+    return shell->page == PAGE_SETTINGS ? 236.0f + SETTINGS_STEP * shell->settings_tab :
            FILE_TOP + (float)FILE_STEP * (shell->library.selected - shell->library.scroll);
 }
 

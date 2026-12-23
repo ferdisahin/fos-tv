@@ -8,12 +8,13 @@ FOS TV is an experimental Linux TV operating system, starting with the Raspberry
 
 ## Where things stand
 
-The project is at version **0.9.2**, an early development milestone. The independent BusyBox-based system now boots on a Raspberry Pi 4 from microSD, with a native launcher and local media playback. The interface is available in Turkish, English, German and Chinese.
+The project is at version **0.9.3**, an early development milestone. The independent BusyBox-based system now boots on a Raspberry Pi 4 from microSD, with a native launcher and local media playback. The interface is available in Turkish, English, German and Chinese.
 
 Here is what I have running on the Pi so far.
 
 - A full-screen launcher with a tab bar, app shortcuts and rows of cards, driven by a keyboard or remote.
 - A first setup on the screen: language, internet, time zone and a last page, all with a remote. It can be opened again from the settings.
+- Add-ons that can be switched off or removed: details and posters from TMDB, and subtitles from OpenSubtitles.
 - Film summaries in the language of the interface, where Wikipedia has them, and otherwise in English or Turkish.
 - A sliding film area on the home screen: a large frame of the film, its poster, year, length, genre and summary, with buttons to watch it or read more.
 - A film archive built from local, USB and network videos, with posters, summaries, search, and series sorted into seasons and episodes.
@@ -64,7 +65,7 @@ The headless display uses a shared framebuffer. The renderer and the remote disp
   </tr>
   <tr>
     <td><img src="docs/screenshots/fos-0.9.2-setup.png" alt="Choosing a network during the first setup"><br><sub>First setup, with made-up networks</sub></td>
-    <td></td>
+    <td><img src="docs/screenshots/fos-0.9.3-addons.png" alt="The add-ons page of the settings"><br><sub>Add-ons</sub></td>
   </tr>
 </table>
 
@@ -167,6 +168,15 @@ Put local videos or music in `~/fos-media`, or set `FOS_MEDIA_DIR` to use a diff
 ### Film archive
 
 FOS reads the title, year, season and episode from file names such as `Sintel (2010).mkv` or `Series Name S01E02.mkv`. It then looks up a poster and a summary, first in Turkish and then in English. Films come from Wikipedia and series from TVmaze, and neither needs an account or a key. **This sends the titles found in your file names to those sites.** Switch it off under *Ayarlar > Genel > Film Bilgilerini İnternetten Al*. A wrong match can be corrected on the film's page with *Adı Düzelt*.
+
+### Add-ons
+
+*Ayarlar > Eklentiler* has two optional services. Each can be switched off, or removed together with its key or account and added again later.
+
+- **TMDB** gives posters, summaries, ratings and episode names, and is asked before Wikipedia and TVmaze. It needs your own free API key from your themoviedb.org account (*Settings > API*), which is stored on the device only. Details are renewed after five months, because TMDB does not allow keeping them longer than six. This product uses the TMDB API but is not endorsed or certified by TMDB.
+- **OpenSubtitles** finds subtitles for a film or episode with *Altyazı Bul* on its page, or from the subtitle panel while it plays. They are saved beside the video, or on the device when the folder is read-only. A few downloads a day work without an account, and more after signing in with your own OpenSubtitles.com account. Searching sends the title, year and a checksum of the video file. Subtitles provided by [OpenSubtitles.com](https://opensubtitles.com).
+
+OpenSubtitles requires one API key per application, never one per user. Whoever builds FOS TV puts the key of their build into `private/opensubtitles`, which Git ignores, or passes `OPENSUBTITLES_KEY` to `make`. Without one, the add-on says that it is not active.
 
 The result is kept in a hidden `.nfo` file and picture beside the video, so it is looked up only once. If the folder cannot be written, as with USB drives and network folders, which are mounted read-only, the result stays in the cache of the device. Your own `.nfo` files and `-poster.jpg` pictures are never changed and always win.
 

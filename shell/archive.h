@@ -3,6 +3,7 @@
 
 #include "film_names.h"
 #include "live.h"
+#include "request.h"
 #include <sys/statvfs.h>
 
 /*
@@ -16,6 +17,7 @@
 #define ARCHIVE_WEB_PAUSE 1500
 #define ARCHIVE_WEB_AGE (7 * 86400)
 #define PICTURE_QUEUE 24
+#define TMDB_KEY 400
 #define FRAME_CACHE 160
 #define POSTER_CACHE 240
 #define SCENE_CACHE 24
@@ -42,6 +44,7 @@ typedef struct {
     const char *source;
     const char *poster; /* A path or an address, or empty. */
     char rating[8];
+    int tmdb;
     WorkKind kind;
     int year;
     int first;
@@ -96,6 +99,7 @@ typedef struct {
     char source[48];
     char poster[1024];
     char rating[8];
+    int tmdb; /* Number of the work at TMDB, -1 when it does not know it, 0 when not asked. */
     EpisodeInfo *episodes;
     int episode_count;
     /* While looking up only: */
@@ -129,6 +133,11 @@ typedef struct {
     int web_refused; /* Lookups refused in a row. */
     Uint64 web_next;
     SDL_atomic_t web;
+    SDL_atomic_t tmdb;       /* The add-on is on and has a key. */
+    SDL_atomic_t tmdb_state;
+    char tmdb_key[TMDB_KEY];
+    uint64_t repainted[PICTURE_QUEUE]; /* Works with a new poster. */
+    int repainted_count;
     Archive *ready; /* The newest archive, until the interface takes it. */
     PictureRequest wanted[PICTURE_QUEUE];
     int wanted_count;
@@ -251,6 +260,7 @@ static bool info_load(uint64_t key, WorkInfo *info) {
         else if (strcmp(line, "found") == 0) info->found = *value == '1';
         else if (strcmp(line, "when") == 0) info->when = atoll(value);
         else if (strcmp(line, "year") == 0) info->year = atoi(value);
+        else if (strcmp(line, "tmdb") == 0) info->tmdb = atoi(value);
         FIELD("language", info->language);
         FIELD("other", info->other);
         FIELD("overview", info->overview);
@@ -283,9 +293,9 @@ static bool info_save(uint64_t key, const WorkInfo *info) {
         free(text);
         return false;
     }
-    used += (size_t)snprintf(text, size, "stamp\t%016llx\nweb\t%d\nfound\t%d\nwhen\t%lld\nlanguage\t%s\nyear\t%d\nother\t%s\noverview\t%s\ngenres\t%s\nsource\t%s\nposter\t%s\nrating\t%s\n",
+    used += (size_t)snprintf(text, size, "stamp\t%016llx\nweb\t%d\nfound\t%d\nwhen\t%lld\nlanguage\t%s\nyear\t%d\nother\t%s\noverview\t%s\ngenres\t%s\nsource\t%s\nposter\t%s\nrating\t%s\ntmdb\t%d\n",
         (unsigned long long)info->stamp, info->web ? 2 : 0, info->found, info->when, info->language, info->year, info->other, info->overview,
-        info->genres, info->source, info->poster, info->rating);
+        info->genres, info->source, info->poster, info->rating, info->tmdb);
     for (int i = 0; i < info->episode_count && used < size; ++i)
         used += (size_t)snprintf(text + used, size - used, "episode\t%d %d %s\t%s\n", info->episodes[i].season, info->episodes[i].episode,
                                  info->episodes[i].name, info->episodes[i].overview);
@@ -400,6 +410,7 @@ static Archive *archive_build(const Scan *scan) {
             work->source = archive_keep(archive, info.source);
             work->poster = archive_keep(archive, info.poster);
             memcpy(work->rating, info.rating, sizeof(work->rating));
+            work->tmdb = info.tmdb > 0 ? info.tmdb : 0;
             work->stamp = 1469598103934665603ull;
         }
         work->stamp = (work->stamp ^ file->key) * 1099511628211ull;
@@ -489,6 +500,8 @@ static bool nfo_read(const char *path, const Work *work, WorkInfo *info) {
     if (xml_text(data, "year", text, sizeof(text))) info->year = atoi(text);
     if (xml_text(data, "rating", text, sizeof(text)) && atof(text) > 0 && atof(text) <= 10) snprintf(info->rating, sizeof(info->rating), "%.1f", atof(text));
     xml_text(data, "fossource", info->source, sizeof(info->source));
+    if (xml_text(data, "fostmdb", text, sizeof(text))) info->tmdb = atoi(text);
+    if (xml_text(data, "foswhen", text, sizeof(text)) && atoll(text) > 0) info->when = atoll(text);
     if (!xml_text(data, "foslanguage", info->language, sizeof(info->language))) strcpy(info->language, "tr");
     const char *at = data;
     while ((at = strstr(at, "<genre>")) && xml_text(at, "genre", text, 60)) {
@@ -602,6 +615,10 @@ static void kept_write(Films *films, const Archive *archive, int index, const ch
     if (info->genres[0]) xml_put(file, "genre", info->genres);
     xml_put(file, "fossource", info->source);
     xml_put(file, "foslanguage", info->language);
+    snprintf(value, sizeof(value), "%lld", info->when);
+    xml_put(file, "foswhen", value);
+    snprintf(value, sizeof(value), "%d", info->tmdb);
+    if (info->tmdb) xml_put(file, "fostmdb", value);
     snprintf(value, sizeof(value), "%s/%d", work->name, work->year);
     xml_put(file, "fosname", value);
     fprintf(file, "</%s>\n", kind);
@@ -858,8 +875,10 @@ static bool web_tvmaze(Films *films, const char *name, WorkInfo *info) {
     return true;
 }
 
+#include "tmdb.h"
+
 /* Returns false when the web was not reached, so that the search is repeated later. */
-static bool web_info(Films *films, const Work *work, WorkInfo *info) {
+static bool web_info(Films *films, const Archive *archive, const Work *work, WorkInfo *info) {
     static WebPage page, other;
     char search[260];
     const char *language = info->language;
@@ -867,6 +886,11 @@ static bool web_info(Films *films, const Work *work, WorkInfo *info) {
     /* The Turkish edition knows Turkish films best. For other languages the English one is the way to all others. */
     const char *editions[] = {turkish ? "tr" : "en", turkish ? "en" : "tr"}, *from = editions[0];
     const int enough = work->year ? 60 : 85;
+    if (SDL_AtomicGet(&films->tmdb)) {
+        if (!tmdb_info(films, archive, work, info)) return false;
+        /* The other sources only fill gaps. */
+        if (info->tmdb > 0 && info->overview[0] && info->poster[0]) return true;
+    }
     memset(&page, 0, sizeof(page));
     for (int i = 0; i < 2 && (!page.score || !page.picture[0]); ++i) {
         const char *kind = !series ? "film" : strcmp(editions[i], "tr") == 0 ? "dizi" : "television series";
@@ -887,7 +911,7 @@ static bool web_info(Films *films, const Work *work, WorkInfo *info) {
         page = other;
     }
     if (page.score) {
-        bool local = info->found;
+        bool local = info->found, told = !info->overview[0];
         web_summary(page.extract, 900);
         if (!info->overview[0]) snprintf(info->overview, sizeof(info->overview), "%s", page.extract);
         if (!info->poster[0]) snprintf(info->poster, sizeof(info->poster), "%s", page.picture);
@@ -902,9 +926,10 @@ static bool web_info(Films *films, const Work *work, WorkInfo *info) {
         }
         if (!info->year && !series) info->year = work->year ? work->year : page.year;
         if (!local) snprintf(info->source, sizeof(info->source), "Kaynak: Vikipedi");
+        else if (told && info->tmdb > 0) snprintf(info->source, sizeof(info->source), "Kaynak: TMDB, Vikipedi");
         info->found = true;
     }
-    return !series || web_tvmaze(films, work->name, info);
+    return !series || info->episode_count || web_tvmaze(films, work->name, info);
 }
 
 /* Threads */
@@ -917,12 +942,35 @@ static void films_publish(Films *films, Archive *archive) {
     SDL_AtomicAdd(&films->version, 1);
 }
 
-static bool info_wanted(const Work *work, bool web) {
+/* Details that are looked up again: in another language, not yet asked at TMDB, or older than its terms allow. */
+static bool info_old(const WorkInfo *info) {
+    long long now = (long long)time(NULL);
+    return now > 1700000000 && strstr(info->source, "TMDB") && now - info->when > TMDB_AGE; /* Unless the clock is not set yet. */
+}
+
+static bool info_stale(const WorkInfo *info, bool tmdb) {
+    return strcmp(info->language, language_code_now()) != 0 || (tmdb && !info->tmdb) || info_old(info);
+}
+
+/* A new poster: forget the picture that was made from the old one. */
+static void work_repaint(Films *films, uint64_t key) {
+    char path[PATH_MAX];
+    if (live_cache(path, sizeof(path) - 20, "posters")) {
+        size_t used = strlen(path);
+        snprintf(path + used, sizeof(path) - used, "/%016llx", (unsigned long long)key);
+        unlink(path);
+    }
+    SDL_LockMutex(films->mutex);
+    if (films->repainted_count < PICTURE_QUEUE) films->repainted[films->repainted_count++] = key;
+    SDL_UnlockMutex(films->mutex);
+}
+
+static bool info_wanted(const Work *work, bool web, bool tmdb) {
     WorkInfo info;
     bool known = info_load(work->key, &info) && info.stamp == work->stamp;
     bool eligible = web && work->kind != WORK_VIDEO;
     long long age = (long long)time(NULL) - info.when;
-    if (known && eligible) known = info.web && strcmp(info.language, language_code_now()) == 0 &&
+    if (known && eligible) known = info.web && !info_stale(&info, tmdb) &&
                                    (info.found || (!info.dated && age >= 0 && age < ARCHIVE_WEB_AGE));
     info_free(&info);
     return !known;
@@ -940,7 +988,7 @@ static int archive_thread(void *context) {
     Archive *own = NULL;
     unsigned long generation = 0;
     uint64_t signature = 0;
-    int rescan = -1, next = 0, news = 0, web = -1, language = -1;
+    int rescan = -1, next = 0, news = 0, web = -1, language = -1, tmdb = 0;
     Uint64 scanned_at = 0, published_at = 0, offline_until = 0;
     char shares[PATH_MAX + 16];
     SDL_SetThreadPriority(SDL_THREAD_PRIORITY_LOW);
@@ -976,7 +1024,8 @@ static int archive_thread(void *context) {
                 next = news = 0;
             }
         }
-        if (web != SDL_AtomicGet(&films->web) || language != SDL_AtomicGet(&language_now)) {
+        if (web != SDL_AtomicGet(&films->web) || language != SDL_AtomicGet(&language_now) || tmdb != SDL_AtomicGet(&films->tmdb)) {
+            tmdb = SDL_AtomicGet(&films->tmdb);
             language = SDL_AtomicGet(&language_now);
             web = SDL_AtomicGet(&films->web);
             next = 0;
@@ -987,25 +1036,30 @@ static int archive_thread(void *context) {
         while (own && next < own->work_count && !busy && !SDL_AtomicGet(&films->stopping)) {
             const Work *work = &own->works[next];
             bool online = web && SDL_GetTicks64() >= offline_until;
-            if (info_wanted(work, online)) {
+            if (info_wanted(work, online, tmdb)) {
                 static WorkInfo info, old;
+                char poster[sizeof(info.poster)] = "";
                 memset(&info, 0, sizeof(info));
                 info.stamp = work->stamp;
                 info.when = (long long)time(NULL);
                 local_info(own, next, scan.root, &info);
                 info.web = online && work->kind != WORK_VIDEO;
                 /* Details in another language are only given up for new ones. */
-                bool again = info.web && info.kept && strcmp(info.language, language_code_now()) != 0;
+                bool again = info.web && info.kept && info_stale(&info, tmdb);
                 if (again) {
                     old = info;
                     memset(&info, 0, sizeof(info));
                     info.stamp = old.stamp;
-                    info.when = old.when;
+                    info.when = (long long)time(NULL);
                     info.web = true;
-                    if (old.poster[0] == '/') strcpy(info.poster, old.poster);
+                    /* A poster of the viewer stays. One from an earlier lookup makes room for that of TMDB. */
+                    const char *name = strrchr(old.poster, '/');
+                    if (old.poster[0] == '/' && !(tmdb && !old.tmdb && name[1] == '.')) strcpy(info.poster, old.poster);
                 } else if (info_load(work->key, &old) && (!old.found || old.stamp != work->stamp)) info_free(&old);
+                strcpy(poster, old.poster);
                 if (!info.kept) snprintf(info.language, sizeof(info.language), "%s", language_code_now());
-                bool reached = !info.web || info.kept || web_info(films, work, &info);
+                bool reached = !info.web || info.kept || web_info(films, own, work, &info);
+                if (!info.poster[0] && poster[0] == '/' && info.web && again) strcpy(info.poster, poster);
                 if (!reached) {
                     /* Without the name of the film, which is nobody else's business. */
                     if (!SDL_AtomicGet(&films->stopping)) fprintf(stderr, "FOS_ARCHIVE_WEB_FAILED status=%d\n", films->web_status);
@@ -1018,13 +1072,16 @@ static int archive_thread(void *context) {
                 else if (info.web && !info.kept) {
                     films->web_refused = 0;
                     if (info.overview[0]) kept_write(films, own, next, scan.root, &info);
+                    if (poster[0] && (strcmp(poster, info.poster) != 0 || (again && tmdb && !old.tmdb))) work_repaint(films, work->key);
                 }
-                if (old.found && old.overview[0] && (!reached || (again && !info.overview[0]))) {
+                if (old.found && old.overview[0] && (!reached || !info_old(&old)) && (!reached || (again && !info.overview[0]))) {
                     /* Not found in this language is an answer too, which is not asked for again. */
-                    snprintf(old.language, sizeof(old.language), "%s", reached ? language_code_now() : old.language);
+                    if (reached) snprintf(old.language, sizeof(old.language), "%s", language_code_now());
                     info_free(&info);
+                    int asked = reached ? info.tmdb : old.tmdb;
                     info = old;
                     info.web = true;
+                    info.tmdb = asked;
                     memset(&old, 0, sizeof(old));
                 }
                 info_free(&old);
