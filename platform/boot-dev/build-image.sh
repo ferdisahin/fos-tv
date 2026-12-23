@@ -22,6 +22,7 @@ test -d "$data/developer/.ssh"
 if [[ -d /overlay/rootfs ]]; then cp -a /overlay/rootfs/. "$root/"; fi
 if [[ -d /overlay/boot ]]; then cp -a /overlay/boot/. "$boot/"; fi
 if [[ -x /runtime/fos-grow ]]; then install -m 0755 /runtime/fos-grow "$root/usr/lib/fos/streaming/fos-grow"; fi
+if [[ -x /runtime/fos-splash ]]; then install -m 0755 /runtime/fos-splash "$root/usr/lib/fos/streaming/fos-splash"; fi
 if [[ -x /runtime/fos-shell ]]; then install -m 0755 /runtime/fos-shell "$root/usr/bin/fos-shell"; fi
 if [[ -x /runtime/fos-remote-server ]]; then install -m 0755 /runtime/fos-remote-server "$root/usr/bin/fos-remote-server"; fi
 chown -hR 0:0 "$root" "$data"

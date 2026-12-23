@@ -55,7 +55,7 @@ To make a generic image from the system partition of an updated device instead, 
 
 Write the image to a spare microSD card or USB drive. Connect an HDMI display and Ethernet for the first physical test. Raspberry Pi 4 USB boot requires compatible EEPROM boot configuration.
 
-The default `fos.display=auto` waits for HDMI and starts the native KMS shell. It restarts the shell after failures with bounded backoff. The system partition is mounted read-only, while a separate data partition holds settings, media and caches. On the first start `fos-grow` extends the data partition to the end of the card, so the image can stay small. If the data partition cannot be mounted, a temporary filesystem allows the session to continue.
+The default `fos.display=auto` waits for HDMI and starts the native KMS shell. `fos-splash` shows the logo until then, and `tools/make-logo.py` draws that logo. The session restarts the shell after failures with bounded backoff. The system partition is mounted read-only, while a separate data partition holds settings, media and caches. On the first start `fos-grow` extends the data partition to the end of the card, so the image can stay small. If the data partition cannot be mounted, a temporary filesystem allows the session to continue.
 
 For first-time Wi-Fi or opt-in remote development, follow the instructions in `fos/README.txt` on the boot partition. Developer SSH and remote display remain disabled until provisioned. The VNC server binds to loopback and can be reached via SSH forwarding.
 

@@ -25,6 +25,10 @@ fos-grow: platform/boot-dev/fos-grow.c
 	$(CC) -std=gnu11 -Os -Wall -Wextra -Werror -static -s $< -o $@.new
 	mv $@.new $@
 
+fos-splash: platform/boot-dev/fos-splash.c shell/assets/logo.qoi
+	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -static -s -Wa,-Ishell/assets $< -o $@.new
+	mv $@.new $@
+
 test: fos-shell
 	./fos-shell --self-test
 

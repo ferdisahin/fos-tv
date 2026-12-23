@@ -226,7 +226,7 @@ The image contains no accounts with passwords, networks or keys. SSH and the rem
 
 From version 0.9.4 on, *Ayarlar > Sistem > Güncellemeleri Denetle* looks for a newer [release](https://github.com/ferdisahin/fos-tv/releases) and installs it. FOS only looks when you ask. The download comes from GitHub over HTTPS and must match the SHA-256 that GitHub lists for it; packages are not signed separately. If the new version ends three times in a row soon after it starts, the last one returns by itself. *Önceki Sürüme Dön* does the same by hand. Settings and files are kept. Older versions need the image.
 
-For a release `v<version>`, attach the package that `tools/make-update.sh` makes from a staging directory. It must contain every runtime file that changed since 0.9.4. For 0.9.6 these are `usr/bin/fos-shell`, `usr/bin/fos-storage`, `usr/lib/fos/streaming/fos-grow`, `usr/bin/fos-remote-server` and `usr/lib/fos/streaming/gstreamer/libgsticydemux.so`.
+For a release `v<version>`, attach the package that `tools/make-update.sh` makes from a staging directory. It must contain every runtime file that changed since 0.9.4. For 0.9.6 these are `usr/bin/fos-shell`, `usr/bin/fos-storage`, `usr/lib/fos/streaming/fos-grow`, `usr/lib/fos/streaming/fos-splash`, `usr/bin/fos-session`, `etc/init.d/rcS`, `usr/bin/fos-remote-server` and `usr/lib/fos/streaming/gstreamer/libgsticydemux.so`.
 
 ## Build an image
 

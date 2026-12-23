@@ -18,6 +18,7 @@
     extern const unsigned char fos_##symbol[]; \
     extern const int fos_##symbol##_size
 ASSET(wallpaper, "wallpaper.qoi");
+ASSET(logo, "logo.qoi"); /* Also shown by fos-splash while the system starts. */
 ASSET(font_text, "text.otf");
 ASSET(font_wide, "wide.otf");
 ASSET(font_strong, "strong.otf");
@@ -396,16 +397,18 @@ static SDL_Texture *art_picture(Art *art, const SDL_Surface *picture, int w, int
     return art_texture(art->renderer, surface);
 }
 
-/* Minimal QOI decoder for the embedded, trusted RGB wallpaper. */
-static SDL_Surface *art_wallpaper(void) {
-    const unsigned char *data = fos_wallpaper + 14, *end = fos_wallpaper + fos_wallpaper_size - 8;
-    SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, ART_WIDTH, ART_HEIGHT, 32, SDL_PIXELFORMAT_ARGB8888);
+/* Minimal QOI decoder for the embedded, trusted RGB pictures. */
+static SDL_Surface *art_embedded(const unsigned char *data, int size) {
+    const unsigned char *end = data + size - 8;
+    int width = data[6] << 8 | data[7], height = data[10] << 8 | data[11];
+    data += 14;
+    SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, width, height, 32, SDL_PIXELFORMAT_ARGB8888);
     if (!surface) return NULL;
     Uint8 table[64][3] = {{0}}, r = 0, g = 0, b = 0;
     int run = 0;
-    for (int y = 0; y < ART_HEIGHT; ++y) {
+    for (int y = 0; y < height; ++y) {
         Uint32 *row = (Uint32 *)((Uint8 *)surface->pixels + y * surface->pitch);
-        for (int x = 0; x < ART_WIDTH; ++x) {
+        for (int x = 0; x < width; ++x) {
             if (run > 0) {
                 --run;
             } else if (data < end) {
@@ -481,7 +484,7 @@ static bool art_open(Art *art, SDL_Renderer *renderer, SDL_Surface *canvas, floa
     art->renderer = renderer;
     art->canvas = canvas;
     art->scale = scale;
-    art->wallpaper = art_wallpaper();
+    art->wallpaper = art_embedded(fos_wallpaper, fos_wallpaper_size);
     if (!art->wallpaper) return false;
     if (canvas) return true;
     art->backdrop = art_texture(renderer, art->wallpaper);

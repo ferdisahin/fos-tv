@@ -518,6 +518,8 @@ typedef struct {
     bool hardware_lite;
     bool adaptive_lite;
     bool animating;
+    Uint64 opening; /* Since when the logo of the start covers the page, or 0. */
+    SDL_Texture *opening_logo;
     bool self_test;
     Uint64 slow_at;
     double last_frame_ms;
@@ -698,6 +700,52 @@ static void mirror_draw(Shell *shell) {
     reported = true;
 }
 
+/* The interface comes out of the logo that fos-splash has shown until now. A key ends it early. */
+#define OPENING_HOLD 700
+#define OPENING_FADE 450
+
+static void opening_start(Shell *shell) {
+    const char *forced = getenv("FOS_OPENING");
+    if (!(forced && *forced == '1') && (shell->remote.enabled || shell->system.uptime_s < 0 || shell->system.uptime_s > 40)) return;
+    SDL_Surface *picture = art_embedded(fos_logo, fos_logo_size);
+    if (!picture) return;
+    shell->opening_logo = art_picture(&shell->art, picture, picture->w / 3, picture->h / 3, 0, false);
+    SDL_FreeSurface(picture);
+    if (shell->opening_logo) shell->opening = SDL_GetTicks64();
+}
+
+static void opening_end(Shell *shell) {
+    if (shell->opening_logo) SDL_DestroyTexture(shell->opening_logo);
+    shell->opening_logo = NULL;
+    shell->opening = 0;
+}
+
+static void opening_draw(Shell *shell) {
+    if (!shell->opening) return;
+    Uint64 now = SDL_GetTicks64(), age = now - shell->opening;
+    if (shell->last_input > shell->opening && age < OPENING_HOLD) {
+        shell->opening = now - OPENING_HOLD;
+        shell->last_input = shell->opening;
+        age = OPENING_HOLD;
+    }
+    if (age >= OPENING_HOLD + OPENING_FADE) {
+        opening_end(shell);
+        return;
+    }
+    float left = age <= OPENING_HOLD ? 1 : 1 - (float)(age - OPENING_HOLD) / OPENING_FADE;
+    left = left * left * (3 - 2 * left);
+    int w = 0, h = 0;
+    SDL_QueryTexture(shell->opening_logo, NULL, NULL, &w, &h);
+    float width = w / shell->art.scale, height = h / shell->art.scale;
+    fill(shell->renderer, 0, 0, UI_WIDTH, UI_HEIGHT, (SDL_Color){0, 0, 0, (Uint8)(255 * left)});
+    /* Its black ground must not show as a box, so only its light is added. */
+    SDL_SetTextureBlendMode(shell->opening_logo, SDL_BLENDMODE_ADD);
+    SDL_SetTextureAlphaMod(shell->opening_logo, (Uint8)(255 * left * left));
+    SDL_FRect place = {(UI_WIDTH - width) / 2, (UI_HEIGHT - height) / 2, width, height};
+    SDL_RenderCopyF(shell->renderer, shell->opening_logo, NULL, &place);
+    shell->animating = true;
+}
+
 static void draw(Shell *shell, const char *snapshot) {
     Uint64 begin = SDL_GetPerformanceCounter();
     SDL_Renderer *renderer = shell->renderer;
@@ -715,6 +763,7 @@ static void draw(Shell *shell, const char *snapshot) {
     if (!shell->player.active) screen_match(0);
 #endif
     draw_screen(shell);
+    opening_draw(shell);
 
     if (snapshot) {
         SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, UI_WIDTH, UI_HEIGHT, 32, SDL_PIXELFORMAT_ARGB8888);
@@ -1268,6 +1317,7 @@ static void cleanup(Shell *shell) {
         if (shell->fallbacks[i]) TTF_CloseFont(shell->fallbacks[i]);
         if (shell->wide[i]) TTF_CloseFont(shell->wide[i]);
     }
+    opening_end(shell);
     art_close(&shell->art);
     if (shell->remote.copy) SDL_DestroyTexture(shell->remote.copy);
     if (shell->layer) SDL_DestroyTexture(shell->layer);
@@ -1604,9 +1654,10 @@ int main(int argc, char **argv) {
         return 1;
     }
     if (!shell.self_test) resume_load(&shell.resume);
+    system_read(&shell.system);
+    if (!shell.self_test && !test_media && !test_audio) opening_start(&shell);
     draw(&shell, snapshot);
     Uint64 ready_ticks = SDL_GetTicks64();
-    system_read(&shell.system);
     shell.last_system_check = SDL_GetTicks64();
     bool previous_lite = shell.lite;
     apply_profile(&shell);
@@ -1653,6 +1704,7 @@ int main(int argc, char **argv) {
     if (setup_wanted()) setup_open(&shell);
     else display_trial_open(&shell);
     shell.last_input = SDL_GetTicks64();
+    if (shell.opening) shell.opening = shell.last_input;
     shell.running = true;
     while (shell.running) {
         SDL_Event event;

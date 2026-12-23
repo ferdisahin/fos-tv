@@ -8,6 +8,8 @@ grep -q ' /dev devtmpfs ' /proc/mounts || mount -t devtmpfs devtmpfs /dev
 mkdir -p /dev/pts
 grep -q ' /dev/pts devpts ' /proc/mounts || mount -t devpts -o gid=5,mode=0620 devpts /dev/pts
 grep -q ' /run tmpfs ' /proc/mounts || mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /run
+grep -q ' /run tmpfs ' /proc/mounts && [ -x /usr/lib/fos/streaming/fos-splash ] && ! grep -qw 'fos.recovery=1' /proc/cmdline &&
+    /usr/lib/fos/streaming/fos-splash || true
 grep -q ' /tmp tmpfs ' /proc/mounts || mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /tmp
 chmod 1777 /tmp
 mkdir -p /run/fos /run/fos-tv
@@ -23,4 +25,3 @@ fos-input-init > /run/fos/input.log 2>&1 || true
 fos-coldplug > /run/fos/coldplug.log 2>&1 &
 printf 'FOS_INIT_READY uptime=' > /run/fos/init.log
 cat /proc/uptime >> /run/fos/init.log
-cat /run/fos/init.log > /dev/console
