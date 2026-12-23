@@ -1,7 +1,7 @@
 #ifndef FOS_REMOTE_KEYS_H
 #define FOS_REMOTE_KEYS_H
 
-/* Keys of USB remotes that SDL does not know: OK, Exit, the channels, Info and the like. */
+/* Keys of USB and Bluetooth remotes that SDL does not know: OK, Exit, the channels, Info and the like. */
 #include <SDL.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -31,6 +31,16 @@ static SDL_Keycode remote_key(int code) {
         case KEY_OPTION:
         case KEY_SUBTITLE:
         case KEY_LANGUAGE: return SDLK_MENU;
+        case KEY_VOICECOMMAND:
+        case KEY_ASSISTANT: return SDLK_AC_SEARCH;
+        /* The keys for the guide, the settings and all apps have no code in SDL. */
+        case KEY_PROGRAM:
+        case KEY_EPG:
+        case KEY_TV: return SDLK_F13;
+        case KEY_CONTROLPANEL:
+        case KEY_SETUP: return SDLK_F14;
+        case KEY_APPSELECT:
+        case KEY_DASHBOARD: return SDLK_F15;
         case KEY_NEXT: return SDLK_AUDIONEXT;
         case KEY_PREVIOUS: return SDLK_AUDIOPREV;
         default: break;

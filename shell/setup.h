@@ -2,12 +2,10 @@
 #define FOS_SETUP_H
 
 /*
- * The first start: language, internet, time and a last page. Every page is a list of the
+ * The first start: a remote control, language, internet, time and a last page. Every page is a list of the
  * same items as in the settings, so the choices are made and stored in the same way.
  * Included by main.c after settings.h.
  */
-
-enum { SETUP_NONE, SETUP_LANGUAGE, SETUP_NETWORK, SETUP_TIME, SETUP_READY };
 
 #define SETUP_X 72
 #define SETUP_W 460
@@ -28,6 +26,10 @@ static bool setup_dated(void) {
 }
 
 static void setup_items(Shell *shell) {
+    if (shell->setup == SETUP_REMOTE) {
+        item_add(shell, ITEM_ACTION, SET_SETUP_NEXT, ICON_CHECK, T("İleri"), NULL); /* Not drawn: any other remote or keyboard goes on with it. */
+        return;
+    }
     if (shell->setup == SETUP_LANGUAGE) {
         for (int i = 0; i < LANGUAGE_COUNT; ++i) {
             Item *item = item_add(shell, ITEM_ACTION, SET_LANGUAGE, ICON_GLOBE, interface_languages[i].name, NULL);
@@ -67,9 +69,9 @@ static void setup_page(Shell *shell, int page) {
         for (int i = 0; i < shell->item_count; ++i) if (shell->items[i].index == SDL_AtomicGet(&language_now)) shell->item = i;
 }
 
-static void setup_open(Shell *shell) {
+static void setup_open(Shell *shell, int page) {
     page_open(shell, PAGE_HOME, 1);
-    setup_page(shell, SETUP_LANGUAGE);
+    setup_page(shell, page);
 }
 
 static void setup_next(Shell *shell) {
@@ -94,7 +96,7 @@ static void setup_next(Shell *shell) {
 
 static bool setup_key(Shell *shell, SDL_Keycode key) {
     if (key == SDLK_ESCAPE || key == SDLK_BACKSPACE || key == SDLK_LEFT) {
-        if (shell->setup == SETUP_LANGUAGE) return false;
+        if (shell->setup <= SETUP_LANGUAGE) return false;
         setup_page(shell, shell->setup - 1);
         return true;
     }
@@ -121,7 +123,49 @@ static void setup_region(Shell *shell) {
         wifi_request(&shell->wifi, WIFI_COUNTRY, NULL, setup_places[SDL_AtomicGet(&language_now)].country);
 }
 
+/* A picture of a remote control. The two keys to hold light up together. */
+static void draw_remote(Shell *shell, float x, float y) {
+    static const SDL_Color body[2] = {{70, 72, 84, 255}, {38, 39, 47, 255}}, key = {24, 25, 31, 255}, ring = {92, 95, 110, 255};
+    float beat = shell->lite ? 1 : 0.5f + 0.5f * sinf((float)(SDL_GetTicks64() % 1600) / 1600.0f * 6.2832f);
+    Art *art = &shell->art;
+    art_shape(art, SPRITE_PANEL, x, y, 168, 452, 60, body[0], body[1], 0, 1);
+    art_shape(art, SPRITE_RING, x, y, 168, 452, 60, white, white, 0, 0.16f);
+    art_shape(art, SPRITE_PANEL, x + 74, y + 18, 20, 6, 3, amber, amber, 0, 0.25f + 0.75f * beat);
+    art_shape(art, SPRITE_PANEL, x + 18, y + 42, 132, 132, 66, ring, key, 0, 1);
+    art_shape(art, SPRITE_PANEL, x + 54, y + 78, 60, 60, 30, body[0], body[1], 0, 1);
+    for (int i = 0; i < 6; ++i) {
+        float left = x + (i % 2 ? 94 : 26), top = y + 200 + 66 * (float)(i / 2);
+        if (i < 2) {
+            art_shape(art, SPRITE_GLOW, left, top, 48, 48, 24, amber, amber, 0, beat);
+            art_shape(art, SPRITE_PANEL, left, top, 48, 48, 24, bright_top, bright_bottom, 0.10f * beat, 1);
+            art_icon(art, i ? ICON_HOME : ICON_BACK, left + 12, top + 12, 24, ink, 1);
+        } else art_shape(art, SPRITE_PANEL, left, top, 48, 48, 24, key, key, 0, 0.8f);
+    }
+}
+
+/* Nobody can choose a language without a remote, so this page speaks all of them in turn. */
+static void draw_setup_remote(Shell *shell) {
+    const BluetoothView *view = &shell->bluetooth_view;
+    int language = (SDL_AtomicGet(&language_now) + (int)((SDL_GetTicks64() - shell->page_changed) / 5000)) % LANGUAGE_COUNT;
+    float fade = shell->lite ? 1 : fminf(1, (float)((SDL_GetTicks64() - shell->page_changed) % 5000) / 400.0f), y = 226;
+    const char *title = text_in("Kumandanı bağla", language);
+    art_backdrop(&shell->art, 0, 0.45f, 1);
+    draw_brand(shell, SETUP_X, 92, 52, 1);
+    paragraph(shell, FONT_TITLE, title, SETUP_X, y, 560, 2, white, fade);
+    y += font_sizes[FONT_TITLE] * 1.4f * (text_width(shell, FONT_TITLE, title) > 560 ? 2 : 1);
+    paragraph(shell, FONT_LABEL, text_in("Kumandada Geri ve Ana Sayfa tuşlarına birlikte bas ve basılı tut. Işığı yanıp sönünce bırak, gerisi kendiliğinden olur.", language),
+              SETUP_X + 2, y + 6, 560, 5, soft, fade);
+    text(shell, FONT_HEAD, text_in(view->busy ? "Kumanda bağlanıyor…" : view->ready ? "Kumanda aranıyor…" : "Bluetooth başlatılıyor…", language), SETUP_X + 2, 560, 0, 0, amber, fade);
+    text(shell, FONT_SMALL, text_in("Başka bir kumanda veya klavye kullanıyorsan Enter'a bas", language), SETUP_X + 2, 600, 0, 0, muted, fade);
+    draw_remote(shell, 872, 134);
+    if (shell->page_ease < 1) art_backdrop(&shell->art, 0, 0.45f, 1 - shell->page_ease);
+}
+
 static void draw_setup(Shell *shell) {
+    if (shell->setup == SETUP_REMOTE) {
+        draw_setup_remote(shell);
+        return;
+    }
     const char *title = T("FOS TV'ye hoş geldin"), *about = T("Dilini seç. Sonra ayarlardan değiştirebilirsin.");
     if (shell->setup == SETUP_NETWORK) {
         title = T("İnternete bağlan");
@@ -136,7 +180,7 @@ static void draw_setup(Shell *shell) {
         about = T("USB belleğini takabilir, bilgisayarındaki bir klasörü de ekleyebilirsin.");
     }
     art_backdrop(&shell->art, 0, 0.45f, 1);
-    draw_brand(shell, SETUP_X, 92, 52);
+    draw_brand(shell, SETUP_X, 92, 52, 1);
 
     /* Long titles take two lines. */
     int lines = text_width(shell, FONT_TITLE, title) > SETUP_W ? 2 : 1;
@@ -158,7 +202,7 @@ static void draw_setup(Shell *shell) {
     for (int i = SETUP_LANGUAGE; i <= SETUP_READY; ++i) {
         bool here = i == shell->setup;
         SDL_Color color = here ? white : (SDL_Color){255, 255, 255, i < shell->setup ? 170 : 84};
-        art_shape(&shell->art, SPRITE_PANEL, SETUP_X + 2 + 18.0f * (float)(i - 1) + (i > shell->setup ? 14 : 0), 626, here ? 22 : 8, 8, 4, color, color, 0, 1);
+        art_shape(&shell->art, SPRITE_PANEL, SETUP_X + 2 + 18.0f * (float)(i - SETUP_LANGUAGE) + (i > shell->setup ? 14 : 0), 626, here ? 22 : 8, 8, 4, color, color, 0, 1);
     }
     text(shell, FONT_SMALL, T("Enter  Seç     Esc  Geri"), SETUP_X + 2, 664, 0, 0, muted, 1);
 

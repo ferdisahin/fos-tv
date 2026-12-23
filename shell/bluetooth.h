@@ -24,6 +24,7 @@ typedef struct {
     bool paired;
     bool connected;
     bool audio;
+    bool input; /* A remote control, keyboard or the like. */
     bool named;
     int signal;
 } BluetoothDevice;
@@ -120,6 +121,19 @@ static bool bluetooth_flag(DBusMessageIter *value) {
     return flag;
 }
 
+/* Remote controls often send no kind of their own, but every input device names one of these services. */
+static bool bluetooth_input(DBusMessageIter *value) {
+    DBusMessageIter list;
+    if (dbus_message_iter_get_arg_type(value) != DBUS_TYPE_ARRAY) return false;
+    dbus_message_iter_recurse(value, &list);
+    for (; dbus_message_iter_get_arg_type(&list) == DBUS_TYPE_STRING; dbus_message_iter_next(&list)) {
+        const char *service = "";
+        dbus_message_iter_get_basic(&list, &service);
+        if (strncasecmp(service, "00001812-", 9) == 0 || strncasecmp(service, "00001124-", 9) == 0) return true;
+    }
+    return false;
+}
+
 static void bluetooth_property(Bluetooth *bluetooth, BluetoothDevice *device, const char *name, DBusMessageIter *value) {
     if (!device) {
         if (strcmp(name, "Powered") == 0) bluetooth->powered = bluetooth_flag(value);
@@ -129,6 +143,7 @@ static void bluetooth_property(Bluetooth *bluetooth, BluetoothDevice *device, co
     else if (strcmp(name, "Alias") == 0) bluetooth_text(value, device->name, sizeof(device->name));
     else if (strcmp(name, "Name") == 0) device->named = true;
     else if (strcmp(name, "Icon") == 0) bluetooth_text(value, device->icon, sizeof(device->icon));
+    else if (strcmp(name, "UUIDs") == 0) device->input = bluetooth_input(value);
     else if (strcmp(name, "Paired") == 0) device->paired = bluetooth_flag(value);
     else if (strcmp(name, "Connected") == 0) device->connected = bluetooth_flag(value);
     else if (strcmp(name, "RSSI") == 0 && dbus_message_iter_get_arg_type(value) == DBUS_TYPE_INT16) {
@@ -185,8 +200,10 @@ static bool bluetooth_read(Bluetooth *bluetooth) {
                     bluetooth_property(bluetooth, adapter ? NULL : &device, name, &value);
                 }
                 /* Nameless beacons in the neighbourhood would only clutter the list. */
-                if (adapter || (!device.paired && !device.named) || view->count == BLUETOOTH_LIMIT) continue;
+                if (strncmp(device.icon, "input-", 6) == 0) device.input = true;
+                if (adapter || (!device.paired && !device.named && !device.input) || view->count == BLUETOOTH_LIMIT) continue;
                 snprintf(device.path, sizeof(device.path), "%s", path);
+                if (!device.named && device.input) snprintf(device.name, sizeof(device.name), "%s", T("Kumanda"));
                 device.audio = strncmp(device.icon, "audio-", 6) == 0;
                 /* Signal strength is not shown; leaving it out avoids needless redraws. */
                 device.signal = 0;

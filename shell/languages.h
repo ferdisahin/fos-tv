@@ -63,7 +63,6 @@ static const char *const words[][LANGUAGE_COUNT] = {
     {"KALDIĞIN YERDEN", "CONTINUE WATCHING", "WEITERSCHAUEN", "继续观看"},
     {"KALDIĞIN YERDEN  ·  %s kaldı", "CONTINUE WATCHING  ·  %s left", "WEITERSCHAUEN  ·  noch %s", "继续观看  ·  剩余%s"},
     {"SON EKLENEN", "RECENTLY ADDED", "NEU HINZUGEFÜGT", "最近添加"},
-    {"SON EKLENEN DİZİ", "NEW SERIES", "NEUE SERIE", "最新剧集"},
     {"Hemen İzle", "Watch Now", "Jetzt ansehen", "立即观看"},
     {"Devam Et", "Continue", "Fortsetzen", "继续"},
     {"Ayrıntılar", "Details", "Details", "详情"},
@@ -428,8 +427,17 @@ static const char *const words[][LANGUAGE_COUNT] = {
     {"Wi-Fi bölgesi değiştirilemedi.", "The Wi-Fi region could not be changed.", "Die WLAN-Region konnte nicht geändert werden.", "无法更改Wi-Fi地区。"},
     {"Kulaklık, hoparlör, klavye ve kumanda bağlamak için aç.", "Turn on to connect headphones, speakers, keyboards and remotes.", "Einschalten, um Kopfhörer, Lautsprecher, Tastaturen und Fernbedienungen zu verbinden.", "开启后可连接耳机、音箱、键盘和遥控器。"},
     {"Bluetooth hizmetine ulaşılamıyor.", "The Bluetooth service does not answer.", "Der Bluetooth-Dienst antwortet nicht.", "无法访问蓝牙服务。"},
-    {"Bluetooth başlatılıyor…", "Starting Bluetooth…", "Bluetooth wird gestartet…", "正在启动蓝牙…"},
     {"Bluetooth", "Bluetooth", "Bluetooth", "蓝牙"},
+    {"Kumandanı bağla", "Connect your remote", "Fernbedienung verbinden", "连接遥控器"},
+    {"Kumandada Geri ve Ana Sayfa tuşlarına birlikte bas ve basılı tut. Işığı yanıp sönünce bırak, gerisi kendiliğinden olur.", "On the remote, press Back and Home together and hold them. Let go when its light blinks. The rest happens by itself.", "Drücke auf der Fernbedienung Zurück und Startseite gemeinsam und halte sie. Lass los, wenn das Licht blinkt. Der Rest geschieht von selbst.", "在遥控器上同时按住返回键和主页键。指示灯闪烁时松开，其余步骤会自动完成。"},
+    {"Kumanda aranıyor…", "Looking for the remote…", "Fernbedienung wird gesucht…", "正在搜索遥控器…"},
+    {"Kumanda bağlanıyor…", "Connecting the remote…", "Fernbedienung wird verbunden…", "正在连接遥控器…"},
+    {"Bluetooth başlatılıyor…", "Starting Bluetooth…", "Bluetooth wird gestartet…", "正在启动蓝牙…"},
+    {"Başka bir kumanda veya klavye kullanıyorsan Enter'a bas", "Using another remote or a keyboard? Press Enter", "Andere Fernbedienung oder Tastatur? Drücke Enter", "使用其他遥控器或键盘？请按回车键"},
+    {"Kumanda Ekle", "Add a Remote", "Fernbedienung hinzufügen", "添加遥控器"},
+    {"Kumanda", "Remote", "Fernbedienung", "遥控器"},
+    {"Kumandada Geri ve Ana Sayfa tuşlarına birlikte, ışığı yanıp sönene kadar bas. Gerisi kendiliğinden olur.", "On the remote, hold Back and Home together until its light blinks. The rest happens by itself.", "Halte auf der Fernbedienung Zurück und Startseite gemeinsam, bis das Licht blinkt. Der Rest geschieht von selbst.", "在遥控器上同时按住返回键和主页键，直到指示灯闪烁。其余步骤会自动完成。"},
+    {"Aranıyor…", "Searching…", "Suche…", "正在搜索…"},
     {"Cihazların", "Your Devices", "Deine Geräte", "我的设备"},
     {"Yakındaki Cihazlar", "Nearby Devices", "Geräte in der Nähe", "附近的设备"},
     {"Aranıyor… Bağlamak istediğin cihazı eşleştirme moduna al.", "Searching… Put the device you want to connect into pairing mode.", "Suche… Versetze das Gerät in den Kopplungsmodus.", "正在搜索…请将设备设为配对模式。"},
@@ -612,14 +620,17 @@ static void languages_open(void) {
 }
 
 /* The text in the chosen language, or the text itself when it has no translation. */
-__attribute__((format_arg(1))) static const char *T(const char *value) {
-    int language = SDL_AtomicGet(&language_now);
+__attribute__((format_arg(1))) static const char *text_in(const char *value, int language) {
     if (language == LANGUAGE_TR) return value;
     for (uint32_t at = word_hash(value) & 2047; word_table[at]; at = (at + 1) & 2047) {
         const char *const *word = words[word_table[at] - 1];
         if (strcmp(word[0], value) == 0) return word[language];
     }
     return value;
+}
+
+__attribute__((format_arg(1))) static const char *T(const char *value) {
+    return text_in(value, SDL_AtomicGet(&language_now));
 }
 
 static const char *language_code_now(void) {

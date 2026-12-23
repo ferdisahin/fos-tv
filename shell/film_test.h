@@ -214,6 +214,8 @@ static bool film_test(Shell *shell, const char *directory) {
     page_open(shell, PAGE_HOME, 1);
     draw(shell, NULL);
     FILM_CHECK(film->slide_count == 3 && film->slide == 0 && film->slides[0] == film->grid[1]);
+    FILM_CHECK(shell->row == HOME_ROW);
+    handle_key(shell, SDLK_UP);
     handle_key(shell, SDLK_RIGHT);
     FILM_CHECK(film->slide == 0 && shell->columns[1] == 1);
     handle_key(shell, SDLK_RIGHT);
@@ -356,7 +358,7 @@ static bool film_test(Shell *shell, const char *directory) {
     films_stop(&shell->films);
     film_free(shell);
     shell->page = PAGE_HOME;
-    shell->row = 1;
+    shell->row = HOME_ROW;
     layout(shell);
     page_open(shell, PAGE_HOME, 1);
     static const char *const settings[] = {"film_names", "watched", "subtitle_size", "resume"};

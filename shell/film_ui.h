@@ -750,6 +750,7 @@ static void film_close(Shell *shell) {
     FilmUi *film = &shell->film;
     film->open = 0;
     page_open(shell, film->from_page, film->from_row);
+    if (film->from_row < shell->row_count) shell->row = film->from_row;
     if (shell->row < shell->row_count && film->from_column < shell->rows[shell->row].count) shell->columns[shell->row] = film->from_column;
     shell->scroll = (Spring){film->from_scroll, 0};
     shell->page_changed = SDL_GetTicks64();

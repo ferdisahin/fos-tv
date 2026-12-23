@@ -67,20 +67,19 @@ static bool apps_test(Shell *shell) {
     store->offered.items[0].number = update_number("1.3.0");
     store->state = STORE_READY;
     tiles_collect(shell);
-    APP_TEST(store->tile_count == 4 && strcmp(store->tiles[0].id, "demo") == 0 && store->card_count == 1);
+    APP_TEST(store->tile_count == 7 && store->tiles[0].page == PAGE_FILMS && strcmp(store->tiles[2].id, "demo") == 0 && store->tiles[6].page == PAGE_SETTINGS && store->card_count == 1);
     /* An app without pages of its own opens its settings from the home page, and leads back there. */
     store->installed.items[0].abilities = APP_FILMS;
     tiles_collect(shell);
     page_open(shell, PAGE_HOME, 1);
     draw(shell, NULL);
-    for (int r = 1; r < shell->row_count; ++r) if (shell->rows[r].kind == ROW_TILES) { shell->row = r; break; }
-    int tiles_row = shell->row;
-    APP_TEST(shell->rows[tiles_row].kind == ROW_TILES && store->tile_count == 4);
+    APP_TEST(shell->row == HOME_ROW && shell->rows[HOME_ROW].kind == ROW_TILES && shell->rows[HOME_ROW + 1].count == 1 && tile_find(store, "demo") == 6);
+    handle_key(shell, SDLK_DOWN);
     handle_key(shell, SDLK_RETURN);
     draw(shell, NULL);
     APP_TEST(app_page_open(shell) && strcmp(store->detail, "demo") == 0);
     handle_key(shell, SDLK_ESCAPE);
-    APP_TEST(shell->page == PAGE_HOME && shell->row == tiles_row && !store->detail[0]);
+    APP_TEST(shell->page == PAGE_HOME && shell->row == HOME_ROW + 1 && !store->detail[0]);
     store->installed.items[0].abilities = facts.abilities;
     tiles_collect(shell);
     /* A long press opens the menu of a tile, and the arrow keys move it. The store page keeps the order. */
@@ -88,8 +87,8 @@ static bool apps_test(Shell *shell) {
     SDL_Event press = ENTER(SDL_KEYDOWN, true, false), release = ENTER(SDL_KEYUP, false, false), again = ENTER(SDL_KEYDOWN, true, true), brief = ENTER(SDL_KEYDOWN, false, false);
     #undef ENTER
     page_open(shell, PAGE_HOME, 1);
-    shell->row = tiles_row;
-    shell->columns[tiles_row] = 0;
+    APP_TEST(shell->row == HOME_ROW && shell->columns[HOME_ROW] == 0);
+    shell->columns[HOME_ROW] = 2;
     APP_TEST(!hold_key(shell, &brief) && !store->held);
     APP_TEST(hold_key(shell, &press) && store->held == 1 && !hold_due(shell) && !hold_key(shell, &release) && release.type == SDL_KEYDOWN && !store->held);
     release.type = SDL_KEYUP;
@@ -100,35 +99,44 @@ static bool apps_test(Shell *shell) {
     APP_TEST(!hold_key(shell, &press)); /* In the menu it counts at once. */
     handle_key(shell, SDLK_RETURN);
     APP_TEST(hold_key(shell, &release) && !shell->dialog.kind && strcmp(store->moving, "demo") == 0);
-    APP_TEST(!handle_key(shell, SDLK_LEFT) && !handle_key(shell, SDLK_DOWN) && handle_key(shell, SDLK_RIGHT) && handle_key(shell, SDLK_RIGHT));
+    APP_TEST(!handle_key(shell, SDLK_UP) && handle_key(shell, SDLK_LEFT) && handle_key(shell, SDLK_LEFT) && !handle_key(shell, SDLK_LEFT) && handle_key(shell, SDLK_DOWN));
     draw(shell, NULL);
-    APP_TEST(tile_find(store, "demo") == 2 && shell->row == tiles_row && shell->columns[tiles_row] == 2 && store->tiles[0].page == PAGE_MUSIC && store->tiles[3].page == PAGE_APPS);
+    APP_TEST(tile_find(store, "demo") == 6 && shell->row == HOME_ROW + 1 && shell->columns[HOME_ROW + 1] == 0 && store->tiles[0].page == PAGE_FILMS && store->tiles[5].page == PAGE_SETTINGS);
     handle_key(shell, SDLK_ESCAPE);
-    APP_TEST(!store->moving[0] && shell->page == PAGE_HOME && tile_find(store, "demo") == 0 && !settings_text("home_order", value, sizeof(value)));
+    APP_TEST(!store->moving[0] && shell->page == PAGE_HOME && tile_find(store, "demo") == 2 && !settings_text("home_order", value, sizeof(value)));
     handle_key(shell, SDLK_MENU);
     handle_key(shell, SDLK_RETURN);
-    for (int i = 0; i < 3; ++i) handle_key(shell, SDLK_RIGHT);
+    for (int i = 0; i < 4; ++i) handle_key(shell, SDLK_RIGHT);
     handle_key(shell, SDLK_RETURN);
     APP_TEST(!store->moving[0] && settings_text("home_order", value, sizeof(value)));
     store->ordered = false;
     tiles_collect(shell);
-    APP_TEST(tile_find(store, "demo") == 3 && store->tiles[2].page == PAGE_APPS);
+    APP_TEST(tile_find(store, "demo") == 6 && store->tiles[4].page == PAGE_APPS);
     page_open(shell, PAGE_APPS, 1);
-    APP_TEST(tile_at(shell, 1)->page == PAGE_FILES && strcmp(tile_at(shell, 2)->id, "demo") == 0);
-    /* Something new goes in front of the way to the apps when that is last. */
+    APP_TEST(tile_at(shell, 3)->page == PAGE_FILES && tile_at(shell, 4)->page == PAGE_SETTINGS && strcmp(tile_at(shell, 5)->id, "demo") == 0);
+    /* Something new goes in front of the way to the apps when that is last, but the library and live TV are first. */
     snprintf(value, sizeof(value), "+%d,+%d", PAGE_FILES, PAGE_APPS);
     settings_save_text("home_order", value);
     store->ordered = false;
     tiles_collect(shell);
-    APP_TEST(store->tile_count == 4 && store->tiles[0].page == PAGE_FILES && strcmp(store->tiles[1].id, "demo") == 0 && store->tiles[3].page == PAGE_APPS);
+    APP_TEST(store->tile_count == 7 && store->tiles[0].page == PAGE_FILMS && store->tiles[1].page == PAGE_TV && store->tiles[2].page == PAGE_FILES && strcmp(store->tiles[3].id, "demo") == 0 && store->tiles[6].page == PAGE_APPS);
     setting_forget("home_order");
     store->ordered = false;
     tiles_collect(shell);
-    APP_TEST(tile_find(store, "demo") == 0);
+    APP_TEST(tile_find(store, "demo") == 2);
+    /* The way back leads to the tile that was opened, and the Home key to the first one. */
+    page_open(shell, PAGE_HOME, 1);
+    tile_focus(shell, 4);
+    handle_key(shell, SDLK_RETURN);
+    APP_TEST(shell->page == PAGE_FILES);
+    page_open(shell, PAGE_HOME, 1);
+    APP_TEST(shell->row == HOME_ROW && shell->columns[HOME_ROW] == 4);
+    handle_key(shell, SDLK_HOME);
+    APP_TEST(shell->row == HOME_ROW && shell->columns[HOME_ROW] == 0);
     /* The store and the page of the app */
     page_open(shell, PAGE_APPS, 1);
     draw(shell, NULL);
-    APP_TEST(shell->row_count == 3 && shell->rows[1].kind == ROW_TILES && shell->rows[1].count == 3 && shell->rows[2].kind == ROW_CARDS);
+    APP_TEST(shell->row_count == 3 && shell->rows[1].kind == ROW_TILES && shell->rows[1].count == 6 && shell->rows[2].kind == ROW_CARDS);
     handle_key(shell, SDLK_DOWN);
     handle_key(shell, SDLK_RETURN);
     draw(shell, NULL);

@@ -108,30 +108,49 @@ static SDL_Surface *picture_load(const char *path, int kind, PictureHeader *head
     return surface;
 }
 
+static float picture_step(float value, float from, float length) {
+    float t = (value - from) / length;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    return t * t * (3 - 2 * t);
+}
+
+/* How much of a large picture stays: all but the corner of the title, the clock and the rows below. */
+static float picture_light(int x, int y) {
+    float corner = 1 - 0.5f * (1 - picture_step((float)x, 60, 640)) * (1 - picture_step((float)y, 110, 230));
+    return corner * (0.72f + 0.28f * picture_step((float)y, 0, 110)) * (1 - 0.93f * picture_step((float)y, 330, 300));
+}
+
+/* The same for pages with more words, which lie over the left half. */
+static float picture_light_words(int x, int y) {
+    return (0.13f + 0.83f * picture_step((float)x, 0.34f * SCENE_W, 0.42f * SCENE_W)) * (1 - 0.95f * picture_step((float)y, 250, 270)) *
+           (0.42f + 0.58f * picture_step((float)y, 0, 130));
+}
+
+static const Uint8 picture_grain[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
+
+/* A sheet that turns the first light into the second. */
+static SDL_Surface *picture_sheet(void) {
+    SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, SCENE_W, SCENE_H, 32, SDL_PIXELFORMAT_ARGB8888);
+    for (int y = 0; surface && y < SCENE_H; ++y) {
+        Uint32 *row = (Uint32 *)((Uint8 *)surface->pixels + y * surface->pitch);
+        for (int x = 0; x < SCENE_W; ++x) {
+            float keep = picture_light_words(x, y) / picture_light(x, y), cover = 255 * (1 - (keep > 1 ? 1 : keep));
+            row[x] = (Uint32)(cover + (float)picture_grain[y & 3][x & 3] / 16) << 24 | 0x0a0a0d;
+        }
+    }
+    return surface;
+}
+
 /* Darken a large frame where the text and the rows of the page lie over it. */
 static void picture_shade(SDL_Surface *surface) {
-    static const Uint8 grain[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
-    float across[SCENE_W];
-    for (int x = 0; x < SCENE_W; ++x) {
-        float t = ((float)x / SCENE_W - 0.34f) / 0.42f;
-        t = t < 0 ? 0 : t > 1 ? 1 : t;
-        across[x] = 0.13f + 0.83f * t * t * (3 - 2 * t);
-    }
     for (int y = 0; y < SCENE_H; ++y) {
         Uint32 *row = (Uint32 *)((Uint8 *)surface->pixels + y * surface->pitch);
-        float t = ((float)y - 250) / 270, down;
-        t = t < 0 ? 0 : t > 1 ? 1 : t;
-        down = 1 - 0.95f * t * t * (3 - 2 * t);
-        /* The tab bar is on top. */
-        t = (float)y / 130;
-        t = t < 0 ? 0 : t > 1 ? 1 : t;
-        down *= 0.42f + 0.58f * t * t * (3 - 2 * t);
         for (int x = 0; x < SCENE_W; ++x) {
-            int light = (int)(across[x] * down * 4096);
+            int light = (int)(picture_light(x, y) * 4096);
             Uint32 pixel = 0xff000000u;
             for (int shift = 0; shift < 24; shift += 8) {
                 int base = shift ? 10 : 13; /* A trace of blue, like the wallpaper. */
-                int value = (base * 4096 + ((int)(row[x] >> shift & 255) - base) * light + grain[y & 3][x & 3] * 256) >> 12;
+                int value = (base * 4096 + ((int)(row[x] >> shift & 255) - base) * light + picture_grain[y & 3][x & 3] * 256) >> 12;
                 pixel |= (Uint32)(value > 255 ? 255 : value) << shift;
             }
             row[x] = pixel;

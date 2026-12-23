@@ -126,6 +126,17 @@ static void tiles_sort(StoreUi *store) {
     int count = 0;
     if (!store->ordered) tiles_read(store);
     if (!store->order_count) return;
+    /* The library and live TV became tiles later. An order from before that does not know them. */
+    for (int i = 0; i < store->tile_count; ++i) {
+        const Tile *tile = &store->tiles[i];
+        char key[APP_ID + 1];
+        bool known = tile->id[0] || (tile->page != PAGE_FILMS && tile->page != PAGE_TV);
+        tile_key(tile, key);
+        for (int j = 0; j < store->order_count; ++j) known = known || strcmp(store->order[j], key) == 0;
+        if (known) continue;
+        used[i] = true;
+        sorted[count++] = *tile;
+    }
     for (int i = 0; i < store->order_count; ++i) {
         int at = tile_find(store, store->order[i]);
         if (at < 0 || used[at]) continue;
@@ -150,15 +161,22 @@ static const Tile *tile_at(const Shell *shell, int index) {
 
 /* The home page and the page of apps show the same tiles. */
 static void tiles_collect(Shell *shell) {
-    static const Tile own[] = {
-        {"", "Müzik", ICON_NOTE, {122, 74, 190, 255}, {62, 36, 112, 255}, PAGE_MUSIC, 0},
-        {"", "Dosyalar", ICON_FOLDER, {24, 122, 112, 255}, {12, 62, 62, 255}, PAGE_FILES, 0},
-        {"", "Uygulamalar", ICON_STORE, {62, 66, 80, 255}, {34, 36, 46, 255}, PAGE_APPS, 0},
+    static const Tile first[] = {
+        {"", "Kitaplık", ICON_FILM, {250, 140, 52, 255}, {226, 66, 48, 255}, PAGE_FILMS, 0},
+        {"", "Canlı TV", ICON_TV, {74, 134, 250, 255}, {34, 70, 208, 255}, PAGE_TV, 0},
+    }, own[] = {
+        {"", "Müzik", ICON_NOTE, {252, 84, 108, 255}, {214, 28, 72, 255}, PAGE_MUSIC, 0},
+        {"", "Dosyalar", ICON_FOLDER, {52, 190, 176, 255}, {16, 116, 126, 255}, PAGE_FILES, 0},
+        {"", "Uygulamalar", ICON_STORE, {128, 92, 226, 255}, {78, 46, 166, 255}, PAGE_APPS, 0},
+        {"", "Ayarlar", ICON_GEAR, {132, 134, 146, 255}, {82, 84, 96, 255}, PAGE_SETTINGS, 0},
     };
     StoreUi *store = &shell->store;
     store->tile_count = 0;
-    /* What opens pages of its own comes first, then what works for other pages. */
-    for (int i = 0; i < 2 * store->installed.count; ++i) {
+    /* The own pages with the apps that open pages among them, then what works for other pages. */
+    for (int i = 0; i < COUNT_OF(first); ++i) store->tiles[store->tile_count++] = first[i];
+    for (int i = 0; i < 2 * store->installed.count + 1; ++i) {
+        if (i == store->installed.count) for (int j = 0; j < COUNT_OF(own); ++j) store->tiles[store->tile_count++] = own[j];
+        if (i == 2 * store->installed.count) break;
         const AppFacts *app = &store->installed.items[i % store->installed.count];
         if (!(app->abilities & APP_BROWSE) != (i >= store->installed.count) || !app_enabled(app->id)) continue;
         Tile *tile = &store->tiles[store->tile_count++];
@@ -166,7 +184,6 @@ static void tiles_collect(Shell *shell) {
         strcpy(tile->id, app->id);
         SDL_strlcpy(tile->name, app->name, sizeof(tile->name));
     }
-    for (int i = 0; i < COUNT_OF(own); ++i) store->tiles[store->tile_count++] = own[i];
     tiles_sort(store);
     memset(store->shift, 0, sizeof(store->shift));
     /* Everything in the store, then what is installed but not listed there. */
@@ -283,7 +300,8 @@ static void build_app(Shell *shell) {
 
 static void app_detail_open(Shell *shell, const char *id) {
     StoreUi *store = &shell->store;
-    store->back_row = shell->row;
+    /* The cards are counted from the end, because an installed app may add a row of tiles above them. */
+    store->back_row = shell->rows[shell->row].kind == ROW_CARDS ? shell->row - shell->row_count : shell->row;
     store->back_column = shell->columns[shell->row];
     snprintf(store->detail, sizeof(store->detail), "%s", id);
     shell->item_count = 0;
@@ -305,7 +323,7 @@ static void app_detail_close(Shell *shell) {
     shell->page_changed = SDL_GetTicks64();
     if (store->from_home) page_open(shell, PAGE_HOME, 1);
     layout(shell);
-    shell->row = SDL_clamp(store->back_row, 0, shell->row_count - 1);
+    shell->row = SDL_clamp(store->back_row < 0 ? shell->row_count + store->back_row : store->back_row, 0, shell->row_count - 1);
     shell->columns[shell->row] = SDL_clamp(store->back_column, 0, shell->rows[shell->row].count - 1);
     motion_start(shell);
 }
@@ -838,7 +856,7 @@ static void tile_move(Shell *shell, int from, int to) {
         int target = i == from ? to : i > from && i <= to ? i - 1 : i < from && i >= to ? i + 1 : i;
         tile_key(&store->tiles[i], store->order[target]);
         shift[target] = (SDL_FPoint){store->shift[i].x * left + TILE_STEP * (float)(i % TILE_COLUMNS - target % TILE_COLUMNS),
-                                     store->shift[i].y * left + (float)((TILE_H + 14) * (i / TILE_COLUMNS - target / TILE_COLUMNS))};
+                                     store->shift[i].y * left + (float)(TILE_ROW * (i / TILE_COLUMNS - target / TILE_COLUMNS))};
     }
     store->order_count = store->tile_count;
     tiles_collect(shell);
@@ -889,9 +907,9 @@ static void apps_layout(Shell *shell) {
     int y = 192, tiles = store->tile_count - 1; /* Not the way to this page itself. */
     for (int first = 0; first < tiles; first += TILE_COLUMNS) {
         add_row(shell, ROW_TILES, SDL_min(tiles - first, TILE_COLUMNS), y, TILE_H, first);
-        y += TILE_H + 14;
+        y += TILE_ROW;
     }
-    y += 62;
+    y += 56;
     for (int first = 0; first < store->card_count; first += STORE_COLUMNS) {
         add_row(shell, ROW_CARDS, SDL_min(store->card_count - first, STORE_COLUMNS), y, CARD_H, first);
         y += CARD_H + 14;
@@ -933,11 +951,11 @@ static void draw_apps(Shell *shell) {
             if (row->kind == ROW_TILES) last = row->y + row->height;
             if ((r == shell->row) != (pass == 1)) continue;
             for (int i = 0; i < row->count; ++i) {
-                if (row->kind == ROW_TILES) draw_tile(shell, tile_at(shell, row->first + i), PAGE_X + TILE_STEP * (float)i, row->y + top, focus_of(shell, r, i), 1);
+                if (row->kind == ROW_TILES) draw_tile(shell, tile_at(shell, row->first + i), PAGE_X + TILE_STEP * (float)i, row->y + top, focus_of(shell, r, i), 1, true);
                 else draw_card(shell, store->cards[row->first + i], PAGE_X + (float)CARD_STEP * i, row->y + top, focus_of(shell, r, i));
             }
         }
-    float y = (float)last + top + 40;
+    float y = (float)last + top + 82;
     text(shell, FONT_HEAD, T("Mağaza"), PAGE_X, y, 0, 0, white, 1);
     const char *state = store->state == STORE_READING ? T("Mağaza okunuyor…") : store->state == STORE_UNREACHABLE ? T("Mağazaya ulaşılamadı. İnternet bağlantısını kontrol et.") : "";
     text(shell, FONT_SMALL, state, PAGE_RIGHT, y, 1, 0, muted, 1);

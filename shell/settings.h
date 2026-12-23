@@ -11,8 +11,11 @@
 #define KEYBOARD_COLUMNS 10
 #define KEYBOARD_ACTIONS 6
 
+/* The pages of the first start, see setup.h. */
+enum { SETUP_NONE, SETUP_REMOTE, SETUP_LANGUAGE, SETUP_NETWORK, SETUP_TIME, SETUP_READY };
+
 enum {
-    SET_NOTHING, SET_WIFI, SET_NETWORK, SET_COUNTRY, SET_BLUETOOTH, SET_DEVICE, SET_VOLUME, SET_MUTE, SET_OUTPUT,
+    SET_NOTHING, SET_WIFI, SET_NETWORK, SET_COUNTRY, SET_BLUETOOTH, SET_REMOTE, SET_DEVICE, SET_VOLUME, SET_MUTE, SET_OUTPUT,
     SET_SAVER, SET_BACKDROP, SET_PERFORMANCE, SET_NAME, SET_ZONE, SET_CLOCK, SET_RESUME, SET_CLEAR_HISTORY,
     SET_CLEAR_PICTURES, SET_RESET, SET_SLEEP, SET_POWEROFF, SET_RESTART, SET_SECRET, SET_PAIRING, SET_LANGUAGE, SET_SETUP, SET_SETUP_NEXT,
     SET_LIVE_SEARCH, SET_LIVE_CHANNEL, SET_LIVE_VIEW, SET_LIVE_LISTS, SET_LIVE_SOURCE, SET_LIVE_FILE, SET_LIVE_ADDRESS, SET_LIVE_GUIDE,
@@ -204,7 +207,7 @@ static void build_network(Shell *shell) {
 
 static Icon device_icon(const BluetoothDevice *device) {
     if (device->audio) return ICON_SPEAKER;
-    return strncmp(device->icon, "input-", 6) == 0 ? ICON_KEYBOARD : strcmp(device->icon, "video-display") == 0 ? ICON_TV : ICON_BLUETOOTH;
+    return device->input ? ICON_KEYBOARD : strcmp(device->icon, "video-display") == 0 ? ICON_TV : ICON_BLUETOOTH;
 }
 
 static void build_bluetooth(Shell *shell) {
@@ -220,6 +223,9 @@ static void build_bluetooth(Shell *shell) {
                  T("Bluetooth hizmetine ulaşılamıyor.") : T("Bluetooth başlatılıyor…"), NULL);
         return;
     }
+    bool searching = shell->remote_until > SDL_GetTicks64();
+    item_add(shell, ITEM_ACTION, SET_REMOTE, ICON_KEYBOARD, T("Kumanda Ekle"), searching ? T("Aranıyor…") : NULL);
+    if (searching) item_add(shell, ITEM_NOTE, 0, 0, T("Kumandada Geri ve Ana Sayfa tuşlarına birlikte, ışığı yanıp sönene kadar bas. Gerisi kendiliğinden olur."), NULL);
     for (int paired = 1; paired >= 0; --paired) {
         bool heading = false;
         for (int i = 0; i < view->count; ++i) {
@@ -410,7 +416,7 @@ static void build_power(Shell *shell) {
 }
 
 static void setup_items(Shell *shell);
-static void setup_open(Shell *shell);
+static void setup_open(Shell *shell, int page);
 static void setup_next(Shell *shell);
 
 /* Rebuild the current tab. The selection follows its item when a list changes order. */
@@ -732,6 +738,9 @@ static void item_activate(Shell *shell, const Item *item) {
             }
             dialog_select(dialog, dialog->active < 0 ? 0 : dialog->active);
             break;
+        case SET_REMOTE:
+            shell->remote_until = shell->remote_until > SDL_GetTicks64() ? 0 : SDL_GetTicks64() + REMOTE_WAIT_MS;
+            break;
         case SET_DEVICE: {
             const BluetoothDevice *device = &shell->bluetooth_view.devices[item->index];
             if (shell->bluetooth_view.busy) notice(shell, T("Önce süren bağlantının tamamlanmasını bekle."));
@@ -813,7 +822,7 @@ static void item_activate(Shell *shell, const Item *item) {
             dialog->active = SDL_AtomicGet(&language_now);
             dialog_select(dialog, dialog->active);
             break;
-        case SET_SETUP: setup_open(shell); break;
+        case SET_SETUP: setup_open(shell, SETUP_LANGUAGE); break;
         case SET_SETUP_NEXT: setup_next(shell); break;
         case SET_RESUME:
             options->resume = !options->resume;
@@ -1155,6 +1164,40 @@ static bool handle_settings(Shell *shell, SDL_Keycode key) {
     return true;
 }
 
+/*
+ * At the first start, and after "add a remote", a remote that asks to be paired is taken without another
+ * key press. When that fails, for example because its keys were let go too early, it is tried again.
+ */
+static bool remote_adopt(Shell *shell) {
+    const BluetoothView *view = &shell->bluetooth_view;
+    bool first = shell->setup == SETUP_REMOTE;
+    Uint64 now = SDL_GetTicks64();
+    if (!first && !shell->remote_until) return false;
+    if (!first && (now > shell->remote_until || shell->page != PAGE_SETTINGS)) {
+        shell->remote_until = 0;
+        return true;
+    }
+    for (int i = 0; i < view->count; ++i) {
+        const BluetoothDevice *device = &view->devices[i];
+        if (!device->input) continue;
+        if (device->paired) {
+            if (first ? !device->connected : strcmp(device->address, shell->remote_address) != 0) continue;
+            shell->remote_until = 0;
+            shell->remote_address[0] = '\0';
+            shell->saver = false;
+            shell->last_input = now;
+            if (first) setup_next(shell);
+            return true;
+        }
+        if (view->busy || now < shell->remote_retry) continue;
+        shell->remote_retry = now + 4000;
+        snprintf(shell->remote_address, sizeof(shell->remote_address), "%s", device->address);
+        bluetooth_request(&shell->bluetooth, BLUETOOTH_PAIR, device, NULL);
+        return true;
+    }
+    return false;
+}
+
 /* Take over news from the network and Bluetooth threads. Returns true if anything changed. */
 static bool services_sync(Shell *shell) {
     bool changed = apps_sync(shell);
@@ -1211,6 +1254,7 @@ static bool services_sync(Shell *shell) {
         }
         changed = true;
     }
+    changed = remote_adopt(shell) || changed;
     return changed;
 }
 
@@ -1218,7 +1262,7 @@ static bool services_sync(Shell *shell) {
 static void services_show(Shell *shell) {
     bool open = shell->page == PAGE_SETTINGS && !shell->player.active && !shell->saver;
     wifi_show(&shell->wifi, (open && shell->settings_tab == 0) || (shell->setup && !shell->saver));
-    if (shell->bluetooth.thread) SDL_AtomicSet(&shell->bluetooth.visible, open && shell->settings_tab == 1);
+    if (shell->bluetooth.thread) SDL_AtomicSet(&shell->bluetooth.visible, (open && shell->settings_tab == 1) || shell->setup == SETUP_REMOTE);
 }
 
 #endif

@@ -18,7 +18,7 @@ def tokens(source):
     for match in re.finditer(r"/\*.*?\*/|//[^\n]*|" + STRING + r"|'(?:[^'\\]|\\.)'|[{};]|[^{};\"'/]+|.", source, re.S):
         piece = match.group(0)
         if piece[0] == '"':
-            yield match.start(), match.group(1), bool(tables), statement.rstrip().endswith("T("), statement
+            yield match.start(), match.group(1), bool(tables), (statement.rstrip().endswith("T(") or "text_in(" in statement), statement
             statement += '""'
         elif piece == "{":
             depth += 1

@@ -32,7 +32,9 @@ Here is what I have running on the Pi so far.
 - Live TV from M3U lists, with groups, search, favourites, logos, a programme guide and automatic reconnection.
 - A complete settings section: network, Bluetooth, sound, display, general, storage, system and power.
 - Wi-Fi setup on the screen: nearby networks, passwords typed on an on-screen keyboard, saved networks and region.
+- A home screen that belongs to the picture: the film fills the screen, the apps sit on one glass shelf, and the page bar only appears when the focus goes up to it.
 - Bluetooth setup for speakers, headphones, keyboards and remotes, with a choice of audio output.
+- Bluetooth remotes, such as those of Google TV and Android TV: the first start asks for the two pairing keys and connects the remote by itself. Later ones are added under Settings > Bluetooth.
 - A screen saver, a sleep timer, time zones, a device name and a settings reset.
 - Automatic, light, and standard performance modes with persistent settings.
 - Real system, memory, temperature, network, and storage information.

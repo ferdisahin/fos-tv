@@ -192,12 +192,25 @@ static void hero_layer(Shell *shell, uint64_t key, int top, float dim, float alp
 /* The background of the home page and of the wall of films. */
 static void hero_backdrop(Shell *shell, int top, float alpha) {
     const FilmUi *film = &shell->film;
-    float dim = shell->dim.value;
+    float dim = shell->dim.value, words = shell->page == PAGE_HOME ? fmaxf(hero_words(shell), row_focus(shell, 0)) : 1;
     if (film->back_ease >= 1 || alpha < 1) hero_layer(shell, film->back_key, top, dim, alpha);
     else {
         hero_layer(shell, film->back_old, top, dim, 1);
         hero_layer(shell, film->back_key, top, dim, film->back_ease);
     }
+    /* Words need a darker left half. The wallpaper is dark enough. */
+    float pictured = (film->back_key ? film->back_ease : 0) + (film->back_old ? 1 - film->back_ease : 0);
+    if (words * pictured * alpha <= 0.01f) return;
+    if (!shell->sheet) {
+        SDL_Surface *surface = picture_sheet();
+        shell->sheet = surface ? SDL_CreateTextureFromSurface(shell->renderer, surface) : NULL;
+        SDL_FreeSurface(surface);
+        if (!shell->sheet) return;
+        SDL_SetTextureBlendMode(shell->sheet, SDL_BLENDMODE_BLEND);
+    }
+    SDL_Rect area = {0, top, UI_WIDTH, UI_HEIGHT - top};
+    SDL_SetTextureAlphaMod(shell->sheet, (Uint8)(255 * fminf(1, words * pictured * alpha)));
+    SDL_RenderCopy(shell->renderer, shell->sheet, &area, &area);
 }
 
 static void hero_slide(Shell *shell, int index, float left, float top, float alpha) {
@@ -206,7 +219,6 @@ static void hero_slide(Shell *shell, int index, float left, float top, float alp
     const ArchiveFile *file = &film->data->files[film_target(shell, index)];
     const ResumePoint *resume = resume_find(&shell->resume, file->key);
     char facts[300], label[120];
-    snprintf(label, sizeof(label), "%s", resume ? T("KALDIĞIN YERDEN") : work->kind == WORK_SERIES ? T("SON EKLENEN DİZİ") : T("SON EKLENEN"));
     if (resume) {
         char span[32];
         format_span(resume->duration - resume->position, span, sizeof(span));
@@ -220,12 +232,15 @@ static void hero_slide(Shell *shell, int index, float left, float top, float alp
         snprintf(facts, sizeof(facts), "%s  ·  %s", episode, rest);
     }
 
-    float y = top + HERO_BUTTONS - 38;
-    film_details(shell, index, facts, left + 3, y, HERO_TEXT_W, white, alpha);
-    y -= 50;
+    /* The name and one line in the corner. The rest comes when the focus is up here. */
+    float words = alpha * hero_words(shell);
     bool large = text_width(shell, FONT_HERO, work->name) <= HERO_TEXT_W;
-    text(shell, large ? FONT_HERO : FONT_TITLE, work->name, left, y, 0, HERO_TEXT_W, white, alpha);
-    text(shell, FONT_SMALL, label, left + 3, y - 46, 0, HERO_TEXT_W, resume ? amber : soft, alpha);
+    text(shell, large ? FONT_HERO : FONT_TITLE, work->name, left - 2, top + 106, 0, HERO_TEXT_W, white, alpha);
+    if (resume) text(shell, FONT_SMALL, label, left + 2, top + 154, 0, HERO_TEXT_W, amber, alpha);
+    else film_details(shell, index, facts, left + 2, top + 154, HERO_TEXT_W, white, alpha);
+    if (words <= 0.01f) return;
+    if (resume) film_details(shell, index, facts, left + 2, top + 186, HERO_TEXT_W, white, words);
+    paragraph(shell, FONT_BODY, work->overview, left + 2, top + (resume ? 220 : 192), HERO_TEXT_W, resume ? 1 : 2, summary_color, words);
 }
 
 static void draw_slides(Shell *shell, int row, float alpha) {
@@ -240,6 +255,8 @@ static void draw_slides(Shell *shell, int row, float alpha) {
         float rest = 1 - (turn - 0.4f) / 0.6f;
         hero_slide(shell, film->slides[film->slide], PAGE_X + 40 * rest * rest * rest * (float)film->slide_step, top, alpha * (1 - rest * rest));
     }
+    alpha *= hero_words(shell);
+    if (alpha <= 0.01f) return;
     int index = film->slides[turn < 0.4f ? film->slide_old : film->slide];
     const ArchiveFile *file = &film->data->files[film_target(shell, index)];
     float x = PAGE_X, y = top + HERO_BUTTONS;

@@ -13,11 +13,13 @@
 #define VIDEO_H 104
 #define POSTER_STEP 197
 #define WIDE_H 106
-#define TILE_COLUMNS 4
-#define TILE_W 281
-#define TILE_H 118
-#define TILE_STEP 295.67f
-#define TILE_TOP 424
+#define TILE_COLUMNS 6
+#define TILE_W 172
+#define TILE_H 104
+#define TILE_STEP 199.2f
+#define TILE_ROW 156 /* From one row of tiles to the next, with room for the names. */
+#define TILE_TOP 542
+#define DOCK_EDGE 18
 #define PLATE_H 104
 #define FOLDER_H 84
 #define FILE_TOP 214
@@ -236,9 +238,9 @@ static void layout(Shell *shell) {
             int y = TILE_TOP;
             for (int first = 0; first < shell->store.tile_count; first += TILE_COLUMNS) {
                 add_row(shell, ROW_TILES, SDL_min(shell->store.tile_count - first, TILE_COLUMNS), y, TILE_H, first);
-                y += TILE_H + 14;
+                y += TILE_ROW;
             }
-            y += 58;
+            y += 30;
             if (shell->film.continue_count) {
                 add_row(shell, ROW_CONTINUE, shell->film.continue_count, y, POSTER_H + 48, 0);
                 y += POSTER_H + 48 + 66;
@@ -270,12 +272,12 @@ static void layout(Shell *shell) {
 
 static float scroll_target(const Shell *shell) {
     const Row *row = &shell->rows[shell->row];
-    int bottom = row->y + row->height + 34;
+    int bottom = row->y + row->height + (row->kind == ROW_TILES ? 48 : 34);
     /* The rows of posters stop at the same place, with the next one below. */
     if (shell->page == PAGE_HOME && (row->kind == ROW_CONTINUE || row->kind == ROW_RECENT)) {
         const Row *last = &shell->rows[shell->row_count - 1];
         int end = last->y + last->height + 34 - UI_HEIGHT;
-        return (float)SDL_max(SDL_min(row->y - 150, end), bottom - UI_HEIGHT);
+        return (float)SDL_max(SDL_min(row->y - 62, end), bottom - UI_HEIGHT);
     }
     return bottom > UI_HEIGHT ? (float)(bottom - UI_HEIGHT) : 0;
 }
@@ -365,6 +367,18 @@ static float focus_of(const Shell *shell, int row, int column) {
     return 0;
 }
 
+/* How much a whole row has the focus, whichever of its columns that is. */
+static float row_focus(const Shell *shell, int row) {
+    if (shell->row == row) return shell->old_row == row ? 1 : shell->focus_ease;
+    return shell->old_row == row ? 1 - shell->focus_ease : 0;
+}
+
+/* The home page belongs to the picture. The bar with the pages and the words about the film come with the focus. */
+static float hero_words(const Shell *shell) {
+    for (int r = 1; r < shell->row_count; ++r) if (shell->rows[r].kind == ROW_HERO) return row_focus(shell, r);
+    return 0;
+}
+
 /* Shared pieces */
 
 static void panel(Shell *shell, float x, float y, int w, int h, int radius, float focus, float grow, float alpha) {
@@ -437,21 +451,20 @@ static void draw_logo(Shell *shell, int logo, Icon icon, float x, float y, float
     SDL_RenderCopyF(shell->renderer, texture, NULL, &target);
 }
 
-/* A large tile with the name of an app or page. */
-static void draw_tile(Shell *shell, const Tile *tile, float x, float y, float focus, float alpha) {
-    if (alpha <= 0.01f || y > UI_HEIGHT + 30 || y + TILE_H < 0) return;
-    float grow = 0.035f * focus;
+/* The tile of an app or page. Its name is below it, always or while it has the focus. */
+static void draw_tile(Shell *shell, const Tile *tile, float x, float y, float focus, float alpha, bool named) {
+    if (alpha <= 0.01f || y > UI_HEIGHT + 30 || y + TILE_ROW < 0) return;
+    float grow = 0.13f * focus, middle = x + TILE_W / 2.0f;
+    int mark = tile->logo ? 66 : 54;
+    float size = (float)mark * (1 + grow);
     SDL_Color color = plate_ink(tile->top);
-    const char *name = tile->id[0] ? tile->name : T(tile->name);
-    if (focus > 0.01f) art_shape(&shell->art, SPRITE_GLOW, x, y, TILE_W, TILE_H, 22, glow_color, glow_color, grow, focus * alpha);
-    art_shape(&shell->art, SPRITE_PANEL, x, y, TILE_W, TILE_H, 22, tile->top, tile->bottom, grow, alpha);
-    art_shape(&shell->art, SPRITE_RING, x, y, TILE_W, TILE_H, 22, white, white, grow, (0.10f + 0.90f * focus) * alpha);
-    int font = text_width(shell, FONT_LABEL, name) <= TILE_W - 110 ? FONT_LABEL : FONT_CLOCK;
-    float mark = tile->logo ? 60 : 40, room = TILE_W - mark - 56;
-    float width = fminf(text_width(shell, font, name), room), left = x + (TILE_W - width - mark - 14) / 2;
-    if (tile->logo) draw_logo(shell, tile->logo, tile->icon, left, y + (TILE_H - mark) / 2, mark, color, alpha);
-    else art_icon(&shell->art, tile->icon, left, y + TILE_H / 2.0f - 20, 40, color, alpha);
-    text(shell, font, name, left + mark + 14, y + TILE_H / 2.0f, 0, room, color, alpha);
+    if (focus > 0.01f) art_shape(&shell->art, SPRITE_GLOW, x, y, TILE_W, TILE_H, 20, glow_color, glow_color, grow, 0.75f * focus * alpha);
+    art_shape(&shell->art, SPRITE_PANEL, x, y, TILE_W, TILE_H, 20, tile->top, tile->bottom, grow, alpha);
+    art_shape(&shell->art, SPRITE_RING, x, y, TILE_W, TILE_H, 20, white, white, grow, (0.08f + 0.82f * focus) * alpha);
+    if (tile->logo) draw_logo(shell, tile->logo, tile->icon, middle - size / 2, y + (TILE_H - size) / 2, size, color, alpha);
+    else art_icon(&shell->art, tile->icon, middle - (float)mark / 2, y + (float)(TILE_H - mark) / 2, mark, color, alpha);
+    text(shell, FONT_BODY, tile->id[0] ? tile->name : T(tile->name), middle, y + TILE_H + (named ? 24 : DOCK_EDGE + 15), 0.5f, TILE_W + 20, focus > 0.5f ? white : soft,
+         alpha * (named ? fmaxf(focus, 0.8f) : focus));
 }
 
 static void heading(Shell *shell, const char *name, float y) {
@@ -469,36 +482,66 @@ static void clock_text(const Shell *shell, char *value, size_t size) {
 }
 
 /* The name of the system, the same on every page: a sunrise plate with a play sign, then the two words. Returns its width. */
-static float draw_brand(Shell *shell, float x, float middle, float size) {
+static float draw_brand(Shell *shell, float x, float middle, float size, float alpha) {
     static const SDL_Color top = {255, 190, 92, 255}, bottom = {238, 84, 58, 255}, shine = {255, 255, 255, 70};
     bool large = size > 40;
     int plate = (int)size, radius = (int)(size * 0.3f);
     float y = middle - size / 2, left = x;
-    art_shape(&shell->art, SPRITE_PANEL, x, y, plate, plate, radius, top, bottom, 0, 1);
-    art_shape(&shell->art, SPRITE_RING, x, y, plate, plate, radius, shine, shine, 0, 0.35f);
-    art_icon(&shell->art, ICON_PLAY, x + size * 0.21f, y + size * 0.2f, (int)(size * 0.6f), white, 1);
+    art_shape(&shell->art, SPRITE_PANEL, x, y, plate, plate, radius, top, bottom, 0, alpha);
+    art_shape(&shell->art, SPRITE_RING, x, y, plate, plate, radius, shine, shine, 0, 0.35f * alpha);
+    art_icon(&shell->art, ICON_PLAY, x + size * 0.21f, y + size * 0.2f, (int)(size * 0.6f), white, alpha);
+    if (size < 30) return size; /* Only the sign. */
     x += size + size * 0.32f;
-    x += text(shell, large ? FONT_HERO : FONT_LABEL, "fos", x, middle - 1, 0, 0, white, 1) + size * 0.2f;
-    x += text(shell, large ? FONT_TITLE : FONT_CLOCK, "TV", x, middle + (large ? 5.5f : 0.5f), 0, 0, (SDL_Color){255, 176, 96, 255}, 1);
+    x += text(shell, large ? FONT_HERO : FONT_LABEL, "fos", x, middle - 1, 0, 0, white, alpha) + size * 0.2f;
+    x += text(shell, large ? FONT_TITLE : FONT_CLOCK, "TV", x, middle + (large ? 5.5f : 0.5f), 0, 0, (SDL_Color){255, 176, 96, 255}, alpha);
     return x - left;
 }
 
 /* Navigation bar */
 
+/* Wi-Fi needs some seconds after the start, which is nothing to warn of. */
+static bool offline(const Shell *shell) {
+    return shell->last_system_check && !shell->system.interface_name[0] && (shell->system.uptime_s < 0 || shell->system.uptime_s > 40);
+}
+
+/* All that the home page shows at the top while the focus is further down: the clock and the sign of FOS TV. */
+static void draw_corner(Shell *shell, float alpha) {
+    static const SDL_Color glass = {22, 22, 28, 150};
+    if (alpha <= 0.01f) return;
+    char value[48];
+    clock_text(shell, value, sizeof(value));
+    const char *warning = offline(shell) ? T("Ağ yok") : shell->muted ? T("Sessiz") : "";
+    bool music = listening(shell);
+    float clock = text_width(shell, FONT_HEAD, value), extra = warning[0] ? text_width(shell, FONT_SMALL, warning) + 14 : 0;
+    int width = (int)(clock + extra) + 62 + (music ? 32 : 0);
+    float x = PAGE_RIGHT - (float)width;
+    art_shape(&shell->art, SPRITE_PANEL, x, 28, width, 40, 20, glass, glass, 0, alpha);
+    x += 18;
+    if (music) {
+        art_icon(&shell->art, ICON_NOTE, x - 2, 38, 20, amber, alpha);
+        x += 32;
+    }
+    text(shell, FONT_SMALL, warning, x, 48, 0, 0, shell->muted && !offline(shell) ? soft : amber, alpha);
+    text(shell, FONT_HEAD, value, x + extra, 48, 0, 0, white, alpha);
+    draw_brand(shell, PAGE_RIGHT - 34, 48, 26, alpha);
+}
+
 static void draw_nav(Shell *shell) {
     Art *art = &shell->art;
     float x = PAGE_X, width;
     char value[48];
+    float focus = row_focus(shell, 0), alpha = shell->page == PAGE_HOME ? focus : 1;
+    if (alpha < 1) draw_corner(shell, (1 - alpha) * (1 - shell->scroll.value / 70));
+    if (alpha <= 0.01f) return;
     clock_text(shell, value, sizeof(value));
-    text(shell, FONT_CLOCK, value, PAGE_RIGHT, 41, 1, 0, white, 1);
+    text(shell, FONT_CLOCK, value, PAGE_RIGHT, 41, 1, 0, white, alpha);
     if (shell->page == PAGE_FILMS && shell->film.open) {
         /* A film has the screen for itself. */
         art_icon(art, ICON_BACK, PAGE_X - 6, 29, 24, white, 1);
-        draw_brand(shell, PAGE_X + 34, 41, 32);
+        draw_brand(shell, PAGE_X + 34, 41, 32, 1);
         return;
     }
-    draw_brand(shell, x, 41, 32);
-    float focus = shell->row == 0 ? shell->old_row == 0 ? 1 : shell->focus_ease : shell->old_row == 0 ? 1 - shell->focus_ease : 0;
+    draw_brand(shell, x, 41, 32, alpha);
     int here = tab_of(shell->page), count = TAB_COUNT + listening(shell), current = shell->row == 0 ? shell->columns[0] : here;
     if (focus > 0.01f) {
         /* Stretch the pill while it slides, so only one sprite per tab is needed. */
@@ -518,22 +561,20 @@ static void draw_nav(Shell *shell) {
         bool covered = focus > 0.5f && i == current;
         SDL_Color color = covered ? ink : i == here ? white : i == TAB_LISTEN ? amber : soft;
         if (i == TAB_SEARCH || i > TAB_LIBRARY) {
-            art_icon(art, tabs[i].icon, x + 10, 30, 22, color, 1);
+            art_icon(art, tabs[i].icon, x + 10, 30, 22, color, alpha);
             continue;
         }
-        text(shell, FONT_HEAD, T(tabs[i].name), x + width / 2, 41, 0.5f, 0, color, 1);
-        if (i == here && !covered) fill(shell->renderer, (int)x + 22, 60, (int)width - 44, 3, white);
+        text(shell, FONT_HEAD, T(tabs[i].name), x + width / 2, 41, 0.5f, 0, color, alpha);
+        if (i == here && !covered && alpha > 0.9f) fill(shell->renderer, (int)x + 22, 60, (int)width - 44, 3, white);
     }
     nav_place(shell, TAB_SETTINGS, &x, &width);
     x -= 14;
     if (shell->muted || shell->volume < 100) {
         if (shell->muted) snprintf(value, sizeof(value), T("Sessiz"));
         else snprintf(value, sizeof(value), T("Ses %%%d"), shell->volume);
-        x -= text(shell, FONT_SMALL, value, x, 42, 1, 0, soft, 1) + 14;
+        x -= text(shell, FONT_SMALL, value, x, 42, 1, 0, soft, alpha) + 14;
     }
-    /* Wi-Fi needs some seconds after the start, which is nothing to warn of. */
-    if (shell->last_system_check && !shell->system.interface_name[0] && (shell->system.uptime_s < 0 || shell->system.uptime_s > 40))
-        text(shell, FONT_SMALL, T("Ağ yok"), x, 42, 1, 0, amber, 1);
+    if (offline(shell)) text(shell, FONT_SMALL, T("Ağ yok"), x, 42, 1, 0, amber, alpha);
 }
 
 /* Home and films */
@@ -553,7 +594,7 @@ static int featured_film(const Shell *shell) {
 
 static void draw_hero(Shell *shell, int row, float alpha) {
     if (alpha <= 0.01f) return;
-    float y = shell->rows[row].y - 246 - shell->scroll.value;
+    float y = shell->rows[row].y - 246 - shell->scroll.value, shown = shell->page == PAGE_HOME ? alpha * hero_words(shell) : alpha;
     const char *eyebrow, *title, *first, *second = NULL;
     char detail[128] = "";
     Icon first_icon = ICON_PLAY, second_icon = ICON_FILM;
@@ -610,8 +651,8 @@ static void draw_hero(Shell *shell, int row, float alpha) {
     text(shell, large ? FONT_HERO : FONT_TITLE, title, PAGE_X, y + 164, 0, 660, white, alpha);
     text(shell, FONT_BODY, detail, PAGE_X + 3, y + 214, 0, 620, soft, alpha);
     float x = PAGE_X;
-    x += action(shell, first_icon, first, x, y + 246, row, 0, alpha) + 14;
-    if (second) x += action(shell, second_icon, second, x, y + 246, row, 1, alpha) + 14;
+    x += action(shell, first_icon, first, x, y + 246, row, 0, shown) + 14;
+    if (second) x += action(shell, second_icon, second, x, y + 246, row, 1, shown) + 14;
     if (third) action(shell, ICON_SEARCH, third, x, y + 246, row, 2, alpha);
 }
 
@@ -636,7 +677,11 @@ static void draw_scenic(Shell *shell) {
                 if (!films_page && shell->film.slide_count) draw_slides(shell, r, hero);
                 else draw_hero(shell, r, hero);
             } else if (row->kind == ROW_TILES) {
-                float alpha = fminf(1, 1 - (shell->scroll.value - (row->y - 122)) / 40);
+                if (row->first == 0) {
+                    static const SDL_Color glass_light = {168, 168, 178, 128}, glass_dark = {132, 132, 142, 128};
+                    art_shape(&shell->art, SPRITE_PANEL, PAGE_X - DOCK_EDGE, y - DOCK_EDGE, PAGE_W + 2 * DOCK_EDGE, TILE_H + 2 * DOCK_EDGE, 34, glass_light, glass_dark, 0, 1);
+                    art_shape(&shell->art, SPRITE_RING, PAGE_X - DOCK_EDGE, y - DOCK_EDGE, PAGE_W + 2 * DOCK_EDGE, TILE_H + 2 * DOCK_EDGE, 34, white, white, 0, 0.14f);
+                }
                 for (int order = 0; order <= row->count; ++order) {
                     int i = order < row->count ? order : shell->columns[r];
                     if ((order < row->count) == (r == shell->row && i == shell->columns[r])) continue;
@@ -644,7 +689,7 @@ static void draw_scenic(Shell *shell) {
                     bool moving = store->moving[0], own = r == shell->row && i == shell->columns[r];
                     SDL_FPoint shift = store->shift[row->first + i];
                     float left = 1 - shell->focus_ease, x = PAGE_X + TILE_STEP * (float)i + shift.x * left, top = y + shift.y * left;
-                    draw_tile(shell, &store->tiles[row->first + i], x, top, moving ? own : focus_of(shell, r, i), moving && !own ? alpha * 0.5f : alpha);
+                    draw_tile(shell, &store->tiles[row->first + i], x, top, moving ? own : focus_of(shell, r, i), moving && !own ? 0.5f : 1, false);
                     if (!moving || !own) continue;
                     /* Arrows show where the tile can go. */
                     int at = row->first + i;
@@ -652,8 +697,8 @@ static void draw_scenic(Shell *shell) {
                     for (int side = 0; side < 2; ++side) {
                         if (side ? at + 1 >= store->tile_count : at == 0) continue;
                         float middle = side ? x + TILE_W + 5 : x - 5;
-                        art_shape(&shell->art, SPRITE_PANEL, middle - 17, top + TILE_H / 2.0f - 17, 34, 34, 17, badge, badge, 0, alpha);
-                        text(shell, FONT_HEAD, side ? "›" : "‹", middle, top + TILE_H / 2.0f - 2, 0.5f, 0, ink, alpha);
+                        art_shape(&shell->art, SPRITE_PANEL, middle - 17, top + TILE_H / 2.0f - 17, 34, 34, 17, badge, badge, 0, 1);
+                        text(shell, FONT_HEAD, side ? "›" : "‹", middle, top + TILE_H / 2.0f - 2, 0.5f, 0, ink, 1);
                     }
                 }
             } else if (row->kind == ROW_EMPTY) {
@@ -826,7 +871,7 @@ static void draw_player(Shell *shell) {
 static void draw_page(Shell *shell) {
     if (shell->page == PAGE_HOME || shell->page == PAGE_FILMS) hero_backdrop(shell, 0, 1);
     else art_backdrop(&shell->art, 0, shell->dim.value, 1);
-    bool scrolled = shell->scroll.value > 0.5f;
+    bool scrolled = shell->scroll.value > 0.5f && shell->page != PAGE_HOME;
     if (scrolled) SDL_RenderSetClipRect(shell->renderer, &(SDL_Rect){0, NAV_BOTTOM, UI_WIDTH, UI_HEIGHT - NAV_BOTTOM});
     if (shell->page == PAGE_HOME || shell->page == PAGE_FILMS) draw_scenic(shell);
     else if (shell->page == PAGE_SETTINGS) draw_settings(shell);
@@ -837,7 +882,7 @@ static void draw_page(Shell *shell) {
     if (scrolled) SDL_RenderSetClipRect(shell->renderer, NULL);
     /* Fade new pages in by laying the backdrop over them. */
     if (shell->page_ease < 1) {
-        if (shell->page == PAGE_HOME || shell->page == PAGE_FILMS) hero_backdrop(shell, NAV_BOTTOM, 1 - shell->page_ease);
+        if (shell->page == PAGE_HOME || shell->page == PAGE_FILMS) hero_backdrop(shell, shell->page == PAGE_HOME ? 0 : NAV_BOTTOM, 1 - shell->page_ease);
         else art_backdrop(&shell->art, NAV_BOTTOM, shell->dim.value, 1 - shell->page_ease);
     }
     draw_nav(shell);

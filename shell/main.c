@@ -58,8 +58,10 @@
 #define MARGIN_LIMIT 5
 #define GRID_SIMILAR 6
 #define FILM_TABS (FILM_SEASONS + 4)
-#define TILE_LIMIT (APP_LIMIT + 4)
+#define TILE_LIMIT (APP_LIMIT + 6)
 #define TILE_HOLD_MS 550
+#define REMOTE_WAIT_MS 90000
+#define HOME_ROW 2 /* The row of the home page with the first tiles, below the bar and the film. */
 #define APP_SECTIONS 24
 #define APP_ENTRIES 1200
 #define APP_FAVORITES 200
@@ -365,6 +367,7 @@ typedef struct {
     long installing_size;
     Tile tiles[TILE_LIMIT];
     int tile_count;
+    int left_row, left_column; /* The tile that led away from the home page. */
     /* The order that the viewer chose, by tile_key(). */
     char order[TILE_LIMIT][APP_ID + 1];
     int order_count;
@@ -470,6 +473,10 @@ typedef struct {
     Uint64 page_changed;
     Uint64 last_step;
     float focus_ease;
+    Uint64 remote_until; /* Until then a new remote control is paired by itself. */
+    Uint64 remote_retry;
+    char remote_address[24]; /* The one that is being paired. */
+    SDL_Texture *sheet; /* Darkens a large picture where words lie over it. */
     float page_ease;
     Spring nav_x;
     Spring nav_w;
@@ -566,6 +573,12 @@ static void tile_move_end(Shell *shell, bool keep);
 
 static void page_open(Shell *shell, int page, int row) {
     bool changed = page != shell->page;
+    /* The home page opens on its tiles, and on the one that led away from it. */
+    if (changed && shell->page == PAGE_HOME) {
+        bool tile = shell->row < shell->row_count && shell->rows[shell->row].kind == ROW_TILES;
+        shell->store.left_row = tile ? shell->row : 0;
+        shell->store.left_column = tile ? shell->columns[shell->row] : 0;
+    }
     if (shell->store.moving[0]) tile_move_end(shell, true);
     shell->store.held = 0;
     shell->page = page;
@@ -587,6 +600,11 @@ static void page_open(Shell *shell, int page, int row) {
     shell->old_row = shell->row == 0 && row == 0 ? 0 : -1;
     shell->old_column = -1;
     shell->row = row < shell->row_count ? row : shell->row_count - 1;
+    if (page == PAGE_HOME && row == 1) {
+        int left = changed ? shell->store.left_row : 0;
+        shell->row = left && left < shell->row_count && shell->rows[left].kind == ROW_TILES ? left : HOME_ROW;
+        if (shell->row == left) shell->columns[left] = SDL_min(shell->store.left_column, shell->rows[left].count - 1);
+    }
     shell->focus_changed = SDL_GetTicks64();
     if (changed) {
         shell->scroll = shell->continue_x = shell->recent_x = (Spring){0, 0};
@@ -928,7 +946,7 @@ static bool activate(Shell *shell) {
                 listen_open(shell);
                 return true;
             }
-            if (shell->row_count > 1) focus_move(shell, 1, shell->columns[1]);
+            if (shell->row_count > 1) focus_move(shell, shell->page == PAGE_HOME ? HOME_ROW : 1, shell->columns[shell->page == PAGE_HOME ? HOME_ROW : 1]);
             return true;
         case ROW_HERO:
             if (shell->page == PAGE_FILMS && shell->film.search[0]) {
@@ -1103,6 +1121,15 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
     }
 
     if (shell->store.moving[0]) return tile_move_key(shell, key);
+    /* Keys of remote controls for Google TV and the like. */
+    if (key == SDLK_AC_SEARCH) {
+        film_search(shell);
+        return true;
+    }
+    if (key == SDLK_F13 || key == SDLK_F14 || key == SDLK_F15) {
+        page_open(shell, key == SDLK_F13 ? PAGE_TV : key == SDLK_F14 ? PAGE_SETTINGS : PAGE_APPS, 1);
+        return true;
+    }
     if (key == SDLK_ESCAPE || key == SDLK_BACKSPACE) {
         if (shell->page == PAGE_SETTINGS && shell->row > 0 && settings_leave_items(shell)) return true;
         if (app_page_open(shell)) {
@@ -1126,7 +1153,7 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
             return true;
         }
         if (shell->page != PAGE_HOME) page_open(shell, PAGE_HOME, 1);
-        else if (shell->row != 1) focus_move(shell, 1, 0);
+        else if (shell->row != HOME_ROW) focus_move(shell, HOME_ROW, shell->columns[HOME_ROW]);
         else return false;
         return true;
     }
@@ -1215,7 +1242,7 @@ static int init(Shell *shell, bool self_test, bool remote_mode) {
     shell->remote.frame_fd = shell->remote.input_fd = shell->remote.lock_fd = -1;
     shell->cec.fd = -1;
     shell->old_row = -1;
-    shell->row = 1;
+    shell->row = HOME_ROW;
     shell->self_test = self_test;
     shell->preference = self_test ? PERFORMANCE_AUTO : settings_load();
     shell->volume = self_test ? 100 : settings_volume();
@@ -1413,7 +1440,8 @@ static int core_test(Shell *shell) {
     if (cec_key(CEC_OP_UI_CMD_SELECT) != SDLK_RETURN || cec_key(CEC_OP_UI_CMD_BACK) != SDLK_ESCAPE ||
         cec_key(CEC_OP_UI_CMD_UP) != SDLK_UP || cec_key(CEC_OP_UI_CMD_DEVICE_ROOT_MENU) != SDLK_HOME ||
         cec_key(0x25) != SDLK_5 || cec_key(0xff) != SDLK_UNKNOWN) result = test_failed(__LINE__);
-    if (remote_key(KEY_OK) != SDLK_RETURN || remote_key(KEY_NUMERIC_9) != SDLK_9 || remote_key(KEY_ENTER) != SDLK_UNKNOWN) result = test_failed(__LINE__);
+    if (remote_key(KEY_OK) != SDLK_RETURN || remote_key(KEY_NUMERIC_9) != SDLK_9 || remote_key(KEY_ENTER) != SDLK_UNKNOWN ||
+        remote_key(KEY_SELECT) != SDLK_RETURN || remote_key(KEY_ASSISTANT) != SDLK_AC_SEARCH || remote_key(KEY_PROGRAM) != SDLK_F13) result = test_failed(__LINE__);
     CecInput remote = {.fd = -1, .physical = 0x2000, .logical = 4};
     struct cec_msg ask = {.len = 2, .msg = {0x04, CEC_MSG_GIVE_DEVICE_POWER_STATUS}}, answer;
     if (!cec_answer(&remote, &ask, &answer) || answer.msg[0] != 0x40 || answer.msg[2] != CEC_OP_POWER_STATUS_ON) result = test_failed(__LINE__);
@@ -1466,7 +1494,8 @@ static int core_test(Shell *shell) {
     if (apps_test(shell)) result = test_failed(__LINE__);
     if (device_test()) result = test_failed(__LINE__);
     /* Page order and focus: up to the bar, across to the settings, down into them. */
-    if (shell->page != PAGE_HOME || shell->row != 1) result = test_failed(__LINE__);
+    if (shell->page != PAGE_HOME || shell->row != HOME_ROW) result = test_failed(__LINE__);
+    handle_key(shell, SDLK_UP);
     handle_key(shell, SDLK_UP);
     for (int i = 0; i < TAB_COUNT + 1; ++i) handle_key(shell, SDLK_RIGHT);
     if (shell->page != PAGE_SETTINGS || shell->row != 0) result = test_failed(__LINE__);
@@ -1539,7 +1568,7 @@ static int core_test(Shell *shell) {
     shell->saver = false;
     handle_key(shell, SDLK_ESCAPE);
     handle_key(shell, SDLK_ESCAPE);
-    if (shell->page != PAGE_HOME || shell->row != 1) result = test_failed(__LINE__);
+    if (shell->page != PAGE_HOME || shell->row != HOME_ROW) result = test_failed(__LINE__);
     page_open(shell, PAGE_FILES, 1);
     draw(shell, NULL);
     /* The folder, which sorts first, the readme and the saved setting. */
@@ -1705,11 +1734,12 @@ int main(int argc, char **argv) {
     if (!live_start(&shell.live)) fprintf(stderr, "FOS_LIVE_UNAVAILABLE\n");
     if (!wifi_start(&shell.wifi)) fprintf(stderr, "FOS_WIFI_UNAVAILABLE\n");
     if (!bluetooth_start(&shell.bluetooth, shell.options.speaker)) fprintf(stderr, "FOS_BLUETOOTH_UNAVAILABLE\n");
-    if (setup_wanted()) setup_open(&shell);
+    if (setup_wanted()) setup_open(&shell, SETUP_REMOTE);
     else display_trial_open(&shell);
     shell.last_input = SDL_GetTicks64();
     if (shell.opening) shell.opening = shell.last_input;
     shell.running = true;
+    Uint64 beat_at = 0;
     while (shell.running) {
         SDL_Event event;
         bool playing = shell.player.active;
@@ -1734,6 +1764,8 @@ int main(int argc, char **argv) {
             if (playing) step = shell.player.failed ? 1000 : shell.player.paused ? 250 : shell.tv.playing && !shell.tv.steady ? 40 :
                                       shell.last_frame_ms < 11.0 ? 12 - (int)shell.last_frame_ms : 1;
             if (shell.store.held == 1 && step > 30) step = 30;
+            bool beating = shell.setup == SETUP_REMOTE && !playing && !shell.saver && !shell.lite;
+            if (beating) step = now < beat_at ? (int)(beat_at - now) : 0;
             if (wait > step) wait = step;
             bool waited = false;
             if (playing && wait > 0) {
@@ -1752,6 +1784,10 @@ int main(int argc, char **argv) {
                 if (!received) received = SDL_WaitEventTimeout(&event, wait);
             }
             if (hold_due(&shell)) redraw = true;
+            if (beating && SDL_GetTicks64() >= beat_at) {
+                beat_at = SDL_GetTicks64() + 40;
+                redraw = true;
+            }
             if (tv_sync(&shell) && shell.page == PAGE_TV) redraw = true;
             if (services_sync(&shell)) redraw = true;
             if (!playing && listen_tick(&shell)) redraw = true;
