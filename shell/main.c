@@ -37,7 +37,8 @@
 #define TEXT_CACHE_SIZE 160
 #define FILE_ROWS 7
 #define SETTINGS_COUNT 8
-#define SETTINGS_STEP 52
+#define SETTINGS_STEP 60
+#define SETTINGS_TOP 150
 #define ITEM_LIMIT 96
 #define DIALOG_OPTIONS 16
 #define ROW_LIMIT 1400
@@ -203,6 +204,7 @@ typedef struct {
     bool locked;
     int y;
     int height;
+    int lines; /* Of a note. */
 } Item;
 
 typedef enum { DIALOG_NONE, DIALOG_LIST, DIALOG_KEYBOARD, DIALOG_FORM } DialogKind;
@@ -502,6 +504,8 @@ typedef struct {
     int setup; /* The page of the first setup, or 0. */
     bool region_asked, setup_joined;
     Spring item_scroll;
+    Uint64 section_changed; /* Going into a section of the settings and out of it. */
+    float section_ease;
     Dialog dialog;
     char notice[160];
     Uint64 notice_until;

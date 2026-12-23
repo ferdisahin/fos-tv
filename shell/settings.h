@@ -31,6 +31,12 @@ static const Icon settings_icons[SETTINGS_COUNT] = {
     ICON_WIFI, ICON_BLUETOOTH, ICON_SPEAKER, ICON_DISPLAY, ICON_GEAR, ICON_DISK, ICON_CHIP, ICON_POWER
 };
 
+static const char *settings_about[SETTINGS_COUNT] = {
+    "Wi-Fi, kablolu ağ ve bağlantı bilgileri", "Kumanda, kulaklık, hoparlör ve klavye", "Ses düzeyi, ses çıkışı ve tuş sesleri",
+    "Görüntü modu, ekran koruyucu ve arka plan", "Dil, saat, cihaz adı ve izleme", "Boş alan ve ağ klasörleri", "Sürüm, güncelleme ve cihaz bilgileri",
+    "Uyku zamanlayıcısı, yeniden başlatma ve kapatma"
+};
+
 static const int saver_minutes[] = {0, 3, 5, 10, 20, 30};
 static const int sleep_minutes[] = {0, 15, 30, 60, 90, 120};
 static const char *backdrops[] = {"Canlı", "Yumuşak", "Karanlık"};
@@ -60,6 +66,7 @@ static void zone_apply(int zone) {
 }
 
 static bool app_page_open(const Shell *shell);
+static float paragraph(Shell *shell, int font, const char *value, float x, float y, int width, int lines, SDL_Color color, float alpha);
 static void app_detail_close(Shell *shell);
 static void tiles_collect(Shell *shell);
 static void build_app(Shell *shell);
@@ -420,6 +427,19 @@ static void setup_open(Shell *shell, int page);
 static void setup_next(Shell *shell);
 
 /* Rebuild the current tab. The selection follows its item when a list changes order. */
+/* Where the list is: at the right half for the settings and the first setup, wider for the page of an app. */
+static bool settings_open(const Shell *shell) {
+    return shell->page == PAGE_SETTINGS && !shell->setup;
+}
+
+static int side_left(const Shell *shell) {
+    return shell->setup ? 612 : settings_open(shell) ? PAGE_RIGHT - 596 : SIDE_X;
+}
+
+static int side_width(const Shell *shell) {
+    return shell->setup || settings_open(shell) ? 596 : SIDE_W;
+}
+
 static void settings_build(Shell *shell) {
     static void (*const builders[SETTINGS_COUNT])(Shell *) = {
         build_network, build_bluetooth, build_sound, build_display, build_general, build_storage, build_system, build_power
@@ -431,11 +451,20 @@ static void settings_build(Shell *shell) {
     if (shell->setup) setup_items(shell);
     else if (app_page_open(shell)) build_app(shell);
     else builders[shell->settings_tab](shell);
-    int y = shell->setup ? 200 : 122, match = -1, nearest = -1;
+    /* The title of the page says the first heading already. */
+    if (settings_open(shell) && shell->item_count && shell->items[0].kind == ITEM_SECTION && strcmp(shell->items[0].title, T(settings_tabs[shell->settings_tab])) == 0) {
+        shell->items[0].title[0] = '\0';
+        shell->items[0].height = 0;
+    }
+    int y = shell->setup ? 200 : settings_open(shell) ? SETTINGS_TOP : 122, match = -1, nearest = -1;
     for (int i = 0; i < shell->item_count; ++i) {
         Item *item = &shell->items[i];
         if (item->kind == ITEM_SECTION && i) y += 12;
         item->y = y;
+        if (item->kind == ITEM_NOTE) {
+            item->lines = SDL_min((int)(text_width(shell, FONT_SMALL, item->title) / (float)(side_width(shell) - 70)) + 1, 3);
+            item->height = 14 + (int)((float)item->lines * font_sizes[FONT_SMALL] * 1.4f);
+        }
         y += item->height;
         if (!item_focusable(item)) continue;
         if (match < 0 && item->id == selected.id && item->key == selected.key && strcmp(item->title, selected.title) == 0) match = i;
@@ -446,7 +475,12 @@ static void settings_build(Shell *shell) {
 
 static float item_scroll_target(const Shell *shell) {
     if (!shell->item_focus || shell->item >= shell->item_count) return 0;
-    const Item *item = &shell->items[shell->item];
+    const Item *item = &shell->items[shell->item], *last = &shell->items[shell->item_count - 1];
+    if (settings_open(shell)) {
+        /* The focus stays near the middle, with what comes next in sight. */
+        int middle = item->y + item->height / 2 - 400, end = last->y + last->height + 40 - UI_HEIGHT;
+        return (float)SDL_max(SDL_min(middle, end), 0);
+    }
     int below = item->y + item->height + 70 - UI_HEIGHT;
     return below > 0 ? (float)below : 0;
 }
@@ -471,20 +505,25 @@ static void draw_toggle(Shell *shell, float x, float y, bool on, bool covered) {
 }
 
 static void draw_item(Shell *shell, const Item *item, float y, bool focused) {
-    const int side_x = shell->setup ? 612 : SIDE_X, side_w = shell->setup ? 596 : SIDE_W;
+    const int side_x = side_left(shell), side_w = side_width(shell);
+    const bool plain = settings_open(shell);
     if (y > UI_HEIGHT || y + item->height < (shell->setup ? 0 : NAV_BOTTOM)) return;
     if (item->kind == ITEM_SECTION) {
-        text(shell, FONT_CLOCK, item->title, side_x, y + 18, 0, 0, white, 1);
+        if (plain) text(shell, FONT_SMALL, item->title, side_x + 22, y + 26, 0, 0, soft, 1);
+        else text(shell, FONT_CLOCK, item->title, side_x, y + 18, 0, 0, white, 1);
         return;
     }
     if (item->kind == ITEM_NOTE) {
-        text(shell, FONT_SMALL, item->title, side_x + 4, y + 16, 0, side_w - 8, muted, 1);
+        paragraph(shell, FONT_SMALL, item->title, (float)side_x + (plain ? 22 : 4), y + 16, side_w - (plain ? 44 : 8), item->lines, muted, 1);
         return;
     }
-    panel(shell, side_x, y, side_w, ITEM_H, 14, focused ? 1 : 0, 0, focused ? 1 : item->kind == ITEM_INFO ? 0.42f : 0.62f);
+    panel(shell, side_x, y, side_w, ITEM_H, 14, focused ? 1 : 0, plain ? 0.015f : 0, focused ? 1 : item->kind == ITEM_INFO ? 0.42f : 0.62f);
     SDL_Color color = focused ? ink : white, quiet = focused ? quiet_ink : soft;
     float middle = y + ITEM_H / 2.0f, right = side_x + side_w - 22;
-    art_icon(&shell->art, item->icon, side_x + 20, y + 15, 24, item->on && item->kind == ITEM_ACTION && !focused ? amber : color, 1);
+    /* Only what differs from row to row needs an icon in the settings: the strength of a network, the kind of a device. */
+    bool marked = !plain || item->id == SET_NETWORK || item->id == SET_DEVICE || item->id == SET_SHARE;
+    const int left = side_x + (marked ? 62 : 22), room = SDL_min(420, side_w / 2);
+    if (marked) art_icon(&shell->art, item->icon, side_x + 20, y + 15, 24, item->on && item->kind == ITEM_ACTION && !focused ? amber : color, 1);
     if (item->kind == ITEM_TOGGLE) {
         draw_toggle(shell, right - 52, y + 13, item->on, focused);
         right -= 70;
@@ -498,25 +537,27 @@ static void draw_item(Shell *shell, const Item *item, float y, bool focused) {
     } else if (item->kind == ITEM_SLIDER) {
         right -= text(shell, FONT_BODY, item->value, right, middle, 1, 0, color, 1);
         right = side_x + side_w - 100;
+        const int bar = side_w > 700 ? 360 : 230;
         SDL_Color track = focused ? (SDL_Color){190, 190, 198, 255} : (SDL_Color){74, 74, 84, 255};
-        fill(shell->renderer, (int)right - 360, (int)middle - 3, 360, 6, track);
-        fill(shell->renderer, (int)right - 360, (int)middle - 3, 360 * item->level / 100, 6, color);
-        art_shape(&shell->art, SPRITE_PANEL, right - 360 + 3.6f * item->level - 9, middle - 9, 18, 18, 9, color, color, 0, 1);
-        text(shell, FONT_BODY, item->title, side_x + 62, middle, 0, 280, color, 1);
+        fill(shell->renderer, (int)right - bar, (int)middle - 3, bar, 6, track);
+        fill(shell->renderer, (int)right - bar, (int)middle - 3, bar * item->level / 100, 6, color);
+        art_shape(&shell->art, SPRITE_PANEL, right - (float)bar + (float)(bar * item->level) / 100 - 9, middle - 9, 18, 18, 9, color, color, 0, 1);
+        text(shell, FONT_BODY, item->title, left, middle, 0, (int)right - bar - left - 24, color, 1);
         return;
     }
-    float width = text(shell, FONT_SMALL, item->value, right, middle, 1, 420, quiet, 1);
+    float width = text(shell, FONT_SMALL, item->value, right, middle, 1, room, quiet, 1);
     float raise = item->level >= 0 ? 4 : 0;
-    text(shell, FONT_BODY, item->title, side_x + 62, middle - raise, 0, (int)(right - width - side_x - 86), color, 1);
+    text(shell, FONT_BODY, item->title, left, middle - raise, 0, (int)(right - width) - left - 24, color, 1);
     if (item->level >= 0) {
-        fill(shell->renderer, side_x + 62, (int)y + ITEM_H - 11, side_w - 84, 3, focused ? (SDL_Color){190, 190, 198, 255} : (SDL_Color){74, 74, 84, 255});
-        fill(shell->renderer, side_x + 62, (int)y + ITEM_H - 11, (side_w - 84) * item->level / 100, 3, color);
+        fill(shell->renderer, left, (int)y + ITEM_H - 11, side_x + side_w - 22 - left, 3, focused ? (SDL_Color){190, 190, 198, 255} : (SDL_Color){74, 74, 84, 255});
+        fill(shell->renderer, left, (int)y + ITEM_H - 11, (side_x + side_w - 22 - left) * item->level / 100, 3, color);
     }
 }
 
 /* The list on the right, for the settings and for the page of an app. */
 static void draw_items(Shell *shell) {
-    SDL_RenderSetClipRect(shell->renderer, &(SDL_Rect){SIDE_X - 30, NAV_BOTTOM + 4, UI_WIDTH - SIDE_X + 30, UI_HEIGHT - NAV_BOTTOM - 4});
+    int left = side_left(shell) - 30, top = settings_open(shell) ? SETTINGS_TOP - 30 : NAV_BOTTOM + 4;
+    SDL_RenderSetClipRect(shell->renderer, &(SDL_Rect){left, top, UI_WIDTH - left, UI_HEIGHT - top});
     for (int pass = 0; pass < 2; ++pass)
         for (int i = 0; i < shell->item_count; ++i) {
             bool current = shell->row > 0 && shell->item_focus && i == shell->item;
@@ -525,24 +566,44 @@ static void draw_items(Shell *shell) {
     SDL_RenderSetClipRect(shell->renderer, NULL);
 }
 
+/* Cover a part of the page with its background again. */
+static void settings_cover(Shell *shell, int y, int height, float alpha) {
+    int left = side_left(shell) - 30;
+    art_layer_part(&shell->art, shell->art.quiet, shell->art.quiet_picture, (SDL_Rect){left, y, UI_WIDTH - left, height}, quiet_dim(shell), alpha);
+}
+
+/* One list at a time: first the sections, then what is in one of them. The picture on the left tells which. */
 static void draw_settings(Shell *shell) {
-    /* The German word is too long for the large letters. */
-    const char *title = T("Ayarlar");
-    text(shell, text_width(shell, FONT_HERO, title) > SIDE_X - PAGE_X - 24 ? FONT_TITLE : FONT_HERO, title, PAGE_X - 2, 142, 0, 0, white, 1);
-    if (strcmp(shell->options.name, "FOS TV") != 0) text(shell, FONT_BODY, shell->options.name, PAGE_X + 3, 192, 0, 270, soft, 1);
-    float marker = shell->list_y.value;
-    bool focused = shell->row > 0 && !shell->item_focus;
-    if (focused) panel(shell, PAGE_X, marker, 276, 46, 14, 1, 0, 1);
-    else art_shape(&shell->art, SPRITE_PANEL, PAGE_X, marker, 276, 46, 14, (SDL_Color){255, 255, 255, 34}, (SDL_Color){255, 255, 255, 34}, 0, 1);
-    for (int i = 0; i < SETTINGS_COUNT; ++i) {
-        float y = 236 + (float)SETTINGS_STEP * i;
-        bool covered = focused && fabsf(marker - y) < 26;
-        SDL_Color color = covered ? ink : i == shell->settings_tab ? white : soft;
-        art_icon(&shell->art, settings_icons[i], PAGE_X + 20, y + 11, 24, color, 1);
-        text(shell, FONT_BODY, T(settings_tabs[i]), PAGE_X + 62, y + 23, 0, 0, color, 1);
-        if (covered) art_icon(&shell->art, ICON_CHEVRON, PAGE_X + 246, y + 15, 16, color, 1);
+    static const SDL_Color plate_top = {92, 94, 106, 255}, plate_bottom = {56, 57, 67, 255};
+    const float middle = 320, list = (float)side_left(shell);
+    const int width = side_width(shell), tab = shell->settings_tab;
+    text(shell, FONT_TITLE, shell->item_focus ? T(settings_tabs[tab]) : T("Ayarlar"), UI_WIDTH / 2.0f, 96, 0.5f, 0, soft, 1);
+    art_shape(&shell->art, SPRITE_PANEL, middle - 140, 196, 280, 280, 64, plate_top, plate_bottom, 0, 1);
+    art_shape(&shell->art, SPRITE_RING, middle - 140, 196, 280, 280, 64, white, white, 0, 0.12f);
+    art_icon(&shell->art, settings_icons[tab], middle - 62, 274, 124, white, 0.94f);
+    const char *about = T(settings_about[tab]);
+    text(shell, FONT_BODY, about, middle, 520, 0.5f, 500, muted, 1);
+    if (shell->item_focus) {
+        draw_items(shell);
+        /* Rows leave softly at both ends. */
+        float scroll = shell->item_scroll.value;
+        const Item *last = &shell->items[shell->item_count - 1];
+        for (int i = 0; i < 10 && scroll > 1; ++i) settings_cover(shell, SETTINGS_TOP - 30 + i * 3, 3, (1 - (float)i / 10) * fminf(1, scroll / 20));
+        float hidden = (float)(last->y + last->height) - scroll - UI_HEIGHT;
+        for (int i = 0; i < 16 && hidden > 0; ++i) settings_cover(shell, UI_HEIGHT - 48 + i * 3, 3, (float)(i + 1) / 16 * fminf(1, hidden / 20));
+    } else {
+        float marker = shell->list_y.value;
+        bool focused = shell->row > 0;
+        for (int i = 0; i < SETTINGS_COUNT; ++i) panel(shell, list, (float)(SETTINGS_TOP + SETTINGS_STEP * i), width, ITEM_H, 14, 0, 0, 0.62f);
+        if (focused) panel(shell, list, marker, width, ITEM_H, 14, 1, 0.015f, 1);
+        for (int i = 0; i < SETTINGS_COUNT; ++i) {
+            float y = (float)(SETTINGS_TOP + SETTINGS_STEP * i);
+            bool covered = focused && fabsf(marker - y) < 27;
+            text(shell, FONT_BODY, T(settings_tabs[i]), list + 22, y + ITEM_H / 2.0f, 0, 0, covered ? ink : white, 1);
+            art_icon(&shell->art, ICON_CHEVRON, list + (float)width - 36, y + 20, 14, covered ? quiet_ink : soft, 1);
+        }
     }
-    draw_items(shell);
+    if (shell->section_ease < 1) settings_cover(shell, NAV_BOTTOM, UI_HEIGHT - NAV_BOTTOM, 1 - shell->section_ease);
 }
 
 static void draw_notice(Shell *shell) {
@@ -1105,6 +1166,8 @@ static bool settings_leave_items(Shell *shell) {
         return true;
     }
     shell->item_focus = false;
+    shell->item_scroll = (Spring){0, 0};
+    shell->section_changed = SDL_GetTicks64();
     motion_start(shell);
     return true;
 }
@@ -1130,6 +1193,8 @@ static bool handle_settings(Shell *shell, SDL_Keycode key) {
                 shell->item = i;
                 shell->item_focus = true;
             }
+        shell->section_changed = SDL_GetTicks64();
+        motion_start(shell);
         return shell->item_focus;
     }
     const Item item = shell->items[shell->item];

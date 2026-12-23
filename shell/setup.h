@@ -149,7 +149,7 @@ static void draw_setup_remote(Shell *shell) {
     int language = (SDL_AtomicGet(&language_now) + (int)((SDL_GetTicks64() - shell->page_changed) / 5000)) % LANGUAGE_COUNT;
     float fade = shell->lite ? 1 : fminf(1, (float)((SDL_GetTicks64() - shell->page_changed) % 5000) / 400.0f), y = 226;
     const char *title = text_in("Kumandanı bağla", language);
-    art_backdrop(&shell->art, 0, 0.45f, 1);
+    art_quiet(&shell->art, 0, 0, 1);
     draw_brand(shell, SETUP_X, 92, 52, 1);
     paragraph(shell, FONT_TITLE, title, SETUP_X, y, 560, 2, white, fade);
     y += font_sizes[FONT_TITLE] * 1.4f * (text_width(shell, FONT_TITLE, title) > 560 ? 2 : 1);
@@ -158,7 +158,7 @@ static void draw_setup_remote(Shell *shell) {
     text(shell, FONT_HEAD, text_in(view->busy ? "Kumanda bağlanıyor…" : view->ready ? "Kumanda aranıyor…" : "Bluetooth başlatılıyor…", language), SETUP_X + 2, 560, 0, 0, amber, fade);
     text(shell, FONT_SMALL, text_in("Başka bir kumanda veya klavye kullanıyorsan Enter'a bas", language), SETUP_X + 2, 600, 0, 0, muted, fade);
     draw_remote(shell, 872, 134);
-    if (shell->page_ease < 1) art_backdrop(&shell->art, 0, 0.45f, 1 - shell->page_ease);
+    if (shell->page_ease < 1) art_quiet(&shell->art, 0, 0, 1 - shell->page_ease);
 }
 
 static void draw_setup(Shell *shell) {
@@ -179,7 +179,7 @@ static void draw_setup(Shell *shell) {
         title = T("Her şey hazır");
         about = T("USB belleğini takabilir, bilgisayarındaki bir klasörü de ekleyebilirsin.");
     }
-    art_backdrop(&shell->art, 0, 0.45f, 1);
+    art_quiet(&shell->art, 0, 0, 1);
     draw_brand(shell, SETUP_X, 92, 52, 1);
 
     /* Long titles take two lines. */
@@ -209,7 +209,7 @@ static void draw_setup(Shell *shell) {
     for (int pass = 0; pass < 2; ++pass)
         for (int i = 0; i < shell->item_count; ++i)
             if ((i == shell->item) == (pass == 1)) draw_item(shell, &shell->items[i], shell->items[i].y - shell->item_scroll.value, i == shell->item);
-    if (shell->page_ease < 1) art_backdrop(&shell->art, 130, 0.45f, 1 - shell->page_ease);
+    if (shell->page_ease < 1) art_quiet(&shell->art, 130, 0, 1 - shell->page_ease);
 }
 
 /* Whether this device was never set up. Older versions left settings but no mark. */

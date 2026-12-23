@@ -60,6 +60,8 @@ typedef struct {
     SDL_Surface *canvas; /* Software output, composited directly when set. */
     SDL_Surface *wallpaper;
     SDL_Texture *backdrop;
+    SDL_Surface *quiet_picture; /* A plain dark one for the pages without films. */
+    SDL_Texture *quiet;
     Sprite sprites[ART_SPRITES];
     Uint64 order;
     float scale;
@@ -454,21 +456,20 @@ static void art_mix_row(Uint32 *restrict target, const Uint32 *restrict source, 
     }
 }
 
-/* Lay a picture of the size of the screen, darkened by dim, over the area from top down with the given opacity. */
-static void art_layer(Art *art, SDL_Texture *texture, const SDL_Surface *picture, int top, float dim, float alpha) {
+/* Lay a part of a picture of the size of the screen, darkened by dim, over the same part of the screen. */
+static void art_layer_part(Art *art, SDL_Texture *texture, const SDL_Surface *picture, SDL_Rect area, float dim, float alpha) {
     if (alpha <= 0.004f) return;
     if (art->canvas) {
         SDL_RenderFlush(art->renderer);
         Uint32 weight = (Uint32)(alpha * 256.0f), add = (Uint32)(alpha * (1 - dim) * 256.0f);
-        for (int y = top; y < ART_HEIGHT; ++y) {
-            Uint32 *target = (Uint32 *)((Uint8 *)art->canvas->pixels + y * art->canvas->pitch);
-            const Uint32 *source = (const Uint32 *)((const Uint8 *)picture->pixels + y * picture->pitch);
-            if (add >= 256) memcpy(target, source, ART_WIDTH * 4);
-            else art_mix_row(target, source, ART_WIDTH, 256 - weight, add);
+        for (int y = area.y; y < area.y + area.h; ++y) {
+            Uint32 *target = (Uint32 *)((Uint8 *)art->canvas->pixels + y * art->canvas->pitch) + area.x;
+            const Uint32 *source = (const Uint32 *)((const Uint8 *)picture->pixels + y * picture->pitch) + area.x;
+            if (add >= 256) memcpy(target, source, (size_t)area.w * 4);
+            else art_mix_row(target, source, area.w, 256 - weight, add);
         }
         return;
     }
-    SDL_Rect area = {0, top, ART_WIDTH, ART_HEIGHT - top};
     Uint8 light = (Uint8)((1 - dim) * 255);
     SDL_SetTextureBlendMode(texture, alpha >= 1 ? SDL_BLENDMODE_NONE : SDL_BLENDMODE_BLEND);
     SDL_SetTextureAlphaMod(texture, (Uint8)(alpha * 255));
@@ -476,8 +477,42 @@ static void art_layer(Art *art, SDL_Texture *texture, const SDL_Surface *picture
     SDL_RenderCopy(art->renderer, texture, &area, &area);
 }
 
+/* The same for the area from top down. */
+static void art_layer(Art *art, SDL_Texture *texture, const SDL_Surface *picture, int top, float dim, float alpha) {
+    art_layer_part(art, texture, picture, (SDL_Rect){0, top, ART_WIDTH, ART_HEIGHT - top}, dim, alpha);
+}
+
 static void art_backdrop(Art *art, int top, float dim, float alpha) {
     art_layer(art, art->backdrop, art->wallpaper, top, dim, alpha);
+}
+
+static void art_quiet(Art *art, int top, float dim, float alpha) {
+    art_layer(art, art->quiet, art->quiet_picture, top, dim, alpha);
+}
+
+/* Nearly black, with a trace of warm light at one corner and of cool light at the other. A little noise hides the steps. */
+static SDL_Surface *art_quiet_picture(void) {
+    SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, ART_WIDTH, ART_HEIGHT, 32, SDL_PIXELFORMAT_ARGB8888);
+    if (!surface) return NULL;
+    Uint32 noise = 2463534242u;
+    for (int y = 0; y < ART_HEIGHT; ++y) {
+        Uint32 *row = (Uint32 *)((Uint8 *)surface->pixels + y * surface->pitch);
+        float v = (float)y / ART_HEIGHT;
+        for (int x = 0; x < ART_WIDTH; ++x) {
+            float u = (float)x / ART_WIDTH;
+            float warm = 1 - ((u - 0.12f) * (u - 0.12f) * 1.9f + v * v * 1.6f), cool = 1 - ((u - 0.9f) * (u - 0.9f) * 1.9f + (v - 1) * (v - 1) * 1.6f);
+            warm = warm > 0 ? warm * warm : 0;
+            cool = cool > 0 ? cool * cool : 0;
+            noise ^= noise << 13;
+            noise ^= noise >> 17;
+            noise ^= noise << 5;
+            float grain = (float)(noise & 255) / 256.0f, base = 17 - 5 * v;
+            Uint32 red = (Uint32)(base + 17 * warm + 2 * cool + grain), green = (Uint32)(base + 0.5f + 13 * warm + 5 * cool + grain),
+                   blue = (Uint32)(base + 3.5f + 12 * warm + 11 * cool + grain);
+            row[x] = 0xff000000u | red << 16 | green << 8 | blue;
+        }
+    }
+    return surface;
 }
 
 static bool art_open(Art *art, SDL_Renderer *renderer, SDL_Surface *canvas, float scale) {
@@ -485,18 +520,22 @@ static bool art_open(Art *art, SDL_Renderer *renderer, SDL_Surface *canvas, floa
     art->canvas = canvas;
     art->scale = scale;
     art->wallpaper = art_embedded(fos_wallpaper, fos_wallpaper_size);
-    if (!art->wallpaper) return false;
+    art->quiet_picture = art_quiet_picture();
+    if (!art->wallpaper || !art->quiet_picture) return false;
     if (canvas) return true;
     art->backdrop = art_texture(renderer, art->wallpaper);
-    art->wallpaper = NULL;
-    return art->backdrop != NULL;
+    art->quiet = art_texture(renderer, art->quiet_picture);
+    art->wallpaper = art->quiet_picture = NULL;
+    return art->backdrop && art->quiet;
 }
 
 static void art_close(Art *art) {
     for (int i = 0; i < ART_SPRITES; ++i)
         if (art->sprites[i].texture) SDL_DestroyTexture(art->sprites[i].texture);
     if (art->backdrop) SDL_DestroyTexture(art->backdrop);
+    if (art->quiet) SDL_DestroyTexture(art->quiet);
     SDL_FreeSurface(art->wallpaper);
+    SDL_FreeSurface(art->quiet_picture);
 }
 
 /* A slightly soft spring. Returns true while it still moves. */

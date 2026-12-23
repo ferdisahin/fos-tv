@@ -257,7 +257,7 @@ static void layout(Shell *shell) {
             add_row(shell, ROW_LIST, 1, FILE_TOP, 0, 0);
             break;
         case PAGE_SETTINGS:
-            add_row(shell, ROW_SETTINGS, 1, 236, 0, 0);
+            add_row(shell, ROW_SETTINGS, 1, SETTINGS_TOP, 0, 0);
             break;
         case PAGE_TV:
             add_row(shell, ROW_TV, 1, FILE_TOP, 0, 0);
@@ -307,16 +307,22 @@ static void nav_place(Shell *shell, int index, float *x, float *width) {
     *width = widths[index];
 }
 
+/* The plain background is dark already. */
+static float quiet_dim(const Shell *shell) {
+    static const float dims[] = {0, 0.3f, 0.6f};
+    return dims[shell->options.backdrop];
+}
+
 static float dim_target(const Shell *shell) {
     bool scenic = shell->page == PAGE_HOME || shell->page == PAGE_FILMS;
     static const float base[] = {0, 0.35f, 0.72f};
-    float dim = !scenic ? 0.62f : scroll_target(shell) > 0 ? 0.55f : 0;
+    float dim = scenic && scroll_target(shell) > 0 ? 0.55f : 0;
     return fmaxf(dim, base[shell->options.backdrop]);
 }
 
 static float list_target(const Shell *shell) {
     if (shell->page == PAGE_TV) return FILE_TOP + (float)FILE_STEP * (shell->tv.selected - shell->tv.scroll);
-    return shell->page == PAGE_SETTINGS ? 236.0f + SETTINGS_STEP * shell->settings_tab :
+    return shell->page == PAGE_SETTINGS ? (float)(SETTINGS_TOP + SETTINGS_STEP * shell->settings_tab) :
            FILE_TOP + (float)FILE_STEP * (shell->library.selected - shell->library.scroll);
 }
 
@@ -356,11 +362,12 @@ static void motion_step(Shell *shell, bool jump) {
     shell->page_ease = jump ? 1.0f : art_ease(shell->page_changed, 220.0f);
     /* A clock of its own: later moves of the focus must not repeat how the tiles changed places. */
     shell->store.shift_ease = jump ? 1.0f : art_ease(shell->store.shift_changed, 170.0f);
+    shell->section_ease = jump ? 1.0f : art_ease(shell->section_changed, 240.0f);
     FilmUi *film = &shell->film;
     film->slide_ease = jump ? 1.0f : fminf(1, (float)(now - film->slide_changed) / HERO_TURN_MS);
     film->back_ease = jump ? 1.0f : fminf(1, (float)(now - film->back_changed) / HERO_SCENE_MS);
     film->lead_ease = jump ? 1.0f : fminf(1, 0.15f + (float)(now - film->lead_changed) / 260.0f);
-    shell->animating = moving || film->lead_ease < 1 || shell->focus_ease < 1 || shell->page_ease < 1 || shell->store.shift_ease < 1 || film->slide_ease < 1 || film->back_ease < 1;
+    shell->animating = moving || film->lead_ease < 1 || shell->focus_ease < 1 || shell->page_ease < 1 || shell->store.shift_ease < 1 || shell->section_ease < 1 || film->slide_ease < 1 || film->back_ease < 1;
 }
 
 static float focus_of(const Shell *shell, int row, int column) {
@@ -547,7 +554,7 @@ static void draw_nav(Shell *shell) {
     Art *art = &shell->art;
     float x = PAGE_X, width;
     char value[48];
-    float focus = row_focus(shell, 0), alpha = shell->page == PAGE_HOME ? hero_words(shell) : 1;
+    float focus = row_focus(shell, 0), alpha = shell->page == PAGE_HOME ? hero_words(shell) : shell->page == PAGE_SETTINGS ? focus : 1;
     if (alpha < 1) draw_corner(shell, (1 - alpha) * (1 - shell->scroll.value / 70));
     if (alpha <= 0.01f) return;
     clock_text(shell, value, sizeof(value));
@@ -887,7 +894,7 @@ static void draw_player(Shell *shell) {
 
 static void draw_page(Shell *shell) {
     if (shell->page == PAGE_HOME || shell->page == PAGE_FILMS) hero_backdrop(shell, 0, 1);
-    else art_backdrop(&shell->art, 0, shell->dim.value, 1);
+    else art_quiet(&shell->art, 0, quiet_dim(shell), 1);
     bool scrolled = shell->scroll.value > 0.5f && shell->page != PAGE_HOME;
     if (scrolled) SDL_RenderSetClipRect(shell->renderer, &(SDL_Rect){0, NAV_BOTTOM, UI_WIDTH, UI_HEIGHT - NAV_BOTTOM});
     if (shell->page == PAGE_HOME || shell->page == PAGE_FILMS) draw_scenic(shell);
@@ -900,7 +907,7 @@ static void draw_page(Shell *shell) {
     /* Fade new pages in by laying the backdrop over them. */
     if (shell->page_ease < 1) {
         if (shell->page == PAGE_HOME || shell->page == PAGE_FILMS) hero_backdrop(shell, shell->page == PAGE_HOME ? 0 : NAV_BOTTOM, 1 - shell->page_ease);
-        else art_backdrop(&shell->art, NAV_BOTTOM, shell->dim.value, 1 - shell->page_ease);
+        else art_quiet(&shell->art, NAV_BOTTOM, quiet_dim(shell), 1 - shell->page_ease);
     }
     draw_nav(shell);
     if (shell->store.moving[0]) {

@@ -211,7 +211,7 @@ static void draw_listen(Shell *shell) {
     Player *player = &listen->player;
     const AppEntry *entry = &listen->list.entries[listen->at];
     const float middle = UI_WIDTH / 2.0f;
-    art_backdrop(&shell->art, 0, 0.62f, 1);
+    art_quiet(&shell->art, 0, quiet_dim(shell), 1);
     float x = middle - LISTEN_PLATE_W / 2.0f, y = 116;
     if (listen->app[0]) {
         Channel station = {.name = entry->title, .group = entry->title, .logo = entry->picture};
@@ -251,7 +251,7 @@ static void draw_listen(Shell *shell) {
                            buttons == 4 && app_favorite(shell, listen->app, entry) ? T("Favorilerden Çıkar") : T("Favorilere Ekle")};
     text(shell, FONT_SMALL, names[listen->button], middle, 586, 0.5f, 0, soft, 1);
     text(shell, FONT_SMALL, T("Geri tuşuna basınca menüde çalmaya devam eder."), middle, 664, 0.5f, 0, muted, 1);
-    if (shell->page_ease < 1) art_backdrop(&shell->art, 0, 0.62f, 1 - shell->page_ease);
+    if (shell->page_ease < 1) art_quiet(&shell->art, 0, quiet_dim(shell), 1 - shell->page_ease);
 }
 
 #endif
