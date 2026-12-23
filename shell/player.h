@@ -804,6 +804,25 @@ static bool player_seek_to(Player *player, double target) {
 #endif
 }
 
+/* What a live source can still reach, on the clock of the position. */
+static bool player_window(Player *player, double *from, double *to) {
+#ifdef FOS_HAVE_GSTREAMER
+    if (!player->pipeline || player->failed) return false;
+    gboolean seekable = FALSE;
+    gint64 low = 0, high = 0;
+    GstQuery *query = gst_query_new_seeking(GST_FORMAT_TIME);
+    if (gst_element_query(player->pipeline, query)) gst_query_parse_seeking(query, NULL, &seekable, &low, &high);
+    gst_query_unref(query);
+    if (!seekable || low < 0 || high <= low) return false;
+    *from = (double)low / GST_SECOND;
+    *to = (double)high / GST_SECOND;
+    return true;
+#else
+    (void)player; (void)from; (void)to;
+    return false;
+#endif
+}
+
 static bool player_seek(Player *player, int seconds) {
     return player_seek_to(player, player->position + seconds);
 }

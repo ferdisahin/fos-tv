@@ -1,6 +1,100 @@
 #ifndef FOS_LIVE_TEST_H
 #define FOS_LIVE_TEST_H
 
+/* Playlists of a copy, and what is kept of it. */
+static int record_test(Shell *shell) {
+    int result = 0;
+    char text[] = "#EXTM3U\r\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:18446\n#EXT-X-KEY:METHOD=NONE\n#EXT-X-MAP:URI=\"head.mp4\"\n"
+        "#EXTINF:4.004,x\na.ts?x=1\r\n#EXT-X-DISCONTINUITY\n#EXTINF:nan,\nb.ts\n\n#EXTINF:2,\nhttp://b.test/c.ts";
+    RecordList list = record_parse(text);
+    if (list.count != 3 || list.sequence != 18446 || list.locked || list.unknown || list.ended || list.target != 4 || strcmp(list.items[0].url, "a.ts?x=1") ||
+        !list.items[0].map || strcmp(list.items[0].map, "head.mp4") || list.items[0].broken || !list.items[1].broken || list.items[1].seconds != 4 ||
+        list.items[2].broken || list.items[2].seconds != 2) result = test_failed(__LINE__);
+    free(list.items);
+    char locked[] = "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"k\"\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST";
+    list = record_parse(locked);
+    if (!list.locked || !list.ended || list.count != 1) result = test_failed(__LINE__);
+    free(list.items);
+    char page[] = "<html>\n#EXTINF:4,\na.ts";
+    list = record_parse(page);
+    if (!list.unknown || list.count) result = test_failed(__LINE__);
+    char value[64];
+    if (!record_attribute("#EXT-X-MEDIA:TYPE=AUDIO,NAME=\"a,URI=b\",URI=\"s.m3u8\"", "URI", value, sizeof(value)) || strcmp(value, "s.m3u8") != 0 ||
+        record_attribute("#EXT-X-MEDIA:TYPE=AUDIO", "URI", value, sizeof(value)) || record_attribute("#EXT", "URI", value, sizeof(value))) result = test_failed(__LINE__);
+#ifdef FOS_HAVE_GSTREAMER
+    char master[] = "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"x\",URI=\"no.m3u8\"\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"y\",LANGUAGE=\"en\",URI=\"en.m3u8\"\n"
+        "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"y\",DEFAULT=YES,URI=\"tr.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=100,RESOLUTION=640x360,AUDIO=\"x\"\nlow.m3u8\n"
+        "#EXT-X-STREAM-INF:BANDWIDTH=900,RESOLUTION=1280x720,AUDIO=\"y\"\n../mid.m3u8?a=1\n#EXT-X-STREAM-INF:BANDWIDTH=9000,RESOLUTION=3840x2160,AUDIO=\"x\"\nhigh.m3u8\n";
+    char picture[256], sound[256];
+    if (!player_library() || !record_choose(master, "https://a.test/x/y/m.m3u8", 1080, picture, sound, sizeof(picture)) ||
+        strcmp(picture, "https://a.test/x/mid.m3u8?a=1") != 0 || strcmp(sound, "https://a.test/x/y/tr.m3u8") != 0) result = test_failed(__LINE__);
+    char foreign[] = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nfile:///etc/passwd\n";
+    if (record_choose(foreign, "https://a.test/m.m3u8", 1080, picture, sound, sizeof(picture))) result = test_failed(__LINE__);
+
+    char root[PATH_MAX - 200], saved[PATH_MAX] = "";
+    const char *temporary = getenv("TMPDIR"), *set = getenv("FOS_RECORDINGS_DIR");
+    if (set) snprintf(saved, sizeof(saved), "%s", set);
+    snprintf(root, sizeof(root), "%.900s/fos-record-%d", temporary && *temporary ? temporary : "/tmp", (int)getpid());
+    setenv("FOS_RECORDINGS_DIR", root, 1);
+    static Recorder recorder;
+    memset(&recorder, 0, sizeof(recorder));
+    if (!record_directory(recorder.folder, sizeof(recorder.folder))) return test_failed(__LINE__);
+    snprintf(recorder.folder, sizeof(recorder.folder), "%s/20261223-200000", root);
+    mkdir(recorder.folder, 0700);
+    RecordPart parts[12];
+    RecordTrack track = {.letter = 'v', .parts = parts, .count = 12, .capacity = 12, .seconds = 12 * 1000.0};
+    for (int i = 0; i < 12; ++i) {
+        parts[i] = (RecordPart){.seconds = 1000, .broken = i == 5};
+        snprintf(parts[i].file, sizeof(parts[i].file), "v%06d.ts", i);
+    }
+    record_trim(&recorder, &track, 8500);
+    if (track.count != 9 || track.dropped != 3 || track.dropped_seconds != 3000 || strcmp(track.parts[0].file, "v000003.ts") != 0) result = test_failed(__LINE__);
+    Recording *item = calloc(3, sizeof(*item));
+    item->key = 77;
+    item->at = 1797958800;
+    snprintf(item->folder, sizeof(item->folder), "%s", recorder.folder);
+    snprintf(item->channel, sizeof(item->channel), "Kanal Bir");
+    if (!record_info_save(item) || !record_snapshot(recorder.folder) || !record_address(recorder.folder, saved[0] ? value : picture, saved[0] ? sizeof(value) : sizeof(picture)))
+        result = test_failed(__LINE__);
+    if (record_list(item, 3, recorder.folder) != 1 || item->seconds != 9000 || item->key != 77 || strcmp(item->channel, "Kanal Bir") || item->title[0]) result = test_failed(__LINE__);
+    char path[PATH_MAX + 32];
+    snprintf(path, sizeof(path), "%s/v.m3u8", recorder.folder);
+    char *kept = live_read(path, 4096, NULL);
+    if (!kept || !strstr(kept, "#EXT-X-MEDIA-SEQUENCE:3\n") || !strstr(kept, "#EXT-X-DISCONTINUITY\n#EXTINF:1000.000,\nv000005.ts") || strstr(kept, "ENDLIST")) result = test_failed(__LINE__);
+    free(kept);
+    /* After a power cut nothing records any more, so the list is closed. */
+    record_list(item, 3, NULL);
+    kept = live_read(path, 4096, NULL);
+    if (!kept || !strstr(kept, "#EXT-X-ENDLIST")) result = test_failed(__LINE__);
+    free(kept);
+
+    /* The page with recordings, and removing one. */
+    LiveUi *tv = &shell->tv;
+    tv->section = TV_SECTION_ALL;
+    page_open(shell, PAGE_TV, 1);
+    tv_section(shell, TV_SECTION_RECORDINGS);
+    if (tv->shown_count != 1) result = test_failed(__LINE__);
+    handle_key(shell, SDLK_RIGHT);
+    draw(shell, NULL);
+    handle_key(shell, SDLK_RIGHT);
+    draw(shell, NULL);
+    if (shell->dialog.id != SET_LIVE_RECORDING || shell->dialog.count != 3) result = test_failed(__LINE__);
+    handle_key(shell, SDLK_DOWN);
+    handle_key(shell, SDLK_RETURN);
+    if (shell->dialog.id != SET_LIVE_RECORDING_REMOVE) result = test_failed(__LINE__);
+    handle_key(shell, SDLK_DOWN);
+    handle_key(shell, SDLK_RETURN);
+    if (tv->shown_count || tv->side || access(recorder.folder, F_OK) == 0) result = test_failed(__LINE__);
+    free(item);
+    rmdir(root);
+    tv_free(shell);
+    if (saved[0]) setenv("FOS_RECORDINGS_DIR", saved, 1);
+    else unsetenv("FOS_RECORDINGS_DIR");
+    page_open(shell, PAGE_HOME, 1);
+#endif
+    return result;
+}
+
 /* Lists, the guide and the live TV page, without a network. Part of --self-test. */
 static int live_test(Shell *shell) {
     int result = 0;
@@ -96,6 +190,11 @@ static int live_test(Shell *shell) {
     tv_section(shell, TV_SECTION_ALL);
     draw(shell, NULL);
     if (tv->shown_count != 4) result = test_failed(__LINE__);
+    handle_key(shell, SDLK_DOWN);
+    draw(shell, NULL);
+    if (tv->section != TV_SECTION_RECORDINGS || tv->shown_count) result = test_failed(__LINE__);
+    handle_key(shell, SDLK_RIGHT);
+    if (tv->side) result = test_failed(__LINE__);
     handle_key(shell, SDLK_DOWN);
     if (tv->section != TV_SECTION_LISTS || tv->shown_count) result = test_failed(__LINE__);
     handle_key(shell, SDLK_DOWN);

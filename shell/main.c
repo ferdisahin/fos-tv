@@ -11,7 +11,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
-#define FOS_VERSION "0.9.14"
+#define FOS_VERSION "0.9.15"
 
 #include "languages.h"
 #include "system.h"
@@ -29,6 +29,7 @@
 #include "bluetooth.h"
 #include "countries.h"
 #include "live.h"
+#include "record.h"
 #include "archive.h"
 #include "subtitles.h"
 #include "app_ask.h"
@@ -414,6 +415,24 @@ typedef struct {
     Uint64 playing_since;
     int frames;
     double position;
+    /* Behind the broadcast */
+    bool held;       /* Paused by the viewer. */
+    bool shifted;    /* The copy on the disk plays, not the channel. */
+    double held_at;
+    double held_position;
+    double lag;      /* How far the picture was behind the end of what the server offers. */
+    Uint64 second;
+    double base;     /* The time at which the position of a live picture was 0. */
+    double seek_to;  /* Where the player has to go first, or -1. */
+    bool past;       /* Opened anew at an older place that the server keeps. */
+    unsigned bitrate;
+    double mark;     /* What a running recording had when the viewer paused. */
+    int button;
+    Recorder shift;
+    Recorder record;
+    Recorder *copy;  /* One of the two. */
+    Recording *recordings;
+    int recording_count;
 } LiveUi;
 
 /* One line or tile of a page that an app has filled, or a track. */
@@ -903,6 +922,7 @@ static void draw_receiver(Shell *shell);
 static bool controls_visible(Shell *shell);
 static bool listening(const Shell *shell);
 static void listen_stop(Shell *shell);
+static void playback_start(Shell *shell, const char *path, const char *title, bool video, uint64_t key);
 
 #include "live_ui.h"
 #include "film_ui.h"
@@ -1356,10 +1376,11 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
     if (key == SDLK_APPLICATION) key = SDLK_MENU;
     if (key == SDLK_POWER || key == SDLK_SLEEP) {
         if (shell->player.active) playback_stop(shell);
-        dialog_confirm(shell, SET_POWEROFF, T("Cihaz kapatılsın mı?"), "", T("Kapat"));
+        dialog_confirm(shell, SET_POWEROFF, T("Cihaz kapatılsın mı?"), shell->tv.record.thread ? T("Süren kayıt burada biter.") : "", T("Kapat"));
         return true;
     }
-    if (shell->dialog.kind && (!shell->player.active || shell->who.open || shell->dialog.id == SET_SUBTITLE_WAIT || shell->dialog.id == SET_SUBTITLE_PICK)) {
+    if (shell->dialog.kind && (!shell->player.active || shell->who.open || shell->dialog.id == SET_SUBTITLE_WAIT || shell->dialog.id == SET_SUBTITLE_PICK ||
+        shell->dialog.id == SET_LIVE_RECORD || shell->dialog.id == SET_LIVE_RECORD_END)) {
         bool typing = shell->dialog.kind == DIALOG_KEYBOARD || shell->dialog.kind == DIALOG_FORM;
         if (typing || (key != SDLK_HOME && key != SDLK_AC_HOME)) return dialog_key(shell, key);
         dialog_key(shell, SDLK_ESCAPE);
@@ -1367,11 +1388,10 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
     if (shell->player.active && shell->film.panel && !shell->who.open && !shell->tv.playing && key != SDLK_HOME && key != SDLK_AC_HOME &&
         key != SDLK_VOLUMEUP && key != SDLK_VOLUMEDOWN && key != SDLK_AUDIOMUTE) return panel_key(shell, key);
     if (key == SDLK_VOLUMEUP || key == SDLK_VOLUMEDOWN || key == SDLK_AUDIOMUTE ||
-        key == SDLK_PLUS || key == SDLK_EQUALS || key == SDLK_MINUS || key == SDLK_m ||
-        (shell->tv.playing && !shell->who.open && (key == SDLK_LEFT || key == SDLK_RIGHT))) {
+        key == SDLK_PLUS || key == SDLK_EQUALS || key == SDLK_MINUS || key == SDLK_m) {
         if (key == SDLK_AUDIOMUTE || key == SDLK_m) shell->muted = !shell->muted;
         else {
-            int change = key == SDLK_VOLUMEDOWN || key == SDLK_MINUS || key == SDLK_LEFT ? -5 : 5;
+            int change = key == SDLK_VOLUMEDOWN || key == SDLK_MINUS ? -5 : 5;
             shell->volume += change;
             if (shell->volume < 0) shell->volume = 0;
             if (shell->volume > 100) shell->volume = 100;
@@ -1999,6 +2019,7 @@ static int core_test(Shell *shell) {
     if (film_test(shell, directory)) result = 1;
 
     if (live_test(shell)) result = 1;
+    if (record_test(shell)) result = 1;
     if (profile_test(shell)) result = 1;
     if (!history_test()) result = 1;
     unlink(media_path);

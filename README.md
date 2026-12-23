@@ -8,7 +8,7 @@ FOS TV is an experimental Linux TV operating system, starting with the Raspberry
 
 ## Where things stand
 
-The project is at version **0.9.14**, an early development milestone. The independent BusyBox-based system now boots on a Raspberry Pi 4 from microSD, with a native launcher and local media playback. The interface is available in Turkish, English, German and Chinese.
+The project is at version **0.9.15**, an early development milestone. The independent BusyBox-based system now boots on a Raspberry Pi 4 from microSD, with a native launcher and local media playback. The interface is available in Turkish, English, German and Chinese.
 
 Here is what I have running on the Pi so far.
 
@@ -31,7 +31,7 @@ Here is what I have running on the Pi so far.
 - Subtitles from the file or beside it, also the picture subtitles of Blu-ray discs, a choice of sound language, subtitle size and timing, and automatic start of the next episode.
 - Shared folders of a computer or NAS (SMB), with a user name and password when needed.
 - Playback that resumes where it stopped, with a "continue watching" row on the home screen.
-- Live TV from M3U lists, with groups, search, favourites, logos, a programme guide and automatic reconnection.
+- Live TV from M3U lists, with groups, search, favourites, logos, a programme guide and automatic reconnection. A channel can be paused, wound back and recorded.
 - A complete settings section: network, Bluetooth, sound, display, general, storage, system and power.
 - Wi-Fi setup on the screen: nearby networks, passwords typed on an on-screen keyboard (with a row of Turkish and other letters for names and searches), saved networks and region.
 - Bluetooth setup for speakers, headphones, keyboards and remotes, with a choice of audio output.
@@ -190,9 +190,10 @@ The script opens macOS Screen Sharing through an SSH tunnel. The native VNC serv
 | Power | Turn off, after a question |
 | M | Mute/unmute |
 | Up/down or Page Up/Page Down on a live channel | Next/previous channel |
-| Left/right on a live channel | Volume |
+| Left/right on a live channel | 10 seconds back/on |
+| Volume keys | Volume |
 | Digits on a live channel | Channel number |
-| Enter on a live channel | Programme information |
+| Enter on a live channel | Programme information, pause and record |
 | Right on a channel in the list | Favourite and programme guide |
 
 Put local videos or music in `~/fos-media`, or set `FOS_MEDIA_DIR` to use a different directory.
@@ -246,6 +247,8 @@ FOS starts with *Dünya Kanalları*: about 1,800 free channels from 132 countrie
 The world list is made by `tools/channels.py` from the collection of [iptv-org](https://github.com/iptv-org/iptv) (Unlicense). It keeps a channel only when the address belongs to the broadcaster or to a known delivery service, leaves out pay channels, blocked entries and adult content, and tests that a picture really arrives. FOS hosts no channels; some broadcasters without a reliable public address are missing.
 
 A programme guide in XMLTV format (plain or gzip) is loaded when the list names one, or from an address that you enter. Lists are refreshed every 12 hours, the guide every 6. Addresses are stored on the data partition, readable by the system only, because they often contain a password. Error messages never show them.
+
+Enter on a channel shows *Durdur* and *Kaydet*. While a channel is paused, FOS copies it to the card and goes on from the same place; a few seconds may repeat. What came before the pause can only be reached when the station keeps it, as TRT 1 does. A recording lasts until the programme ends, for a chosen time or until you stop it (8 hours at most), and goes on while you watch something else. One channel at a time; you find the results under *Canlı TV > Kayıtlar*. FOS always leaves 1 GB of the card free. Encrypted channels cannot be recorded.
 
 The picture is limited to 1080 lines on HDMI and 720 on the remote display, and gets smaller when a stream keeps stopping. Subtitles of live channels are not shown yet. HLS streams with separate sound in fragmented MP4 files can take long to start or not open at all, which is a limit of the GStreamer HLS reader in use. The newer reader opens them, but it can crash and leaks memory when channels are changed quickly.
 

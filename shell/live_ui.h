@@ -10,9 +10,13 @@
 #define TV_SECTION_SEARCH 0
 #define TV_SECTION_FAVORITES 1
 #define TV_SECTION_ALL 2
-#define TV_SECTION_LISTS 3
-#define TV_SECTION_GROUPS 4
+#define TV_SECTION_RECORDINGS 3
+#define TV_SECTION_LISTS 4
+#define TV_SECTION_GROUPS 5
 #define TV_ZAP_MS 350
+
+static void tv_recordings_load(Shell *shell);
+static void tv_record_news(Shell *shell);
 
 /* The groups of the world list are countries. */
 static const char *tv_group(const char *group) {
@@ -75,6 +79,11 @@ static void tv_select(Shell *shell, int selected) {
     if (tv->scroll < 0) tv->scroll = 0;
 }
 
+/* The key of the chosen channel, or 0. */
+static uint64_t tv_chosen(const LiveUi *tv) {
+    return tv->shown_count && tv->section != TV_SECTION_RECORDINGS ? tv->list->channels[tv->shown[tv->selected]].key : 0;
+}
+
 static void tv_filter(Shell *shell, uint64_t keep) {
     LiveUi *tv = &shell->tv;
     const LiveList *list = tv->list;
@@ -82,6 +91,12 @@ static void tv_filter(Shell *shell, uint64_t keep) {
     tv->shown_count = 0;
     text_fold(tv->search, wanted, sizeof(wanted));
     int selected = 0;
+    if (tv->section == TV_SECTION_RECORDINGS) {
+        if (!tv->shown) tv->shown = malloc(RECORDINGS * sizeof(*tv->shown));
+        for (int i = 0; tv->shown && i < tv->recording_count; ++i)
+            if (!profile_child || kids_channel(shell, tv->recordings[i].key)) tv->shown[tv->shown_count++] = i;
+        list = NULL;
+    }
     for (int i = 0; list && tv->shown && i < list->count; ++i) {
         const Channel *channel = &list->channels[i];
         bool match = tv->section == TV_SECTION_ALL;
@@ -107,6 +122,7 @@ static void tv_section(Shell *shell, int section) {
     if (tv->section < tv->section_scroll) tv->section_scroll = tv->section;
     if (tv->section >= tv->section_scroll + TV_ROWS) tv->section_scroll = tv->section - TV_ROWS + 1;
     if (scroll != tv->section_scroll) tv->section_y = (Spring){tv_section_target(shell), 0};
+    if (tv->section == TV_SECTION_RECORDINGS) tv_recordings_load(shell);
     tv_filter(shell, 0);
 }
 
@@ -116,6 +132,7 @@ static bool tv_sync(Shell *shell) {
     int version = SDL_AtomicGet(&shell->live.version);
     if (version == tv->version || !shell->live.mutex) return false;
     tv->version = version;
+    tv_record_news(shell);
     LiveList *list = NULL;
     Guide *guide = NULL;
     SDL_LockMutex(shell->live.mutex);
@@ -139,11 +156,11 @@ static bool tv_sync(Shell *shell) {
     SDL_CondBroadcast(shell->live.condition);
     SDL_UnlockMutex(shell->live.mutex);
     if (list) {
-        uint64_t keep = tv->shown_count ? tv->list->channels[tv->shown[tv->selected]].key : 0;
+        uint64_t keep = tv_chosen(tv);
         char group[256] = "";
         if (tv->list && tv->section >= TV_SECTION_GROUPS)
             snprintf(group, sizeof(group), "%.255s", tv->list->groups[tv->section - TV_SECTION_GROUPS]);
-        int *shown = realloc(tv->shown, ((size_t)list->count + 1) * sizeof(*shown));
+        int *shown = realloc(tv->shown, ((size_t)list->count + 1 + RECORDINGS) * sizeof(*shown));
         if (!shown) {
             live_list_free(list);
             live_guide_free(guide);
@@ -175,6 +192,12 @@ static bool tv_sync(Shell *shell) {
 
 static void tv_free(Shell *shell) {
     LiveUi *tv = &shell->tv;
+    record_end(&tv->shift);
+    if (tv->shift.folder[0]) record_remove(tv->shift.folder);
+    record_end(&tv->record);
+    if (tv->shift.mutex) SDL_DestroyMutex(tv->shift.mutex);
+    if (tv->record.mutex) SDL_DestroyMutex(tv->record.mutex);
+    free(tv->recordings);
     for (int i = 0; i < TV_LOGOS; ++i) {
         SDL_FreeSurface(tv->logos[i].surface);
         if (tv->logos[i].texture) SDL_DestroyTexture(tv->logos[i].texture);
@@ -278,6 +301,11 @@ static void tv_channel_row(Shell *shell, int channel, float y, bool covered) {
         art_icon(&shell->art, ICON_STAR, right - 18, y + 17, 18, covered ? ink : theme.amber, 1);
         right -= 32;
     }
+    if (record_active(&tv->record) && tv->record.channel == item->key) {
+        static const SDL_Color red = {214, 52, 52, 255};
+        art_shape(&shell->art, SPRITE_PANEL, right - 16, y + 19, 14, 14, 7, red, red, 0, 1);
+        right -= 32;
+    }
     if (kids_known(shell) && kids_channel(shell, item->key)) {
         art_icon(&shell->art, ICON_KIDS, right - 19, y + 16, 20, covered ? ink : theme.amber, 1);
         right -= 32;
@@ -294,6 +322,9 @@ static void tv_channel_row(Shell *shell, int channel, float y, bool covered) {
     text(shell, FONT_BODY, item->name, SIDE_X + 138, y + (programme ? 17 : 26), 0, room, color, 1);
     if (programme) text(shell, FONT_SMALL, tv->guide->text + programme->title, SIDE_X + 138, y + 38, 0, room, quiet, 1);
 }
+
+static void tv_switch(Shell *shell, int position, int delay);
+#include "record_ui.h"
 
 static void draw_tv(Shell *shell) {
     LiveUi *tv = &shell->tv;
@@ -317,9 +348,9 @@ static void draw_tv(Shell *shell) {
         SDL_Color color = left && fabsf(marker - y) < 26 ? ink : theme.strong;
         bool lists = section == TV_SECTION_LISTS;
         Icon icon = section == TV_SECTION_SEARCH ? ICON_SEARCH : section == TV_SECTION_FAVORITES ? ICON_STAR :
-                    section == TV_SECTION_ALL ? ICON_TV : lists ? ICON_GEAR : ICON_LIST;
+                    section == TV_SECTION_ALL ? ICON_TV : section == TV_SECTION_RECORDINGS ? ICON_DISK : lists ? ICON_GEAR : ICON_LIST;
         const char *name = section == TV_SECTION_SEARCH ? T("Ara") : section == TV_SECTION_FAVORITES ? T("Favoriler") :
-                           section == TV_SECTION_ALL ? T("Tüm Kanallar") : lists ? T("Kanal Listeleri") : tv_group(tv->list->groups[section - TV_SECTION_GROUPS]);
+                           section == TV_SECTION_ALL ? T("Tüm Kanallar") : section == TV_SECTION_RECORDINGS ? T("Kayıtlar") : lists ? T("Kanal Listeleri") : tv_group(tv->list->groups[section - TV_SECTION_GROUPS]);
         art_icon(&shell->art, icon, PAGE_X + 20, y + 14, 24, color, 1);
         text(shell, FONT_BODY, name, PAGE_X + 62, y + 26, 0, TV_SIDE_W - 80, color, 1);
     }
@@ -337,6 +368,9 @@ static void draw_tv(Shell *shell) {
         } else if (tv->section == TV_SECTION_SEARCH) {
             title = tv->search[0] ? T("Sonuç bulunamadı") : T("Kanal ara");
             detail = T("Aramak için Enter'a bas.");
+        } else if (tv->section == TV_SECTION_RECORDINGS) {
+            title = T("Henüz kayıt yok");
+            detail = profile_child ? "" : T("Bir kanalı izlerken Enter'a basıp Kaydet'i seç.");
         } else if (tv->section == TV_SECTION_FAVORITES && channels) {
             title = T("Henüz favori kanalın yok");
             detail = T("Bir kanalın üstündeyken sağ tuşa basıp favorilere ekleyebilirsin.");
@@ -356,7 +390,9 @@ static void draw_tv(Shell *shell) {
     if (right) panel(shell, SIDE_X, shell->list_y.value, SIDE_W, 52, 14, 1, 0, 1);
     for (int i = 0; i < TV_ROWS && tv->scroll + i < tv->shown_count; ++i) {
         float y = FILE_TOP + (float)FILE_STEP * i;
-        tv_channel_row(shell, tv->shown[tv->scroll + i], y, right && fabsf(shell->list_y.value - y) < 26);
+        bool covered = right && fabsf(shell->list_y.value - y) < 26;
+        if (tv->section == TV_SECTION_RECORDINGS) tv_recording_row(shell, &tv->recordings[tv->shown[tv->scroll + i]], y, covered);
+        else tv_channel_row(shell, tv->shown[tv->scroll + i], y, covered);
     }
 }
 
@@ -398,6 +434,7 @@ static void draw_live(Shell *shell) {
     const Channel *channel = &tv->list->channels[tv->channel];
     Uint64 ticks = SDL_GetTicks64();
     bool running = tv->started && tv->steady && !player->failed && !player->finished && !tv->zap_at && !tv->retry_at;
+    if (tv->seek_to >= 0) fill(renderer, 0, 0, UI_WIDTH, UI_HEIGHT, (SDL_Color){0, 0, 0, 255});
     if (!running || player->buffering) {
         const char *status = tv->message[0] ? tv->message : player->buffering ? T("Yayın bekleniyor…") : T("Yayın açılıyor…");
         static const SDL_Color dark = {18, 18, 23, 235};
@@ -419,7 +456,7 @@ static void draw_live(Shell *shell) {
         art_shape(&shell->art, SPRITE_PANEL, PAGE_RIGHT - 160, 40, 160, 72, 18, dark, dark, 0, 1);
         text(shell, FONT_TITLE, value, PAGE_RIGHT - 80, 76, 0.5f, 150, theme.strong, 1);
     }
-    if (running && !tv->details && !player->direct && ticks >= shell->player_controls_until) return;
+    if (running && !tv->details && !tv->held && !player->direct && ticks >= shell->player_controls_until) return;
 
     static const SDL_Color top = {24, 24, 30, 244}, bottom = {16, 16, 20, 250};
     int64_t now = (int64_t)time(NULL);
@@ -463,15 +500,24 @@ static void draw_live(Shell *shell) {
     x = PAGE_RIGHT - 28 - text(shell, FONT_CLOCK, from, PAGE_RIGHT - 28, 596, 1, 0, theme.strong, 1) - 18;
     x -= text(shell, FONT_SMALL, value, x, 597, 1, 0, theme.soft, 1) + 18;
     if (running) {
-        art_shape(&shell->art, SPRITE_PANEL, x - 60, 584, 60, 26, 8, (SDL_Color){196, 48, 48, 255}, (SDL_Color){176, 36, 40, 255}, 0, 1);
-        text(shell, FONT_SMALL, T("CANLI"), x - 30, 597, 0.5f, 0, white, 1);
+        bool late = tv_late(shell);
+        SDL_Color plate = late ? (SDL_Color){78, 78, 90, 255} : (SDL_Color){196, 48, 48, 255};
+        if (late) {
+            format_time(tv_behind(shell), from, sizeof(from));
+            snprintf(value, sizeof(value), "%s  -%s", tv->held ? T("DURDURULDU") : T("GERİDEN"), from);
+        } else snprintf(value, sizeof(value), "%s", T("CANLI"));
+        int width = (int)text_width(shell, FONT_SMALL, value) + 24;
+        art_shape(&shell->art, SPRITE_PANEL, x - width, 584, width, 26, 8, plate, plate, 0, 1);
+        text(shell, FONT_SMALL, value, x - width / 2.0f, 597, 0.5f, 0, white, 1);
+        if (tv_recording(shell, channel->key)) art_shape(&shell->art, SPRITE_PANEL, x - width - 26, 590, 14, 14, 7, record_red, record_red, 0, 1);
     }
     if (next) {
         time_text(shell, (time_t)next->start, from, sizeof(from));
         snprintf(value, sizeof(value), T("Sonra  %s  %.90s"), from, tv->guide->text + next->title);
-        text(shell, FONT_SMALL, value, PAGE_X + 156, 664, 0, 520, theme.muted, 1);
+        text(shell, FONT_SMALL, value, PAGE_X + 156, 664, 0, 440, theme.muted, 1);
     }
-    text(shell, FONT_SMALL, T("↑ ↓  Kanal     ← →  Ses     Enter  Bilgi     Esc  Liste"), PAGE_RIGHT - 28, 664, 1, 0, theme.muted, 1);
+    if (tv->details && !player->direct) draw_tv_buttons(shell);
+    else text(shell, FONT_SMALL, T("Enter  Durdur, Kaydet     ← →  Geri ve İleri     ↑ ↓  Kanal"), PAGE_RIGHT - 28, 664, 1, 0, theme.muted, 1);
 }
 
 /* Playback */
@@ -494,6 +540,7 @@ static void tv_clear(Shell *shell) {
     LiveUi *tv = &shell->tv;
     live_tune(&shell->live, NULL, 0);
     player_stop(&shell->player);
+    tv_shift_end(shell);
     shell->player.active = true;
     tv->started = false;
     tv->message[0] = '\0';
@@ -528,6 +575,7 @@ static void tv_leave(Shell *shell) {
     if (!tv->playing) return;
     live_tune(&shell->live, NULL, 0);
     player_stop(&shell->player);
+    tv_shift_end(shell);
 #ifdef __GLIBC__
     malloc_trim(0);
 #endif
@@ -542,7 +590,7 @@ static void tv_leave(Shell *shell) {
 static int tv_find(Shell *shell, int channel) {
     LiveUi *tv = &shell->tv;
     int section = tv->section, place = -1;
-    uint64_t keep = tv->shown_count ? tv->list->channels[tv->shown[tv->selected]].key : 0;
+    uint64_t keep = tv_chosen(tv);
     tv_section(shell, TV_SECTION_ALL);
     for (int i = 0; i < tv->shown_count; ++i) if (tv->shown[i] == channel) place = i;
     if (place < 0) {
@@ -597,27 +645,33 @@ static bool tv_tick(Shell *shell) {
         char message[128];
         snprintf(message, sizeof(message), "%s", shell->live.tune_message);
         if (state == TUNE_READY || state == TUNE_FAILED) shell->live.tune_state = TUNE_IDLE;
-        player_stream_bitrate = shell->live.tune_bitrate;
+        tv->bitrate = shell->live.tune_bitrate;
         SDL_UnlockMutex(shell->live.mutex);
         if (state == TUNE_FAILED) {
             tv_retry(shell, message, true);
             return true;
         }
         if (state != TUNE_READY) return false;
-        const Channel *channel = &tv->list->channels[tv->channel];
-        int width = UI_WIDTH, height = UI_HEIGHT;
-        SDL_GetRendererOutputSize(shell->renderer, &width, &height);
-        snprintf(player_stream_agent, sizeof(player_stream_agent), "%s", channel->agent[0] ? channel->agent : LIVE_AGENT);
-        bool silent = playback_silent(shell);
-        player_start(player, channel->url, channel->name, silent, width, height, direct_video_fd(shell), drm_connector_id());
-        player->active = true;
-        player_set_volume(player, shell->volume, shell->muted);
-        tv->started = true;
-        tv->steady = false;
-        tv->changed_at = tv->playing_since = now;
-        tv->frames = 0;
-        tv->position = 0;
+        tv_open(shell);
         return true;
+    }
+    if (tv_shift_tick(shell)) return true;
+    /* The position of a channel jumps ahead at first. Nothing is ahead of the broadcast. */
+    if (tv->steady && !tv->held && !tv->shifted && tv_clock() - tv->base < player->position) tv->base = tv_clock() - player->position;
+    if (tv->shifted && (player->failed || player->finished)) {
+        tv_live(shell);
+        notice(shell, T("Bekletilen yayın bitti, canlı yayından devam ediliyor."));
+        return true;
+    }
+    if (tv->held && !player->failed && !player->finished) {
+        tv->changed_at = now;
+        bool second = now / 1000 != tv->second;
+        tv->second = now / 1000;
+        return second; /* The time behind the broadcast grows. */
+    }
+    if (tv->seek_to >= 0) {
+        if (now - tv->changed_at > 15000) tv_live(shell);
+        return false;
     }
     if (player->failed || player->finished) {
         /* The error text can contain the address with its password, so it is not shown. */
@@ -633,7 +687,10 @@ static bool tv_tick(Shell *shell) {
         tv->changed_at = now;
         if (player->frames > 0 || (!picture && player->position > 1)) tv->steady = true;
         if (tv->steady && now - tv->playing_since > 10000) tv->attempts = 0;
-        if (first && tv->steady) shell->player_controls_until = now + 5000;
+        if (first && tv->steady) {
+            shell->player_controls_until = now + 5000;
+            if (!tv->shifted && !tv->past) tv->base = tv_clock() - player->position;
+        }
     } else if (now - tv->changed_at > (tv->steady ? 12000 : 25000)) {
         tv_retry(shell, T("Yayın durdu, yeniden bağlanılıyor…"), false);
         return true;
@@ -759,6 +816,10 @@ static void tv_home(Shell *shell) {
 }
 
 static void tv_accept(Shell *shell, const Dialog *done) {
+    if (tv_record_accept(shell, done)) {
+        motion_start(shell);
+        return;
+    }
     LiveSource sources[LIVE_SOURCES];
     int choice = done->selected, count;
     Dialog *dialog;
@@ -871,7 +932,32 @@ static bool tv_playing_key(Shell *shell, SDL_Keycode key) {
     } else if (key == SDLK_UP || key == SDLK_DOWN || key == SDLK_PAGEUP || key == SDLK_PAGEDOWN) {
         int step = key == SDLK_UP || key == SDLK_PAGEUP ? 1 : -1;
         if (tv->shown_count > 1) tv_switch(shell, (tv->selected + step + tv->shown_count) % tv->shown_count, TV_ZAP_MS);
-    } else if (is_enter(key) || key == SDLK_MENU) tv->details = !tv->details;
+    } else if (tv->details && (key == SDLK_LEFT || key == SDLK_RIGHT)) {
+        int next = tv->button + (key == SDLK_LEFT ? -1 : 1);
+        if (next == TV_BUTTON_RECORD && !tv_button_shown(shell, next)) next += key == SDLK_LEFT ? -1 : 1;
+        if (next >= 0 && tv_button_shown(shell, next)) tv->button = next;
+    } else if (tv->details && is_enter(key)) {
+        if (tv->button == TV_BUTTON_LIVE && tv_button_shown(shell, TV_BUTTON_LIVE)) {
+            tv_live(shell);
+            tv->details = false;
+        }
+        else if (tv->button == TV_BUTTON_RECORD) {
+            if (tv->steady || tv_recording(shell, tv->list->channels[tv->channel].key)) tv_record_ask(shell);
+        } else {
+            bool on = !tv->held;
+            tv_hold(shell, on);
+            if (!on) tv->details = false;
+        }
+    } else if (is_enter(key) && tv->held) tv_hold(shell, false);
+    else if (is_enter(key) || key == SDLK_MENU) {
+        tv->details = !tv->details;
+        tv->button = TV_BUTTON_HOLD;
+    } else if (key == SDLK_AUDIOPLAY || key == SDLK_SPACE) tv_hold(shell, !tv->held);
+    else if (key == SDLK_PAUSE) tv_hold(shell, true);
+    else if (key == SDLK_LEFT) tv_skip(shell, -10);
+    else if (key == SDLK_RIGHT) tv_skip(shell, 10);
+    else if (key == SDLK_AUDIOREWIND) tv_skip(shell, -60);
+    else if (key == SDLK_AUDIOFASTFORWARD) tv_skip(shell, 60);
     else if (key >= SDLK_0 && key <= SDLK_9) {
         if (tv->number < 10000) tv->number = tv->number * 10 + (int)(key - SDLK_0);
         tv->number_until = SDL_GetTicks64() + 1600;
@@ -909,7 +995,11 @@ static bool handle_tv(Shell *shell, SDL_Keycode key) {
             tv_select(shell, next);
             if (scroll != tv->scroll) shell->list_y = (Spring){list_target(shell), 0};
         } else if (key == SDLK_LEFT || key == SDLK_ESCAPE) tv->side = false;
-        else if (is_enter(key)) tv_play(shell, tv->selected);
+        else if (tv->section == TV_SECTION_RECORDINGS) {
+            if (is_enter(key)) tv_recording_play(shell, &tv->recordings[tv->shown[tv->selected]]);
+            else if (key == SDLK_RIGHT || key == SDLK_MENU) tv_recording_menu(shell, &tv->recordings[tv->shown[tv->selected]]);
+            else return false;
+        } else if (is_enter(key)) tv_play(shell, tv->selected);
         else if (key == SDLK_RIGHT) {
             int index = tv->shown[tv->selected];
             const Channel *channel = &tv->list->channels[index];
