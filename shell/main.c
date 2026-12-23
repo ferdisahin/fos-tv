@@ -11,7 +11,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
-#define FOS_VERSION "0.9.10"
+#define FOS_VERSION "0.9.11"
 
 #include "languages.h"
 #include "system.h"

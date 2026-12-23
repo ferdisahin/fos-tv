@@ -8,7 +8,7 @@ FOS TV is an experimental Linux TV operating system, starting with the Raspberry
 
 ## Where things stand
 
-The project is at version **0.9.10**, an early development milestone. The independent BusyBox-based system now boots on a Raspberry Pi 4 from microSD, with a native launcher and local media playback. The interface is available in Turkish, English, German and Chinese.
+The project is at version **0.9.11**, an early development milestone. The independent BusyBox-based system now boots on a Raspberry Pi 4 from microSD, with a native launcher and local media playback. The interface is available in Turkish, English, German and Chinese.
 
 Here is what I have running on the Pi so far.
 
@@ -37,7 +37,7 @@ Here is what I have running on the Pi so far.
 - Bluetooth remotes, such as those of Google TV and Android TV: the first start asks for the two pairing keys and connects the remote by itself. Later ones are added under *Settings > Bluetooth > Add a Remote*. Tried with the remote of a realme TV stick.
 - A dark and a light look, or both by the time of day. Films and their pages stay dark.
 - One search for everything: films and series, live TV channels, apps, settings and photo albums, typed with the remote, a keyboard or a phone.
-- Photos from USB drives and network folders as albums and as a slideshow. JPEG and PNG are supported, HEIC and WebP are not yet.
+- Photos from USB drives and network folders as albums and as a slideshow. JPEG, PNG and the HEIC of iPhones are supported, WebP is not yet.
 - A screen saver that moves slowly through your photos, or shows a clock, a sleep timer, time zones, a device name and a settings reset.
 - Automatic, light, and standard performance modes with persistent settings.
 - Real system, memory, temperature, network, and storage information.

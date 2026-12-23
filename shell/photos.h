@@ -3,6 +3,7 @@
 
 #include <fcntl.h>
 #include "catalog.h"
+#include "heic.h"
 
 /*
  * The photos of the viewer: which files count, and the folders they are in as albums. The archive thread
@@ -43,9 +44,16 @@ static void gallery_free(Gallery *gallery) {
     memset(gallery, 0, sizeof(*gallery));
 }
 
+/* The format of iPhones. */
+static bool photo_apple(const char *name) {
+    const char *extension = strrchr(name, '.');
+    return extension && (strcasecmp(extension, ".heic") == 0 || strcasecmp(extension, ".heif") == 0);
+}
+
 static bool photo_file(const char *name) {
     const char *extension = strrchr(name, '.');
-    return extension && (strcasecmp(extension, ".jpg") == 0 || strcasecmp(extension, ".jpeg") == 0 || strcasecmp(extension, ".png") == 0);
+    return extension && (strcasecmp(extension, ".jpg") == 0 || strcasecmp(extension, ".jpeg") == 0 || strcasecmp(extension, ".png") == 0 ||
+                         photo_apple(name));
 }
 
 /* Posters and covers belong to films and music, not to the viewer's photos. */
@@ -197,13 +205,37 @@ static int photo_orientation(const unsigned char *data, size_t size) {
 }
 
 #ifdef FOS_HAVE_GSTREAMER
+/* The pixels of a photo as it is in its file: three planes, or BGRx in one. */
+typedef struct {
+    const unsigned char *planes[3];
+    int strides[3];
+    int width, height;
+    bool planar;
+    bool narrow;      /* Light from 16 to 235 */
+    float red, blue;  /* How much of the light is red and blue. */
+} PhotoPixels;
+
+static PhotoPixels photo_pixels(const GstVideoFrame *frame) {
+    const GstVideoInfo *info = &frame->info;
+    gdouble red = 0.299, blue = 0.114;
+    GstVideoColorMatrix matrix = info->colorimetry.matrix;
+    if (matrix == GST_VIDEO_COLOR_MATRIX_BT709 || matrix == GST_VIDEO_COLOR_MATRIX_BT2020) gst_video_color_matrix_get_Kr_Kb(matrix, &red, &blue);
+    PhotoPixels pixels = {.width = GST_VIDEO_INFO_WIDTH(info), .height = GST_VIDEO_INFO_HEIGHT(info), .planar = GST_VIDEO_INFO_FORMAT(info) == GST_VIDEO_FORMAT_I420,
+                          .narrow = info->colorimetry.range == GST_VIDEO_COLOR_RANGE_16_235, .red = (float)red, .blue = (float)blue};
+    for (int i = 0; i < (pixels.planar ? 3 : 1); ++i) {
+        pixels.planes[i] = GST_VIDEO_FRAME_PLANE_DATA(frame, i);
+        pixels.strides[i] = GST_VIDEO_FRAME_PLANE_STRIDE(frame, i);
+    }
+    return pixels;
+}
+
 /*
  * Turn and scale a photo, averaging blocks of pixels. A thumbnail fills its frame, a large picture keeps
  * its shape and is never made larger than it was.
  */
-static bool photo_store(GstVideoFrame *frame, const GstVideoInfo *info, int turn, int kind, const char *target) {
-    int width = GST_VIDEO_INFO_WIDTH(info), height = GST_VIDEO_INFO_HEIGHT(info);
-    bool planar = GST_VIDEO_INFO_FORMAT(info) == GST_VIDEO_FORMAT_I420, aside = turn > 4;
+static bool photo_store(const PhotoPixels *pixels, int turn, int kind, const char *target) {
+    int width = pixels->width, height = pixels->height;
+    bool planar = pixels->planar, aside = turn > 4;
     int seen_w = aside ? height : width, seen_h = aside ? width : height, out_w = picture_kinds[kind].width, out_h = picture_kinds[kind].height;
     double step, left = 0, top = 0;
     if (kind == PICTURE_PHOTO) {
@@ -223,13 +255,9 @@ static bool photo_store(GstVideoFrame *frame, const GstVideoInfo *info, int turn
     int descriptor = open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
     FILE *file = descriptor >= 0 ? fdopen(descriptor, "wb") : NULL;
     if (!file) return false;
-    const unsigned char *planes[3] = {GST_VIDEO_FRAME_PLANE_DATA(frame, 0)};
-    int strides[3] = {GST_VIDEO_FRAME_PLANE_STRIDE(frame, 0)};
-    for (int i = 1; planar && i < 3; ++i) {
-        planes[i] = GST_VIDEO_FRAME_PLANE_DATA(frame, i);
-        strides[i] = GST_VIDEO_FRAME_PLANE_STRIDE(frame, i);
-    }
-    bool narrow = info->colorimetry.range == GST_VIDEO_COLOR_RANGE_16_235;
+    const unsigned char *const *planes = pixels->planes;
+    const int *strides = pixels->strides;
+    float green = 1 - pixels->red - pixels->blue, from_red = 2 * (1 - pixels->red), from_blue = 2 * (1 - pixels->blue);
     bool ok = fwrite(&header, sizeof(header), 1, file) == 1;
     for (int y = 0; ok && y < out_h; ++y) {
         unsigned char row[PHOTO_W * 3];
@@ -249,10 +277,10 @@ static bool photo_store(GstVideoFrame *frame, const GstVideoInfo *info, int turn
                     for (int a = a0 / 2; a <= (a1 - 1) / 2; ++a, ++small)
                         for (int c = 1; c < 3; ++c) sum[c] += planes[c][(size_t)b * (size_t)strides[c] + (size_t)a];
                 float light = (float)sum[0] / (float)count, blue = (float)sum[1] / (float)small - 128, red = (float)sum[2] / (float)small - 128;
-                if (narrow) light = (light - 16) * 1.164f, blue *= 1.138f, red *= 1.138f;
-                color[0] = light + 1.402f * red;
-                color[1] = light - 0.344f * blue - 0.714f * red;
-                color[2] = light + 1.772f * blue;
+                if (pixels->narrow) light = (light - 16) * 1.164f, blue *= 1.138f, red *= 1.138f;
+                color[0] = light + from_red * red;
+                color[1] = light - (from_blue * pixels->blue * blue + from_red * pixels->red * red) / green;
+                color[2] = light + from_blue * blue;
             } else {
                 for (int b = b0; b < b1; ++b)
                     for (int a = a0; a < a1; ++a) {
@@ -278,6 +306,83 @@ static bool photo_damaged(GstBus *bus) {
     if (message) gst_message_unref(message);
     return message != NULL;
 }
+
+static unsigned char *photo_read(const char *source, size_t *size) {
+    FILE *file = fopen(source, "rb");
+    struct stat status;
+    unsigned char *data = NULL;
+    if (file && fstat(fileno(file), &status) == 0 && status.st_size > 0 && status.st_size <= HEIC_BYTES && (data = malloc((size_t)status.st_size)))
+        *size = fread(data, 1, (size_t)status.st_size, file);
+    if (file) fclose(file);
+    return data;
+}
+
+/* Decode the pictures of a HEIC file and put them together. */
+static bool photo_heic(const char *source, const char *target, int kind) {
+    size_t size = 0;
+    unsigned char *data = photo_read(source, &size);
+    Heic *heic = data ? heic_open(data, size) : NULL;
+    if (!heic) return false;
+    GError *error = NULL;
+    /* The processor does this. The decoder chip would have to be set up for each photo, and may be busy. */
+    GstElement *pipeline = gst_parse_launch("appsrc name=in format=time max-bytes=0 ! avdec_h265 ! videoconvert ! video/x-raw,format=I420 ! "
+                                            "appsink name=out sync=false max-buffers=4", &error);
+    if (!pipeline || error) return false;
+    GstElement *input = gst_bin_get_by_name(GST_BIN(pipeline), "in"), *output = gst_bin_get_by_name(GST_BIN(pipeline), "out");
+    GstBus *bus = gst_element_get_bus(pipeline);
+    GstBuffer *setup = gst_buffer_new_memdup(heic->setup.data, heic->setup.size);
+    GstCaps *caps = gst_caps_new_simple("video/x-h265", "stream-format", G_TYPE_STRING, "hvc1", "alignment", G_TYPE_STRING, "au", "codec_data", GST_TYPE_BUFFER, setup,
+                                        "width", G_TYPE_INT, heic->tile_w, "height", G_TYPE_INT, heic->tile_h, "framerate", GST_TYPE_FRACTION, 1, 1, NULL);
+    g_object_set(input, "caps", caps, NULL);
+    gst_element_set_state(pipeline, GST_STATE_PLAYING);
+    for (int i = 0; i < heic->count; ++i) {
+        /* The time says which one it is. */
+        GstBuffer *tile = gst_buffer_new_wrapped_full(GST_MEMORY_FLAG_READONLY, (gpointer)(uintptr_t)heic->tiles[i].data, heic->tiles[i].size, 0, heic->tiles[i].size, NULL, NULL);
+        GST_BUFFER_PTS(tile) = GST_BUFFER_DTS(tile) = (GstClockTime)i * GST_SECOND;
+        GST_BUFFER_DURATION(tile) = GST_SECOND;
+        if (gst_app_src_push_buffer(GST_APP_SRC(input), tile) != GST_FLOW_OK) return false;
+    }
+    gst_app_src_end_of_stream(GST_APP_SRC(input));
+    PhotoPixels pixels = {0};
+    unsigned char *planes[3] = {0};
+    int done = 0;
+    for (int waits = 0; done < heic->count && waits < 200;) {
+        GstSample *sample = gst_app_sink_try_pull_sample(GST_APP_SINK(output), GST_SECOND / 10);
+        if (!sample) {
+            if (photo_damaged(bus) || gst_app_sink_is_eos(GST_APP_SINK(output))) break;
+            ++waits;
+            continue;
+        }
+        GstVideoInfo info;
+        GstVideoFrame frame;
+        GstBuffer *buffer = gst_sample_get_buffer(sample);
+        int at = (int)(GST_BUFFER_PTS(buffer) / GST_SECOND);
+        if (!gst_video_info_from_caps(&info, gst_sample_get_caps(sample)) || at < 0 || at >= heic->count || !gst_video_frame_map(&frame, &info, buffer, GST_MAP_READ)) return false;
+        PhotoPixels tile = photo_pixels(&frame);
+        if (!done) {
+            pixels = tile;
+            pixels.width = heic->width;
+            pixels.height = heic->height;
+            for (int c = 0; c < 3; ++c) {
+                pixels.strides[c] = c ? (heic->width + 1) / 2 : heic->width;
+                pixels.planes[c] = planes[c] = calloc((size_t)pixels.strides[c], (size_t)(c ? (heic->height + 1) / 2 : heic->height));
+                if (!planes[c]) return false;
+            }
+        }
+        /* The last ones of a row reach past the edge of the photo. */
+        int left = at % heic->columns * heic->tile_w, top = at / heic->columns * heic->tile_h;
+        for (int c = 0; c < 3; ++c) {
+            int half = c > 0, x = left >> half, y = top >> half, full_h = half ? (heic->height + 1) / 2 : heic->height;
+            int columns = SDL_min((tile.width + half) >> half, pixels.strides[c] - x), rows = SDL_min((tile.height + half) >> half, full_h - y);
+            for (int row = 0; columns > 0 && row < rows; ++row)
+                memcpy(planes[c] + (size_t)(y + row) * (size_t)pixels.strides[c] + x, tile.planes[c] + (size_t)row * (size_t)tile.strides[c], (size_t)columns);
+        }
+        gst_video_frame_unmap(&frame);
+        gst_sample_unref(sample);
+        ++done;
+    }
+    return done == heic->count && photo_store(&pixels, heic->turn, kind, target);
+}
 #endif
 
 /* Child process: make a thumbnail or a large picture of a photo. */
@@ -290,6 +395,11 @@ static int photo_main(const char *source, const char *target, int kind) {
     if (file) fclose(file);
     if (!length || !player_library()) return 1;
     player_decoder_policy(true);
+    if (heic_file(start, length)) {
+        bool made = photo_heic(source, target, kind);
+        fflush(NULL);
+        _exit(made ? 0 : 1);
+    }
     GError *error = NULL;
     /* The planes of a JPEG are taken as they are, which saves a copy of up to 200 MB. */
     GstElement *pipeline = gst_parse_launch("filesrc name=in ! decodebin ! videoconvert ! video/x-raw,format=(string){I420,BGRx},"
@@ -306,7 +416,8 @@ static int photo_main(const char *source, const char *target, int kind) {
     GstVideoFrame frame;
     if (!sample || !gst_video_info_from_caps(&info, gst_sample_get_caps(sample)) ||
         !gst_video_frame_map(&frame, &info, gst_sample_get_buffer(sample), GST_MAP_READ)) return 1;
-    bool ok = photo_store(&frame, &info, photo_orientation(start, length), kind, target);
+    PhotoPixels pixels = photo_pixels(&frame);
+    bool ok = photo_store(&pixels, photo_orientation(start, length), kind, target);
     fflush(NULL);
     _exit(ok ? 0 : 1);
 #else

@@ -442,7 +442,7 @@ static void draw_photos(Shell *shell) {
                 panel(shell, PAGE_X, y, PAGE_W, 120, 18, focus, 0.008f, 1);
                 art_icon(&shell->art, ICON_PHOTO, PAGE_X + 32, y + 40, 40, color, 1);
                 text(shell, FONT_HEAD, photo->ready ? T("Henüz fotoğraf yok") : T("Medya taranıyor"), PAGE_X + 100, y + 47, 0, 0, color, 1);
-                text(shell, FONT_SMALL, T("USB bellekteki ve ağ klasörlerindeki JPEG ve PNG resimler burada albüm olur."), PAGE_X + 100, y + 75, 0, 0, focus > 0.5f ? quiet_ink : theme.muted, 1);
+                text(shell, FONT_SMALL, T("USB bellekteki ve ağ klasörlerindeki JPEG, PNG ve HEIC resimler burada albüm olur."), PAGE_X + 100, y + 75, 0, 0, focus > 0.5f ? quiet_ink : theme.muted, 1);
             } else for (int order = 0; order <= row->count; ++order) {
                 int i = order < row->count ? order : shell->columns[r];
                 if ((order < row->count) == (r == shell->row && i == shell->columns[r])) continue;

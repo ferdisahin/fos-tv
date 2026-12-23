@@ -670,7 +670,7 @@ static const char *const words[][LANGUAGE_COUNT] = {
     {"%d fotoğraf", "%d photos", "%d Fotos", "%d 张照片"},
     {"Gösteriyi Başlat", "Start Slideshow", "Diashow starten", "开始放映"},
     {"Henüz fotoğraf yok", "No photos yet", "Noch keine Fotos", "暂无照片"},
-    {"USB bellekteki ve ağ klasörlerindeki JPEG ve PNG resimler burada albüm olur.", "JPEG and PNG pictures on USB drives and in network folders become albums here.", "JPEG- und PNG-Bilder auf USB-Sticks und in Netzwerkordnern werden hier zu Alben.", "USB 存储设备和网络文件夹中的 JPEG 和 PNG 图片会在此成为相册。"},
+    {"USB bellekteki ve ağ klasörlerindeki JPEG, PNG ve HEIC resimler burada albüm olur.", "JPEG, PNG and HEIC pictures on USB drives and in network folders become albums here.", "JPEG-, PNG- und HEIC-Bilder auf USB-Sticks und in Netzwerkordnern werden hier zu Alben.", "USB 存储设备和网络文件夹中的 JPEG、PNG 和 HEIC 图片会在此成为相册。"},
     {"Bu resim açılamadı", "This picture could not be opened", "Dieses Bild konnte nicht geöffnet werden", "无法打开此图片"},
     {"Ekran Koruyucuda", "Screen Saver Shows", "Bildschirmschoner zeigt", "屏幕保护内容"},
     {"Fotoğraf yoksa saat görünür", "Without photos the clock is shown", "Ohne Fotos wird die Uhr gezeigt", "没有照片时显示时钟"},

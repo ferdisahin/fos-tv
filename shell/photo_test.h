@@ -17,9 +17,85 @@ static Gallery *photo_test_gallery(int count) {
     return gallery;
 }
 
-static bool photo_test(Shell *shell) {
+/* A box around what was written since `start`. */
+static size_t heic_test_box(unsigned char *data, size_t start, size_t end, const char *kind) {
+    memmove(data + start + 8, data + start, end - start);
+    size_t size = end - start + 8;
+    for (int i = 0; i < 4; ++i) data[start + (size_t)i] = (unsigned char)(size >> (24 - 8 * i));
+    memcpy(data + start + 4, kind, 4);
+    return start + size;
+}
+
+/* A photo of 700x500 out of two tiles, turned to the right. Its second tile is in two pieces. */
+static size_t heic_test_file(unsigned char *data) {
+    #define PUT(...) do { static const unsigned char bytes[] = {__VA_ARGS__}; memcpy(data + at, bytes, sizeof(bytes)); at += sizeof(bytes); } while (0)
+    size_t at = 0, meta, part, box;
+    PUT('h', 'e', 'i', 'c', 0, 0, 0, 0, 'm', 'i', 'f', '1');
+    at = heic_test_box(data, 0, at, "ftyp"); /* 20 bytes */
+    PUT(0, 0, 0, 8, 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'); /* The tiles, from byte 28 on */
+    memcpy(data + 24, "mdatABCDEFGH", 12);
+    data[23] = 16;
+    at = 36;
+    meta = at;
+    PUT(0, 0, 0, 0);
+    part = at; PUT(0, 0, 0, 0, 0, 3); at = heic_test_box(data, part, at, "pitm");
+    part = at; PUT(0, 0, 0, 0, 0, 3);
+    box = at; PUT(2, 0, 0, 0, 0, 1, 0, 0, 'h', 'v', 'c', '1', 0); at = heic_test_box(data, box, at, "infe");
+    box = at; PUT(2, 0, 0, 0, 0, 2, 0, 0, 'h', 'v', 'c', '1', 0); at = heic_test_box(data, box, at, "infe");
+    box = at; PUT(2, 0, 0, 0, 0, 3, 0, 0, 'g', 'r', 'i', 'd', 0); at = heic_test_box(data, box, at, "infe");
+    at = heic_test_box(data, part, at, "iinf");
+    part = at; PUT(0, 0, 0, 0);
+    box = at; PUT(0, 3, 0, 2, 0, 1, 0, 2); at = heic_test_box(data, box, at, "dimg");
+    at = heic_test_box(data, part, at, "iref");
+    part = at;
+    box = at; PUT(0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 2, 0); at = heic_test_box(data, box, at, "ispe");
+    box = at; PUT(9, 8, 7); at = heic_test_box(data, box, at, "hvcC");
+    box = at; PUT(0, 0, 0, 0, 0, 0, 2, 188, 0, 0, 1, 244); at = heic_test_box(data, box, at, "ispe");
+    box = at; PUT(3); at = heic_test_box(data, box, at, "irot");
+    at = heic_test_box(data, part, at, "ipco");
+    box = at; PUT(0, 0, 0, 0, 0, 0, 0, 3, 0, 1, 2, 1, 0x82, 0, 2, 2, 1, 0x82, 0, 3, 2, 3, 0x84); at = heic_test_box(data, box, at, "ipma");
+    at = heic_test_box(data, part, at, "iprp");
+    part = at; PUT(0, 0, 0, 1, 2, 188, 1, 244); at = heic_test_box(data, part, at, "idat");
+    part = at; PUT(1, 0, 0, 0, 0x44, 0, 0, 3, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 28, 0, 0, 0, 3,
+                   0, 2, 0, 0, 0, 0, 0, 2, 0, 0, 0, 34, 0, 0, 0, 2, 0, 0, 0, 31, 0, 0, 0, 2, 0, 3, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 8);
+    at = heic_test_box(data, part, at, "iloc");
+    return heic_test_box(data, meta, at, "meta");
+    #undef PUT
+}
+
+static bool heic_test(void) {
     bool failed = false;
-    PHOTO_CHECK(photo_file("a.JPG") && photo_file("b.jpeg") && photo_file("c.png") && !photo_file("d.heic") && !photo_file("jpg"));
+    unsigned char data[1024];
+    size_t size = heic_test_file(data);
+    Heic *heic = heic_open(data, size);
+    PHOTO_CHECK(heic && heic->width == 700 && heic->height == 500 && heic->columns == 2 && heic->rows == 1 && heic->tile_w == 512 && heic->count == 2 && heic->turn == 6);
+    PHOTO_CHECK(heic && heic->setup.size == 3 && heic->setup.data[0] == 9 && heic->tiles[0].size == 3 && memcmp(heic->tiles[0].data, "ABC", 3) == 0);
+    PHOTO_CHECK(heic && heic->tiles[1].size == 4 && memcmp(heic->tiles[1].data, "GHDE", 4) == 0);
+    heic_free(heic);
+    /* Cut off anywhere, or with any byte changed, it is refused or stays within its memory. */
+    for (size_t i = 0; i < size; ++i) {
+        unsigned char *part = malloc(i + 1);
+        memcpy(part, data, i);
+        heic = heic_open(part, i);
+        PHOTO_CHECK(!heic);
+        heic_free(heic);
+        free(part);
+        part = malloc(size);
+        for (int value = 0; value < 256; value += 51) {
+            memcpy(part, data, size);
+            part[i] = (unsigned char)value;
+            heic_free(heic_open(part, size));
+        }
+        free(part);
+    }
+    /* A turn to the left and a flip make the fifth way of Exif, three turns to the left one to the right. */
+    PHOTO_CHECK(heic_turned(heic_turned(1, 0, 1, -1, 0), 1, 0, 0, -1) == 5 && heic_turned(1, -1, 0, 0, 1) == 2 && heic_turned(8, 0, 1, -1, 0) == 3);
+    return failed;
+}
+
+static bool photo_test(Shell *shell) {
+    bool failed = heic_test();
+    PHOTO_CHECK(photo_file("a.JPG") && photo_file("b.jpeg") && photo_file("c.png") && photo_file("d.HEIC") && photo_apple("e.heif") && !photo_apple("a.jpg") && !photo_file("d.avif") && !photo_file("jpg"));
     PHOTO_CHECK(photo_artwork("Folder.jpg") && photo_artwork("Film-poster.jpg") && photo_artwork("AlbumArt_{1}_Large.jpg") && photo_artwork("season01-poster.jpg"));
     PHOTO_CHECK(!photo_artwork("Folderol.jpg") && !photo_artwork("IMG_0001.jpg") && !photo_artwork("-poster.jpg"));
     PHOTO_CHECK(folder_ignored("@eaDir") && !folder_ignored("DCIM"));

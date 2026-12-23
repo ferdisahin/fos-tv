@@ -390,13 +390,24 @@ static void scan_walk(Films *films, Scan *scan, const char *path, int depth) {
         ++own_files;
     }
     closedir(directory);
-    /* "Film.jpg" beside "Film.mkv" is its poster. Files of folders in between are left alone. */
+    /*
+     * "Film.jpg" beside "Film.mkv" is its poster. An iPhone puts "IMG_1.MOV" beside "IMG_1.HEIC" for the
+     * seconds around a photo, and there the photo is what counts. Files of folders in between are left alone.
+     */
     for (int i = first_photo; own_files && own_photos && i < scan->photos.count; ++i) {
         Photo *photo = &scan->photos.photos[i];
         if ((size_t)photo_folder(photo->path) != strlen(path)) continue;
         size_t stem = (size_t)(strrchr(photo->path, '.') - photo->path);
-        for (int j = first_file; j < scan->count && !photo->artwork; ++j)
-            photo->artwork = strncmp(scan->files[j].path, photo->path, stem) == 0 && strrchr(scan->files[j].path, '.') == scan->files[j].path + stem;
+        for (int j = first_file; j < scan->count && !photo->artwork; ++j) {
+            if (strncmp(scan->files[j].path, photo->path, stem) != 0 || strrchr(scan->files[j].path, '.') != scan->files[j].path + stem) continue;
+            if (!photo_apple(photo->path)) photo->artwork = true;
+            else if (strcasecmp(scan->files[j].path + stem, ".mov") == 0) {
+                free(scan->files[j].path);
+                memmove(&scan->files[j], &scan->files[j + 1], (size_t)(scan->count - j - 1) * sizeof(*scan->files));
+                --scan->count;
+                break;
+            }
+        }
     }
 }
 
