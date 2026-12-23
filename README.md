@@ -218,7 +218,7 @@ The wallpaper and the fonts are embedded in the shell, so an update or rollback 
 
 ## Install the image
 
-A ready image for the Raspberry Pi 4 is on the [releases page](https://github.com/ferdisahin/fos-tv/releases). Write `fos-tv-<version>-rpi4.img.xz` to a microSD card of 2 GB or more, for example with Raspberry Pi Imager (*Use custom*, no customisation). **This erases the card.** Connect the TV and a keyboard or USB remote, then switch on. The first setup asks for the language, Wi-Fi and time zone (from version 0.9.2; older images set up Wi-Fi under *Ayarlar > Ağ*).
+A ready image for the Raspberry Pi 4 is on the [releases page](https://github.com/ferdisahin/fos-tv/releases). Write `fos-tv-<version>-rpi4.img.xz` to a microSD card of 2 GB or more, for example with Raspberry Pi Imager (*Use custom*, no customisation). **This erases the card.** Connect the TV and a keyboard or USB remote, then switch on. From version 0.9.6 the data partition grows to the size of the card on the first start. The first setup asks for the language, Wi-Fi and time zone (from version 0.9.2; older images set up Wi-Fi under *Ayarlar > Ağ*).
 
 The image contains no accounts with passwords, networks or keys. SSH and the remote display stay off until you supply your own key, as described in `fos/README.txt` on the boot partition.
 
@@ -226,7 +226,7 @@ The image contains no accounts with passwords, networks or keys. SSH and the rem
 
 From version 0.9.4 on, *Ayarlar > Sistem > Güncellemeleri Denetle* looks for a newer [release](https://github.com/ferdisahin/fos-tv/releases) and installs it. FOS only looks when you ask. The download comes from GitHub over HTTPS and must match the SHA-256 that GitHub lists for it; packages are not signed separately. If the new version ends three times in a row soon after it starts, the last one returns by itself. *Önceki Sürüme Dön* does the same by hand. Settings and files are kept. Older versions need the image.
 
-For a release `v<version>`, attach the package that `tools/make-update.sh` makes from a staging directory. It must contain every runtime file that changed since 0.9.4. For 0.9.6 these are `usr/bin/fos-shell`, `usr/bin/fos-remote-server` and `usr/lib/fos/streaming/gstreamer/libgsticydemux.so`.
+For a release `v<version>`, attach the package that `tools/make-update.sh` makes from a staging directory. It must contain every runtime file that changed since 0.9.4. For 0.9.6 these are `usr/bin/fos-shell`, `usr/bin/fos-storage`, `usr/lib/fos/streaming/fos-grow`, `usr/bin/fos-remote-server` and `usr/lib/fos/streaming/gstreamer/libgsticydemux.so`.
 
 ## Build an image
 

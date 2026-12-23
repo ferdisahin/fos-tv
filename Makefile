@@ -20,6 +20,11 @@ fos-remote-server: shell/remote_server.c shell/remote_protocol.h
 	$(CC) $(VNC_CPPFLAGS) $(CFLAGS) $< -o $@.new $(VNC_LIBS)
 	mv $@.new $@
 
+# Goes to usr/lib/fos/streaming/fos-grow, a path that the updater of older versions accepts.
+fos-grow: platform/boot-dev/fos-grow.c
+	$(CC) -std=gnu11 -Os -Wall -Wextra -Werror -static -s $< -o $@.new
+	mv $@.new $@
+
 test: fos-shell
 	./fos-shell --self-test
 

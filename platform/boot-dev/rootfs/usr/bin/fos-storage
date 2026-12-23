@@ -6,6 +6,8 @@ log=/run/fos/storage.log
 data=$(fos-partition 3 2>/dev/null || true)
 if [ -n "$data" ] && [ -b "$data" ] && mount -t ext4 -o rw,noatime,nosuid,nodev "$data" /var/lib/fos; then
     printf 'FOS_STORAGE_READY %s\n' "$data" > "$log"
+    # The image has a small data partition. Let it use the whole card, which happens once.
+    if [ -x /usr/lib/fos/streaming/fos-grow ]; then /usr/lib/fos/streaming/fos-grow /var/lib/fos >> "$log" 2>&1 || true; fi
 else
     mount -t tmpfs -o mode=0755,size=64m,nosuid,nodev tmpfs /var/lib/fos
     printf 'FOS_STORAGE_FALLBACK temporary data; check boot partition 3\n' > "$log"

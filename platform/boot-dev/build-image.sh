@@ -16,10 +16,12 @@ data="$temp/data"
 test -x "$root/bin/busybox"
 test -x "$root/usr/bin/fos-shell"
 test -x "$root/usr/bin/fos-remote-server"
+test -x "$root/usr/lib/fos/streaming/fos-grow" -o -x /runtime/fos-grow
 test -s "$boot/kernel8.img"
 test -d "$data/developer/.ssh"
 if [[ -d /overlay/rootfs ]]; then cp -a /overlay/rootfs/. "$root/"; fi
 if [[ -d /overlay/boot ]]; then cp -a /overlay/boot/. "$boot/"; fi
+if [[ -x /runtime/fos-grow ]]; then install -m 0755 /runtime/fos-grow "$root/usr/lib/fos/streaming/fos-grow"; fi
 if [[ -x /runtime/fos-shell ]]; then install -m 0755 /runtime/fos-shell "$root/usr/bin/fos-shell"; fi
 if [[ -x /runtime/fos-remote-server ]]; then install -m 0755 /runtime/fos-remote-server "$root/usr/bin/fos-remote-server"; fi
 chown -hR 0:0 "$root" "$data"
@@ -74,7 +76,8 @@ truncate -s "${megabytes}M" "$root_image"
 mke2fs -q -t ext4 -F -m 0 -L FOSROOT -d "$root" "$root_image"
 e2fsck -fn "$root_image"
 truncate -s 256M "$data_image"
-mke2fs -q -t ext4 -F -m 0 -L FOSDATA -d "$data" "$data_image"
+# fos-grow makes this as large as the card on the first start, so choose what fits a large partition.
+mke2fs -q -t ext4 -F -m 0 -b 4096 -i 16384 -J size=16 -L FOSDATA -d "$data" "$data_image"
 e2fsck -fn "$data_image"
 
 python3 - "$boot_image" "$root_image" "$data_image" "$output" <<'PY'
