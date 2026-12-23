@@ -4,23 +4,25 @@ I started FOS because I wanted a TV system that could run on inexpensive hardwar
 
 FOS TV is an experimental Linux TV operating system, starting with the Raspberry Pi 4. The shell is written in C with SDL2, and GStreamer handles media playback.
 
-![FOS TV home screen with made-up films](docs/screenshots/fos-0.9.4-home.png)
+![FOS TV home screen with made-up films](docs/screenshots/fos-0.9.5-home.png)
 
 ## Where things stand
 
-The project is at version **0.9.4**, an early development milestone. The independent BusyBox-based system now boots on a Raspberry Pi 4 from microSD, with a native launcher and local media playback. The interface is available in Turkish, English, German and Chinese.
+The project is at version **0.9.5**, an early development milestone. The independent BusyBox-based system now boots on a Raspberry Pi 4 from microSD, with a native launcher and local media playback. The interface is available in Turkish, English, German and Chinese.
 
 Here is what I have running on the Pi so far.
 
-- A full-screen launcher with a tab bar, app shortcuts and rows of cards, driven by a keyboard or remote.
+- A full-screen launcher: a film picture that fills the screen, large tiles for apps, and rows of posters, driven by a keyboard or remote.
+- Apps from a store. They are separate programs that run without rights, and can be switched off, updated or removed. The first three are Radio, TMDB and OpenSubtitles.
+- Internet radio and music that keep playing while you move through the menus.
+- A page for each film with its director, cast and similar titles from your library.
 - A first setup on the screen: language, internet, time zone and a last page, all with a remote. It can be opened again from the settings.
 - Rows of posters for new and unfinished films. The background changes to a picture of the film or series under the focus.
 - Updates from the settings, with a checked download and an automatic return to the last version when the new one does not run.
 - A choice of display mode, and a free edge for TVs that cut off the picture.
 - USB drives shown with their own names, a message when they come and go, and a safe way to remove them.
-- Add-ons that can be switched off or removed: details and posters from TMDB, and subtitles from OpenSubtitles.
 - Film summaries in the language of the interface, where Wikipedia has them, and otherwise in English or Turkish.
-- A sliding film area on the home screen: a large frame of the film, its poster, year, length, genre and summary, with buttons to watch it or read more.
+- A sliding film area on the home screen: a wide picture of the film, its year, length and genre, with buttons to watch it or read more.
 - A film archive built from local, USB and network videos, with posters, summaries, search, and series sorted into seasons and episodes.
 - 4K, 10-bit and HDR10 films in HEVC, decoded by the Pi's video hardware and shown without copying the pictures. HDR reaches a TV that supports it, and is converted for others.
 - Dolby Digital, Dolby Digital Plus, DTS and TrueHD sound, played as stereo.
@@ -48,11 +50,11 @@ The headless display uses a shared framebuffer. The renderer and the remote disp
 
 <table>
   <tr>
-    <td><img src="docs/screenshots/fos-0.8-films.png" alt="Film page with rows of posters"><br><sub>Films, shown with made-up titles and drawn posters</sub></td>
-    <td><img src="docs/screenshots/fos-0.8-film.png" alt="Details of a film"><br><sub>Details of a film</sub></td>
+    <td><img src="docs/screenshots/fos-0.9.5-film.png" alt="Page of a film with its cast"><br><sub>A film with its cast, shown with made-up names and drawn pictures</sub></td>
+    <td><img src="docs/screenshots/fos-0.9.5-store.png" alt="The page of apps with the store"><br><sub>Apps and the store</sub></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/fos-0.8-series.png" alt="Episodes of a series"><br><sub>Episodes of a series</sub></td>
+    <td><img src="docs/screenshots/fos-0.9.5-radio.png" alt="Rows of radio stations"><br><sub>Radio, shown with made-up stations</sub></td>
     <td><img src="docs/screenshots/fos-0.8-subtitles.png" alt="Subtitle and sound language settings over a film"><br><sub>Subtitle and sound language</sub></td>
   </tr>
   <tr>
@@ -68,11 +70,7 @@ The headless display uses a shared framebuffer. The renderer and the remote disp
     <td><img src="docs/screenshots/fos-0.6-bluetooth.png" alt="Bluetooth settings on FOS TV"><br><sub>Bluetooth settings, shown with made-up devices</sub></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/fos-0.9.2-setup.png" alt="Choosing a network during the first setup"><br><sub>First setup, with made-up networks</sub></td>
-    <td><img src="docs/screenshots/fos-0.9.3-addons.png" alt="The add-ons page of the settings"><br><sub>Add-ons</sub></td>
-  </tr>
-  <tr>
-    <td colspan="2"><img src="docs/screenshots/fos-0.9.4-rows.png" alt="A row of posters on the home screen"><br><sub>New films, with made-up titles and drawn posters</sub></td>
+    <td colspan="2"><img src="docs/screenshots/fos-0.9.2-setup.png" alt="Choosing a network during the first setup"><br><sub>First setup, with made-up networks</sub></td>
   </tr>
 </table>
 
@@ -176,20 +174,19 @@ Put local videos or music in `~/fos-media`, or set `FOS_MEDIA_DIR` to use a diff
 
 FOS reads the title, year, season and episode from file names such as `Sintel (2010).mkv` or `Series Name S01E02.mkv`. It then looks up a poster and a summary, first in Turkish and then in English. Films come from Wikipedia and series from TVmaze, and neither needs an account or a key. **This sends the titles found in your file names to those sites.** Switch it off under *Ayarlar > Genel > Film Bilgilerini İnternetten Al*. A wrong match can be corrected on the film's page with *Adı Düzelt*.
 
-### Add-ons
-
-*Ayarlar > Eklentiler* has two optional services. Each can be switched off, or removed together with its key or account and added again later.
-
-- **TMDB** gives posters, summaries, ratings and episode names, and is asked before Wikipedia and TVmaze. It needs your own free API key from your themoviedb.org account (*Settings > API*), which is stored on the device only. Details are renewed after five months, because TMDB does not allow keeping them longer than six. This product uses the TMDB API but is not endorsed or certified by TMDB.
-- **OpenSubtitles** finds subtitles for a film or episode with *Altyazı Bul* on its page, or from the subtitle panel while it plays. They are saved beside the video, or on the device when the folder is read-only. A few downloads a day work without an account, and more after signing in with your own OpenSubtitles.com account. Searching sends the title, year and a checksum of the video file. Subtitles provided by [OpenSubtitles.com](https://opensubtitles.com).
-
-OpenSubtitles requires one API key per application, never one per user. Whoever builds FOS TV puts the key of their build into `private/opensubtitles`, which Git ignores, or passes `OPENSUBTITLES_KEY` to `make`. Without one, the add-on says that it is not active.
-
 The result is kept in a hidden `.nfo` file and picture beside the video, so it is looked up only once. If the folder cannot be written, as with USB drives and network folders, which are mounted read-only, the result stays in the cache of the device. Your own `.nfo` files and `-poster.jpg` pictures are never changed and always win.
 
 Subtitles inside the video (SRT, ASS) and files beside it (`Film.tr.srt`) are supported, including older Turkish encodings. So are the picture subtitles of Blu-ray discs (PGS). Those of DVDs (VobSub) are not shown.
 
 Shared folders are added under *Settings > Storage > Add Network Folder*, with the address of the computer, the folder and, if needed, a user name and password. The password is stored on the data partition, readable by the system only. SMB 2 or later is required.
+
+### Apps
+
+*Uygulamalar* on the home screen opens the store. Nothing is built in: each app is a small program with a repository and releases of its own, and is only on the device after you install it. Apps with pages of their own appear as tiles on the home screen. [docs/apps.md](docs/apps.md) explains how they work and how to write one.
+
+- **Radio** plays internet stations from the free directory at [radio-browser.info](https://www.radio-browser.info), by country, genre or name. The menu key adds a favourite.
+- **TMDB** gives posters, wide pictures, summaries, ratings, casts and episode names, and is asked before Wikipedia and TVmaze. It needs your own free API key from your themoviedb.org account (*Settings > API*), which is stored on the device only. Details are renewed after five months, because TMDB does not allow keeping them longer than six. This product uses the TMDB API but is not endorsed or certified by TMDB.
+- **OpenSubtitles** finds subtitles for a film or episode with *Altyazı Bul* on its page, or from the subtitle panel while it plays. A few downloads a day work without an account, and more after signing in with your own OpenSubtitles.com account. Searching sends the title, year and a checksum of the video file. Subtitles provided by [OpenSubtitles.com](https://opensubtitles.com). The service requires one key per application, which whoever builds the app puts into `private/key`. Without one, the app says that it is not active.
 
 ### Video formats
 
@@ -228,7 +225,7 @@ The image contains no accounts with passwords, networks or keys. SSH and the rem
 
 From version 0.9.4 on, *Ayarlar > Sistem > Güncellemeleri Denetle* looks for a newer [release](https://github.com/ferdisahin/fos-tv/releases) and installs it. FOS only looks when you ask. The download comes from GitHub over HTTPS and must match the SHA-256 that GitHub lists for it; packages are not signed separately. If the new version ends three times in a row soon after it starts, the last one returns by itself. *Önceki Sürüme Dön* does the same by hand. Settings and files are kept. Older versions need the image.
 
-For a release `v<version>`, attach the package that `tools/make-update.sh` makes from a staging directory. It must contain every runtime file that changed since 0.9.4.
+For a release `v<version>`, attach the package that `tools/make-update.sh` makes from a staging directory. It must contain every runtime file that changed since 0.9.4. For 0.9.5 these are `usr/bin/fos-shell` and `usr/lib/fos/streaming/gstreamer/libgsticydemux.so`.
 
 ## Build an image
 

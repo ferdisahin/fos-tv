@@ -356,9 +356,10 @@ static char *live_read(const char *path, size_t limit, size_t *length) {
     char *data = NULL;
     if (fstat(fileno(file), &status) == 0 && S_ISREG(status.st_mode) && status.st_size > 0 && (size_t)status.st_size <= limit &&
         (data = malloc((size_t)status.st_size + 1))) {
-        *length = fread(data, 1, (size_t)status.st_size, file);
-        for (size_t i = 0; i < *length; ++i) if (!data[i]) data[i] = ' ';
-        data[*length] = '\0';
+        size_t count = fread(data, 1, (size_t)status.st_size, file);
+        for (size_t i = 0; i < count; ++i) if (!data[i]) data[i] = ' ';
+        data[count] = '\0';
+        if (length) *length = count;
     }
     fclose(file);
     return data;
@@ -407,16 +408,7 @@ static bool live_sources_save(const LiveSource *sources, int count) {
     return live_path(path, sizeof(path), "sources") && live_write(path, text, (size_t)length);
 }
 
-/* Downloads */
-
-#define DOWNLOAD_LARGE -1
-
-typedef struct {
-    int status; /* An HTTP status, 200 for success, or 0 when the server was not reached. */
-    char *data;
-    size_t length;
-    char address[4096]; /* Where redirects led. */
-} Download;
+#include "../sdk/request.h"
 
 /* Fetch into memory, or into a file when a path is given. Ends early once the serial moves on. */
 static Download live_fetch(SDL_atomic_t *stopping, const char *url, const char *agent, size_t limit, int patience,

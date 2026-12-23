@@ -3,11 +3,10 @@
 
 /*
  * The sliding film area at the top of the home page. Every slide is a film or series of the
- * library: a large frame of it fills the screen, with its details and its poster in front.
+ * library: its wide picture, or a large frame, fills the screen with a few words in front.
  */
 
 #define HERO_TEXT_W 660
-#define HERO_LINES 3
 #define HERO_SECONDS 9
 #define HERO_GRACE_MS 450
 #define SEEK_REST_MS 300
@@ -61,29 +60,39 @@ static int hero_work(const Shell *shell) {
 
 static int focused_work(const Shell *shell);
 
+/* What the large picture of a work is made from, and the number that it is kept under. */
+static uint64_t hero_source(const FilmUi *film, int index, const char **source) {
+    const Work *work = &film->data->works[index];
+    const ArchiveFile *file = &film->data->files[work->first];
+    if (source) *source = work->backdrop[0] ? work->backdrop : file->path;
+    return work->backdrop[0] ? catalog_key(work->backdrop, 0) : file->key;
+}
+
 /* Whether it is time for the next slide. */
 static bool hero_due(const Shell *shell) {
     const FilmUi *film = &shell->film;
     if (shell->page != PAGE_HOME || shell->setup || film->slide_count < 2 || shell->player.active || shell->saver || shell->dialog.kind ||
         shell->lite || shell->self_test || shell->animating || scroll_target(shell) > 0 || focused_work(shell) >= 0) return false;
     /* Wait a little for a picture that is still being made. */
-    const ArchiveFile *next = &film->data->files[film->data->works[film->slides[(film->slide + 1) % film->slide_count]].first];
+    uint64_t next = hero_source(film, film->slides[(film->slide + 1) % film->slide_count], NULL);
     Uint64 now = SDL_GetTicks64(), patience = HERO_SECONDS * 1000;
     for (int i = 0; i < FILM_SLOTS; ++i) {
         const PictureSlot *slot = &film->slots[i];
-        if (slot->used && slot->kind == PICTURE_SCENE && slot->key == next->key && !slot->done) patience *= 3;
+        if (slot->used && slot->kind == PICTURE_SCENE && slot->key == next && !slot->done) patience *= 3;
     }
     Uint64 since = shell->last_input > film->slide_changed ? shell->last_input : film->slide_changed;
     return now - since >= patience;
 }
 
 static PictureSlot *hero_picture(Shell *shell, int index) {
-    const Work *work = &shell->film.data->works[index];
-    const ArchiveFile *file = &shell->film.data->files[work->first];
-    PictureSlot *slot = film_picture(shell, file->key, PICTURE_SCENE, file->path);
-    /* The poster is asked for last, so it is made first. Its card is ready before the slide comes. */
-    PictureSlot *poster = film_picture(shell, work->key, PICTURE_POSTER, work->poster);
-    if (!shell->animating) film_texture(shell, poster, POSTER_W, POSTER_H, 14, false);
+    const char *source;
+    uint64_t key = hero_source(&shell->film, index, &source);
+    PictureSlot *slot = film_picture(shell, key, PICTURE_SCENE, source);
+    /* Without the internet, a frame of the video has to do. */
+    if (slot && slot->done && !slot->surface && !slot->cards[0] && live_web(source)) {
+        const ArchiveFile *file = &shell->film.data->files[shell->film.data->works[index].first];
+        slot = film_picture(shell, file->key, PICTURE_SCENE, file->path);
+    }
     /* The graphics chip keeps its own copy. */
     if (slot && slot->surface && !slot->cards[0] && !shell->art.canvas) {
         slot->cards[0] = art_texture(shell->renderer, slot->surface);
@@ -126,7 +135,7 @@ static void hero_update(Shell *shell) {
     FilmUi *film = &shell->film;
     if (shell->player.active || shell->setup) return;
     if (shell->page != PAGE_FILMS) film->lead_key = 0;
-    if ((shell->page != PAGE_HOME && shell->page != PAGE_FILMS) || film->open) return;
+    if (shell->page != PAGE_HOME && shell->page != PAGE_FILMS) return;
     Uint64 now = SDL_GetTicks64();
     int work = focused_work(shell);
     bool browsing = work >= 0;
@@ -136,7 +145,8 @@ static void hero_update(Shell *shell) {
         if (!shell->animating) motion_start(shell);
     }
     if (!browsing && shell->page == PAGE_HOME && film->slide_count) work = film->slides[film->slide];
-    if (!browsing && shell->page == PAGE_FILMS && film->recent_count && !film->search[0]) work = film->data->files[featured_film(shell)].work;
+    if (film->open) work = film->work;
+    else if (!browsing && shell->page == PAGE_FILMS && film->recent_count && !film->search[0]) work = film->data->files[featured_film(shell)].work;
     uint64_t key = work < 0 ? 0 : film->data->works[work].key;
     if (key != film->seek_key) {
         film->seek_key = key;
@@ -145,10 +155,10 @@ static void hero_update(Shell *shell) {
     }
     if (key) {
         /* Making a picture takes seconds, so ask for it only when the focus rests. */
-        const ArchiveFile *file = &film->data->files[film->data->works[work].first];
+        uint64_t large = hero_source(film, work, NULL);
         bool ready = false;
         for (int i = 0; i < FILM_SLOTS && !ready; ++i)
-            ready = film->slots[i].used && film->slots[i].kind == PICTURE_SCENE && film->slots[i].key == file->key && hero_pictured(&film->slots[i]);
+            ready = film->slots[i].used && film->slots[i].kind == PICTURE_SCENE && film->slots[i].key == large && hero_pictured(&film->slots[i]);
         PictureSlot *slot = ready || !browsing || shell->self_test || now - film->seek_since >= SEEK_REST_MS ? hero_picture(shell, work) : NULL;
         if (slot && film->seek_step == SEEK_WAITS) film->seek_step = SEEK_ASKED;
         if (hero_pictured(slot)) film->seek_step = SEEK_ENDED;
@@ -210,26 +220,12 @@ static void hero_slide(Shell *shell, int index, float left, float top, float alp
         snprintf(facts, sizeof(facts), "%s  ·  %s", episode, rest);
     }
 
-    /* The text stands on the buttons, so a short summary leaves no hole. */
-    float line = font_sizes[FONT_BODY] * 1.4f;
-    int lines = (int)lroundf(paragraph(shell, FONT_BODY, work->overview, left, 0, HERO_TEXT_W, HERO_LINES, white, -1) / line);
-    float y = top + HERO_BUTTONS - 36 - line * (float)(lines - 1);
-    if (lines) paragraph(shell, FONT_BODY, work->overview, left + 3, y, HERO_TEXT_W, HERO_LINES, summary_color, alpha);
-    y -= lines ? 34 : 6;
-    text(shell, FONT_BODY, facts, left + 3, y, 0, HERO_TEXT_W, amber, alpha);
-    y -= 48;
+    float y = top + HERO_BUTTONS - 38;
+    film_details(shell, index, facts, left + 3, y, HERO_TEXT_W, white, alpha);
+    y -= 50;
     bool large = text_width(shell, FONT_HERO, work->name) <= HERO_TEXT_W;
     text(shell, large ? FONT_HERO : FONT_TITLE, work->name, left, y, 0, HERO_TEXT_W, white, alpha);
-    text(shell, FONT_SMALL, label, left + 3, y - 45, 0, HERO_TEXT_W, soft, alpha);
-
-    PictureSlot *slot = film_picture(shell, work->key, PICTURE_POSTER, work->poster);
-    SDL_Texture *card = film_texture(shell, slot, POSTER_W, POSTER_H, 14, false);
-    if (!card) return;
-    float x = PAGE_RIGHT - POSTER_W + (left - PAGE_X);
-    SDL_SetTextureAlphaMod(card, (Uint8)(alpha * 255));
-    SDL_RenderCopyF(shell->renderer, card, NULL, &(SDL_FRect){x, top + HERO_BUTTONS + 44 - POSTER_H, POSTER_W, POSTER_H});
-    SDL_SetTextureAlphaMod(card, 255);
-    art_shape(&shell->art, SPRITE_RING, x, top + HERO_BUTTONS + 44 - POSTER_H, POSTER_W, POSTER_H, 14, white, white, 0, 0.16f * alpha);
+    text(shell, FONT_SMALL, label, left + 3, y - 46, 0, HERO_TEXT_W, resume ? amber : soft, alpha);
 }
 
 static void draw_slides(Shell *shell, int row, float alpha) {
@@ -247,16 +243,16 @@ static void draw_slides(Shell *shell, int row, float alpha) {
     int index = film->slides[turn < 0.4f ? film->slide_old : film->slide];
     const ArchiveFile *file = &film->data->files[film_target(shell, index)];
     float x = PAGE_X, y = top + HERO_BUTTONS;
-    x += button(shell, ICON_PLAY, resume_find(&shell->resume, file->key) ? T("Devam Et") : T("Hemen İzle"), x, y, focus_of(shell, row, 0), alpha) + 14;
-    button(shell, ICON_INFO, T("Ayrıntılar"), x, y, focus_of(shell, row, 1), alpha);
+    x += action(shell, ICON_PLAY, resume_find(&shell->resume, file->key) ? T("Devam Et") : T("Hemen İzle"), x, y, row, 0, alpha) + 14;
+    action(shell, ICON_INFO, T("Ayrıntılar"), x, y, row, 1, alpha);
     if (film->slide_count < 2) return;
-    x = UI_WIDTH / 2.0f - (float)(film->slide_count * 16 + 12) / 2;
+    x = PAGE_X + 3;
     for (int i = 0; i < film->slide_count; ++i) {
         float lit = i == film->slide ? turn : i == film->slide_old ? 1 - turn : 0;
-        int width = 8 + (int)lroundf(14 * lit);
-        SDL_Color color = {255, 255, 255, (Uint8)(84 + 171 * lit)};
-        art_shape(&shell->art, SPRITE_PANEL, x, y + 66, width, 8, 4, color, color, 0, alpha);
-        x += (float)width + 8;
+        int width = 8 + (int)lroundf(34 * lit);
+        SDL_Color color = {255, 255, 255, (Uint8)(104 + 151 * lit)};
+        art_shape(&shell->art, SPRITE_PANEL, x, y + 82, width, 8, 4, color, color, 0, alpha);
+        x += (float)width + 14;
     }
 }
 

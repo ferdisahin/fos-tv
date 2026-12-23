@@ -182,8 +182,10 @@ static void time_text(const Shell *shell, time_t moment, char *value, size_t siz
 }
 
 /* A channel logo, or a coloured plate with initials. */
-static void tv_logo(Shell *shell, const Channel *channel, float x, float y, int w, int h) {
+static void tv_logo(Shell *shell, const Channel *channel, float x, float y, int w, int h, float grow) {
     LiveUi *tv = &shell->tv;
+    const int radius = h > 160 ? 24 : h > 80 ? 16 : 8;
+    const float edge = h > 80 ? h * 0.22f : 8;
     if (channel->logo[0] && live_web(channel->logo)) {
         uint64_t key = catalog_key(channel->logo, 0);
         LogoSlot *slot = NULL, *oldest = &tv->logos[0];
@@ -216,9 +218,9 @@ static void tv_logo(Shell *shell, const Channel *channel, float x, float y, int 
         if (slot->texture) {
             static const SDL_Color dark = {26, 26, 32, 255}, light = {232, 232, 236, 255};
             SDL_Color plate = slot->bright ? dark : light;
-            art_shape(&shell->art, SPRITE_PANEL, x, y, w, h, 8, plate, plate, 0, 1);
-            float inner = (h - 8.0f) / LOGO_H;
-            if (LOGO_W * inner > w - 8) inner = (w - 8.0f) / LOGO_W;
+            art_shape(&shell->art, SPRITE_PANEL, x, y, w, h, radius, plate, plate, grow, 1);
+            float inner = (h - edge) / LOGO_H * (1 + grow);
+            if (LOGO_W * inner > (w - edge) * (1 + grow)) inner = (w - edge) * (1 + grow) / LOGO_W;
             SDL_FRect target = {x + (w - LOGO_W * inner) / 2, y + (h - LOGO_H * inner) / 2, LOGO_W * inner, LOGO_H * inner};
             SDL_RenderCopyF(shell->renderer, slot->texture, NULL, &target);
             return;
@@ -230,7 +232,7 @@ static void tv_logo(Shell *shell, const Channel *channel, float x, float y, int 
         {{176, 104, 44, 255}, {112, 62, 26, 255}}, {{70, 78, 98, 255}, {42, 48, 62, 255}},
     };
     const SDL_Color *shade = shades[live_hash(channel->group) % 6];
-    art_shape(&shell->art, SPRITE_PANEL, x, y, w, h, 8, shade[0], shade[1], 0, 1);
+    art_shape(&shell->art, SPRITE_PANEL, x, y, w, h, radius, shade[0], shade[1], grow, 1);
     /* The first letter of up to three words, with numbers kept whole. */
     char label[16] = "";
     size_t used = 0;
@@ -244,7 +246,7 @@ static void tv_logo(Shell *shell, const Channel *channel, float x, float y, int 
         start = !letter;
     }
     label[used] = '\0';
-    text(shell, FONT_SMALL, label, x + w / 2.0f, y + h / 2.0f, 0.5f, w - 8, white, 1);
+    text(shell, h > 160 ? FONT_HERO : h > 80 ? FONT_TITLE : FONT_SMALL, label, x + w / 2.0f, y + h / 2.0f, 0.5f, w - 8, white, 1);
 }
 
 static void tv_channel_row(Shell *shell, int channel, float y, bool covered) {
@@ -254,7 +256,7 @@ static void tv_channel_row(Shell *shell, int channel, float y, bool covered) {
     char value[64], from[24];
     snprintf(value, sizeof(value), "%d", channel + 1);
     text(shell, FONT_SMALL, value, SIDE_X + 46, y + 26, 1, 0, covered ? quiet_ink : muted, 1);
-    tv_logo(shell, item, SIDE_X + 58, y + 7, 64, 38);
+    tv_logo(shell, item, SIDE_X + 58, y + 7, 64, 38, 0);
     int64_t now = (int64_t)time(NULL);
     const Programme *next, *programme = live_programme(tv->guide, channel, now, &next);
     float right = SIDE_X + SIDE_W - 20;
@@ -285,7 +287,7 @@ static void draw_tv(Shell *shell) {
     text(shell, FONT_BODY, value, PAGE_X + 3, 180, 0, 0, soft, 1);
 
     for (int i = 0; i < TV_ROWS && tv->section_scroll + i < count; ++i)
-        panel(shell, PAGE_X, FILE_TOP + (float)FILE_STEP * i, TV_SIDE_W, 52, 14, 0, 0, 0.85f);
+        panel(shell, PAGE_X, FILE_TOP + (float)FILE_STEP * i, TV_SIDE_W, 52, 14, 0, 0, 0.40f);
     float marker = tv->section_y.value;
     bool left = focused && !tv->side;
     if (left) panel(shell, PAGE_X, marker, TV_SIDE_W, 52, 14, 1, 0, 1);
@@ -330,7 +332,7 @@ static void draw_tv(Shell *shell) {
         return;
     }
     for (int i = 0; i < TV_ROWS && tv->scroll + i < tv->shown_count; ++i)
-        panel(shell, SIDE_X, FILE_TOP + (float)FILE_STEP * i, SIDE_W, 52, 14, 0, 0, 0.85f);
+        panel(shell, SIDE_X, FILE_TOP + (float)FILE_STEP * i, SIDE_W, 52, 14, 0, 0, 0.40f);
     bool right = focused && tv->side;
     if (right) panel(shell, SIDE_X, shell->list_y.value, SIDE_W, 52, 14, 1, 0, 1);
     for (int i = 0; i < TV_ROWS && tv->scroll + i < tv->shown_count; ++i) {
@@ -421,7 +423,7 @@ static void draw_live(Shell *shell) {
         if (!next) text(shell, FONT_SMALL, T("Bilgi yok"), PAGE_X + 730, 402, 0, 0, soft, 1);
     }
     art_shape(&shell->art, SPRITE_PANEL, PAGE_X, 558, PAGE_W, 134, 22, top, bottom, 0, 1);
-    tv_logo(shell, channel, PAGE_X + 28, 584, 104, 62);
+    tv_logo(shell, channel, PAGE_X + 28, 584, 104, 62, 0);
     snprintf(value, sizeof(value), "%d", tv->channel + 1);
     float x = PAGE_X + 156;
     x += text(shell, FONT_CLOCK, value, x, 596, 0, 0, amber, 1) + 14;
@@ -492,6 +494,7 @@ static void tv_switch(Shell *shell, int position, int delay) {
 }
 
 static void tv_play(Shell *shell, int position) {
+    listen_stop(shell);
     shell->tv.playing = true;
     shell->tv.details = false;
     shell->playing_key = 0;
@@ -816,7 +819,7 @@ static bool handle_tv(Shell *shell, SDL_Keycode key) {
         if (vertical) {
             int next = tv->section + step;
             if (next < 0) {
-                focus_move(shell, 0, shell->page);
+                focus_move(shell, 0, tab_of(shell->page));
                 return true;
             }
             if (next >= tv_section_count(shell)) return false;

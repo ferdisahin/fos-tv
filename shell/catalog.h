@@ -7,6 +7,7 @@
 #include <spawn.h>
 #include <stdint.h>
 #include <sys/wait.h>
+#include "../sdk/text.h"
 #include "library.h"
 #include "player.h"
 #include "system.h"
@@ -22,17 +23,19 @@
 #define PICTURE_H 270
 #define POSTER_PICTURE_W 276
 #define POSTER_PICTURE_H 414
+#define FACE_SIZE 284
 #define SCENE_W 1280
 #define SCENE_H 720
 #define WATCHED_LIMIT 4000
 #define PICTURE_TIMEOUT_MS 20000
 
 /* A small frame for cards, a poster, and a large frame for the top of the home page. */
-enum { PICTURE_FRAME, PICTURE_POSTER, PICTURE_SCENE, PICTURE_KINDS };
+enum { PICTURE_FRAME, PICTURE_POSTER, PICTURE_SCENE, PICTURE_FACE, PICTURE_KINDS };
 static const struct { int width, height; const char *mark, *option, *directory; } picture_kinds[PICTURE_KINDS] = {
     {PICTURE_W, PICTURE_H, "FOSPIC2", "--picture", "pictures"},
     {POSTER_PICTURE_W, POSTER_PICTURE_H, "FOSPOS1", "--poster", "posters"},
     {SCENE_W, SCENE_H, "FOSBIG1", "--scene", "scenes"},
+    {FACE_SIZE, FACE_SIZE, "FOSFAC1", "--face", "faces"},
 };
 
 typedef struct {
@@ -63,28 +66,6 @@ static void catalog_title(char *title, size_t size, const char *name) {
     bool spaced = strchr(title, ' ') != NULL;
     for (char *c = title; *c; ++c)
         if (*c == '_' || (*c == '.' && !spaced)) *c = ' ';
-}
-
-/* Text without case and Turkish marks, so the plain screen keyboard finds every name. */
-static void text_fold(const char *value, char *output, size_t size) {
-    static const struct { const char *from; char to; } marks[] = {
-        {"ç", 'c'}, {"Ç", 'c'}, {"ğ", 'g'}, {"Ğ", 'g'}, {"ı", 'i'}, {"İ", 'i'},
-        {"ö", 'o'}, {"Ö", 'o'}, {"ş", 's'}, {"Ş", 's'}, {"ü", 'u'}, {"Ü", 'u'},
-    };
-    size_t used = 0;
-    while (*value && used + 1 < size) {
-        char c = (char)tolower((unsigned char)*value);
-        int width = 1;
-        for (int i = 0; (*value & 0x80) && i < (int)(sizeof(marks) / sizeof(marks[0])); ++i)
-            if (strncmp(value, marks[i].from, 2) == 0) {
-                c = marks[i].to;
-                width = 2;
-                break;
-            }
-        output[used++] = c;
-        value += width;
-    }
-    output[used] = '\0';
 }
 
 static bool catalog_cache(char *path, size_t size) {
@@ -134,17 +115,17 @@ static void picture_shade(SDL_Surface *surface) {
     for (int x = 0; x < SCENE_W; ++x) {
         float t = ((float)x / SCENE_W - 0.34f) / 0.42f;
         t = t < 0 ? 0 : t > 1 ? 1 : t;
-        across[x] = 0.17f + 0.75f * t * t * (3 - 2 * t);
+        across[x] = 0.13f + 0.83f * t * t * (3 - 2 * t);
     }
     for (int y = 0; y < SCENE_H; ++y) {
         Uint32 *row = (Uint32 *)((Uint8 *)surface->pixels + y * surface->pitch);
-        float t = ((float)y - 210) / 270, down;
+        float t = ((float)y - 250) / 270, down;
         t = t < 0 ? 0 : t > 1 ? 1 : t;
-        down = 1 - 0.93f * t * t * (3 - 2 * t);
+        down = 1 - 0.95f * t * t * (3 - 2 * t);
         /* The tab bar is on top. */
-        t = ((float)y - 40) / 100;
+        t = (float)y / 130;
         t = t < 0 ? 0 : t > 1 ? 1 : t;
-        down *= 0.26f + 0.74f * t * t * (3 - 2 * t);
+        down *= 0.42f + 0.58f * t * t * (3 - 2 * t);
         for (int x = 0; x < SCENE_W; ++x) {
             int light = (int)(across[x] * down * 4096);
             Uint32 pixel = 0xff000000u;
@@ -159,9 +140,9 @@ static void picture_shade(SDL_Surface *surface) {
 }
 
 /* Run "fos-shell --picture", "--poster" or "--scene" for one file. */
-static bool picture_request(SDL_atomic_t *stopping, SDL_atomic_t *paused, int kind, const char *source, const char *target) {
+static bool picture_request(SDL_atomic_t *stopping, SDL_atomic_t *paused, int kind, bool image, const char *source, const char *target) {
     extern char **environ;
-    char *arguments[] = {"fos-shell", (char *)picture_kinds[kind].option, (char *)source, (char *)target, NULL};
+    char *arguments[] = {"fos-shell", (char *)(image && kind == PICTURE_SCENE ? "--backdrop" : picture_kinds[kind].option), (char *)source, (char *)target, NULL};
     pid_t child;
     if (posix_spawn(&child, "/proc/self/exe", NULL, NULL, arguments, environ) != 0) return false;
     Uint64 deadline = SDL_GetTicks64() + PICTURE_TIMEOUT_MS;
@@ -331,7 +312,7 @@ static bool picture_store(GstVideoFrame *frame, const GstVideoInfo *info, const 
     if (!file) return false;
     bool ok = fwrite(header, sizeof(*header), 1, file) == 1;
     double step_y = fmin((double)height / out_h, width * pixel / out_w), step_x = step_y / pixel;
-    double left = (width - step_x * out_w) / 2, top = (height - step_y * out_h) / 2;
+    double left = (width - step_x * out_w) / 2, top = (height - step_y * out_h) * (out_w == out_h ? 0.2 : 0.5); /* Portraits have the face high up. */
     int stride = GST_VIDEO_FRAME_PLANE_STRIDE(frame, 0);
     const unsigned char *pixels = (const unsigned char *)GST_VIDEO_FRAME_PLANE_DATA(frame, 0) + (size_t)bars[0] * (size_t)stride + (size_t)bars[1] * 4;
     for (int y = 0; ok && y < out_h; ++y) {
@@ -362,7 +343,7 @@ static bool picture_store(GstVideoFrame *frame, const GstVideoInfo *info, const 
 #endif
 
 /* Child process: turn a downloaded or local picture into a poster. */
-static int poster_main(const char *source, const char *target) {
+static int poster_main(const char *source, const char *target, int kind) {
 #ifdef FOS_HAVE_GSTREAMER
     if (nice(10) < 0) errno = 0;
     if (!player_library()) return 1;
@@ -379,13 +360,15 @@ static int poster_main(const char *source, const char *target) {
     GstVideoFrame frame;
     if (!sample || !gst_video_info_from_caps(&info, gst_sample_get_caps(sample)) ||
         !gst_video_frame_map(&frame, &info, gst_sample_get_buffer(sample), GST_MAP_READ)) return 1;
-    PictureHeader header = {"FOSPOS1", GST_VIDEO_INFO_WIDTH(&info), GST_VIDEO_INFO_HEIGHT(&info), 0};
-    bool ok = picture_store(&frame, &info, &header, (const int[2]){0, 0}, POSTER_PICTURE_W, POSTER_PICTURE_H, target);
+    PictureHeader header = {"", GST_VIDEO_INFO_WIDTH(&info), GST_VIDEO_INFO_HEIGHT(&info), 0};
+    snprintf(header.magic, sizeof(header.magic), "%s", picture_kinds[kind].mark);
+    bool ok = picture_store(&frame, &info, &header, (const int[2]){0, 0}, picture_kinds[kind].width, picture_kinds[kind].height, target);
     fflush(NULL);
     _exit(ok ? 0 : 1);
 #else
     (void)source;
     (void)target;
+    (void)kind;
     return 1;
 #endif
 }

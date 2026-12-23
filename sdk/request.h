@@ -7,9 +7,22 @@
  * because addresses and headers carry keys.
  */
 
+#define DOWNLOAD_LARGE -1
+
+typedef struct {
+    int status; /* An HTTP status, 200 for success, or 0 when the server was not reached. */
+    char *data;
+    size_t length;
+    char address[4096]; /* Where redirects led. */
+} Download;
+
 #ifdef FOS_HAVE_GSTREAMER
 #include <gio/gio.h>
 static GCancellable *request_cancel;
+#endif
+
+#ifndef FOS_REQUEST_AGENT
+#define FOS_REQUEST_AGENT "FOS-TV v" FOS_VERSION
 #endif
 
 /* Counts the bytes of a long download for the thread that set it. */
@@ -123,7 +136,7 @@ static Download request_once(const char *method, const char *url, const char *he
     const char *slash = address.path[0] == '/' ? "" : "/";
     g_string_append_printf(text, "%s %s%.*s HTTP/1.1\r\nHost: %s", method, slash, (int)strcspn(address.path, "#"), address.path, address.host);
     if (address.port != (address.secure ? 443 : 80)) g_string_append_printf(text, ":%d", address.port);
-    g_string_append_printf(text, "\r\nUser-Agent: FOS-TV v" FOS_VERSION "\r\nAccept: */*\r\nConnection: close\r\n%s", headers ? headers : "");
+    g_string_append_printf(text, "\r\nUser-Agent: " FOS_REQUEST_AGENT "\r\nAccept: */*\r\nConnection: close\r\n%s", headers ? headers : "");
     if (body) g_string_append_printf(text, "Content-Type: application/json\r\nContent-Length: %zu\r\n", strlen(body));
     g_string_append_printf(text, "\r\n%s", body ? body : "");
     bool sent = g_output_stream_write_all(g_io_stream_get_output_stream(G_IO_STREAM(connection)), text->str, text->len, NULL, request_cancel, NULL);

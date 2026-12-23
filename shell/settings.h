@@ -17,16 +17,15 @@ enum {
     SET_CLEAR_PICTURES, SET_RESET, SET_SLEEP, SET_POWEROFF, SET_RESTART, SET_SECRET, SET_PAIRING, SET_LANGUAGE, SET_SETUP, SET_SETUP_NEXT,
     SET_LIVE_SEARCH, SET_LIVE_CHANNEL, SET_LIVE_VIEW, SET_LIVE_LISTS, SET_LIVE_SOURCE, SET_LIVE_FILE, SET_LIVE_ADDRESS, SET_LIVE_GUIDE,
     SET_FILM_SEARCH, SET_FILM_NAME, SET_SHARE_ADDRESS, SET_SHARE_FOLDER, SET_SHARE_USER, SET_SHARE_PASSWORD, SET_SHARE, SET_SHARE_FORM, SET_WEB, SET_SOUNDS, SET_MATCH,
-    SET_TMDB, SET_TMDB_KEY, SET_TMDB_REMOVE, SET_TMDB_ADD, SET_SUBTITLES, SET_SUBTITLES_USER, SET_SUBTITLES_PASSWORD, SET_SUBTITLES_REMOVE, SET_SUBTITLES_ADD,
-    SET_SUBTITLE_WAIT, SET_SUBTITLE_PICK,
+    SET_APP_INSTALL, SET_APP_OPEN, SET_APP_ON, SET_APP_FIELD, SET_APP_REMOVE, SET_APP_SEARCH, SET_SUBTITLE_WAIT, SET_SUBTITLE_PICK,
     SET_USB, SET_DISPLAY, SET_DISPLAY_KEEP, SET_MARGIN, SET_UPDATE, SET_UPDATE_BACK
 };
 
 static const SDL_Color quiet_ink = {88, 88, 96, 255};
 static const char *preferences[] = {"Otomatik", "Hafif", "Standart"};
-static const char *settings_tabs[SETTINGS_COUNT] = {"Ağ", "Bluetooth", "Ses", "Görüntü", "Genel", "Eklentiler", "Depolama", "Sistem", "Güç"};
+static const char *settings_tabs[SETTINGS_COUNT] = {"Ağ", "Bluetooth", "Ses", "Görüntü", "Genel", "Depolama", "Sistem", "Güç"};
 static const Icon settings_icons[SETTINGS_COUNT] = {
-    ICON_WIFI, ICON_BLUETOOTH, ICON_SPEAKER, ICON_DISPLAY, ICON_GEAR, ICON_STAR, ICON_DISK, ICON_CHIP, ICON_POWER
+    ICON_WIFI, ICON_BLUETOOTH, ICON_SPEAKER, ICON_DISPLAY, ICON_GEAR, ICON_DISK, ICON_CHIP, ICON_POWER
 };
 
 static const int saver_minutes[] = {0, 3, 5, 10, 20, 30};
@@ -57,11 +56,13 @@ static void zone_apply(int zone) {
     tzset();
 }
 
-static void addons_load(Options *options);
-static void build_addons(Shell *shell);
-static void addon_activate(Shell *shell, int id);
-static void addon_accept(Shell *shell, const Dialog *done);
-static void addon_typed(Shell *shell, int id, const char *typed);
+static bool app_page_open(const Shell *shell);
+static void app_detail_close(Shell *shell);
+static void build_app(Shell *shell);
+static void app_activate(Shell *shell, const Item *item);
+static void app_accept(Shell *shell, const Dialog *done);
+static void app_typed(Shell *shell, int id, const char *typed, uint64_t subject);
+static bool apps_sync(Shell *shell);
 static void subtitle_cancel(Shell *shell);
 static void build_usb(Shell *shell);
 static void build_screen(Shell *shell);
@@ -73,6 +74,7 @@ static void device_accept(Shell *shell, const Dialog *done);
 
 static void language_apply(Shell *shell, int language) {
     SDL_AtomicSet(&language_now, language);
+    apps_reload(&shell->apps); /* Their names come in every language. */
     motion_start(shell);
 }
 
@@ -98,7 +100,6 @@ static void options_load(Shell *shell) {
     if (!settings_text("device_name", options->name, sizeof(options->name)))
         snprintf(options->name, sizeof(options->name), "FOS TV");
     settings_text("audio_output", options->speaker, sizeof(options->speaker));
-    addons_load(options);
     zone_apply(options->zone);
 }
 
@@ -127,7 +128,7 @@ static Item *item_add(Shell *shell, ItemKind kind, int id, Icon icon, const char
     item->icon = icon;
     item->level = -1;
     snprintf(item->title, sizeof(item->title), "%s", title);
-    snprintf(item->value, sizeof(item->value), "%s", value ? value : "");
+    snprintf(item->value, sizeof(item->value), "%.159s", value ? value : "");
     item->height = kind == ITEM_SECTION ? 48 : kind == ITEM_NOTE ? 36 : ITEM_H + 6;
     return item;
 }
@@ -309,7 +310,7 @@ static void build_general(Shell *shell) {
     item_add(shell, ITEM_SECTION, 0, 0, T("İzleme"), NULL);
     item_add(shell, ITEM_TOGGLE, SET_RESUME, ICON_PLAY, T("Kaldığın Yerden Devam Et"), NULL)->on = shell->options.resume;
     item_add(shell, ITEM_TOGGLE, SET_WEB, ICON_FILM, T("Film Bilgilerini İnternetten Al"), NULL)->on = shell->options.web;
-    item_add(shell, ITEM_NOTE, 0, 0, SDL_AtomicGet(&shell->films.tmdb) ? T("Film ve dizi adları TMDB, Vikipedi ve TVmaze sitelerinde aranır.") :
+    item_add(shell, ITEM_NOTE, 0, 0, SDL_AtomicGet(&shell->films.app_on) ? T("Film ve dizi adları yüklü uygulamada, Vikipedi ve TVmaze sitelerinde aranır.") :
              T("Film ve dizi adları Vikipedi ve TVmaze sitelerinde aranır."), NULL);
     char value[64];
     snprintf(value, sizeof(value), shell->resume.count ? T("%d video") : T("Boş"), shell->resume.count);
@@ -343,7 +344,7 @@ static double pictures_visit_one(bool remove, const char *kind) {
 }
 
 static double pictures_visit(bool remove) {
-    return pictures_visit_one(remove, "pictures") + pictures_visit_one(remove, "posters") + pictures_visit_one(remove, "scenes");
+    return pictures_visit_one(remove, "pictures") + pictures_visit_one(remove, "posters") + pictures_visit_one(remove, "scenes") + pictures_visit_one(remove, "faces");
 }
 
 static void storage_item(Shell *shell, Icon icon, const char *title, const char *path) {
@@ -414,13 +415,14 @@ static void setup_next(Shell *shell);
 /* Rebuild the current tab. The selection follows its item when a list changes order. */
 static void settings_build(Shell *shell) {
     static void (*const builders[SETTINGS_COUNT])(Shell *) = {
-        build_network, build_bluetooth, build_sound, build_display, build_general, build_addons, build_storage, build_system, build_power
+        build_network, build_bluetooth, build_sound, build_display, build_general, build_storage, build_system, build_power
     };
     Item selected = {0};
     if (shell->item < shell->item_count) selected = shell->items[shell->item];
     int previous = shell->item;
     shell->item_count = 0;
     if (shell->setup) setup_items(shell);
+    else if (app_page_open(shell)) build_app(shell);
     else builders[shell->settings_tab](shell);
     int y = shell->setup ? 200 : 122, match = -1, nearest = -1;
     for (int i = 0; i < shell->item_count; ++i) {
@@ -472,7 +474,7 @@ static void draw_item(Shell *shell, const Item *item, float y, bool focused) {
         text(shell, FONT_SMALL, item->title, side_x + 4, y + 16, 0, side_w - 8, muted, 1);
         return;
     }
-    panel(shell, side_x, y, side_w, ITEM_H, 14, focused ? 1 : 0, 0, item->kind == ITEM_INFO && !focused ? 0.72f : 0.92f);
+    panel(shell, side_x, y, side_w, ITEM_H, 14, focused ? 1 : 0, 0, focused ? 1 : item->kind == ITEM_INFO ? 0.42f : 0.62f);
     SDL_Color color = focused ? ink : white, quiet = focused ? quiet_ink : soft;
     float middle = y + ITEM_H / 2.0f, right = side_x + side_w - 22;
     art_icon(&shell->art, item->icon, side_x + 20, y + 15, 24, item->on && item->kind == ITEM_ACTION && !focused ? amber : color, 1);
@@ -505,24 +507,8 @@ static void draw_item(Shell *shell, const Item *item, float y, bool focused) {
     }
 }
 
-static void draw_settings(Shell *shell) {
-    /* The German word is too long for the large letters. */
-    const char *title = T("Ayarlar");
-    text(shell, text_width(shell, FONT_HERO, title) > SIDE_X - PAGE_X - 24 ? FONT_TITLE : FONT_HERO, title, PAGE_X - 2, 142, 0, 0, white, 1);
-    text(shell, FONT_BODY, shell->options.name, PAGE_X + 3, 192, 0, 270, soft, 1);
-    for (int i = 0; i < SETTINGS_COUNT; ++i) panel(shell, PAGE_X, 236 + (float)SETTINGS_STEP * i, 276, 46, 14, 0, 0, 0.85f);
-    float marker = shell->list_y.value;
-    bool focused = shell->row > 0 && !shell->item_focus;
-    if (focused) panel(shell, PAGE_X, marker, 276, 46, 14, 1, 0, 1);
-    else art_shape(&shell->art, SPRITE_PANEL, PAGE_X, marker, 276, 46, 14, (SDL_Color){70, 70, 80, 235}, (SDL_Color){58, 58, 67, 235}, 0, 1);
-    for (int i = 0; i < SETTINGS_COUNT; ++i) {
-        float y = 236 + (float)SETTINGS_STEP * i;
-        bool covered = focused && fabsf(marker - y) < 26;
-        SDL_Color color = covered ? ink : white;
-        art_icon(&shell->art, settings_icons[i], PAGE_X + 20, y + 11, 24, color, 1);
-        text(shell, FONT_BODY, T(settings_tabs[i]), PAGE_X + 62, y + 23, 0, 0, color, 1);
-        if (covered) art_icon(&shell->art, ICON_CHEVRON, PAGE_X + 246, y + 15, 16, color, 1);
-    }
+/* The list on the right, for the settings and for the page of an app. */
+static void draw_items(Shell *shell) {
     SDL_RenderSetClipRect(shell->renderer, &(SDL_Rect){SIDE_X - 30, NAV_BOTTOM + 4, UI_WIDTH - SIDE_X + 30, UI_HEIGHT - NAV_BOTTOM - 4});
     for (int pass = 0; pass < 2; ++pass)
         for (int i = 0; i < shell->item_count; ++i) {
@@ -530,6 +516,26 @@ static void draw_settings(Shell *shell) {
             if (current == (pass == 1)) draw_item(shell, &shell->items[i], shell->items[i].y - shell->item_scroll.value, current);
         }
     SDL_RenderSetClipRect(shell->renderer, NULL);
+}
+
+static void draw_settings(Shell *shell) {
+    /* The German word is too long for the large letters. */
+    const char *title = T("Ayarlar");
+    text(shell, text_width(shell, FONT_HERO, title) > SIDE_X - PAGE_X - 24 ? FONT_TITLE : FONT_HERO, title, PAGE_X - 2, 142, 0, 0, white, 1);
+    text(shell, FONT_BODY, shell->options.name, PAGE_X + 3, 192, 0, 270, soft, 1);
+    float marker = shell->list_y.value;
+    bool focused = shell->row > 0 && !shell->item_focus;
+    if (focused) panel(shell, PAGE_X, marker, 276, 46, 14, 1, 0, 1);
+    else art_shape(&shell->art, SPRITE_PANEL, PAGE_X, marker, 276, 46, 14, (SDL_Color){255, 255, 255, 34}, (SDL_Color){255, 255, 255, 34}, 0, 1);
+    for (int i = 0; i < SETTINGS_COUNT; ++i) {
+        float y = 236 + (float)SETTINGS_STEP * i;
+        bool covered = focused && fabsf(marker - y) < 26;
+        SDL_Color color = covered ? ink : i == shell->settings_tab ? white : soft;
+        art_icon(&shell->art, settings_icons[i], PAGE_X + 20, y + 11, 24, color, 1);
+        text(shell, FONT_BODY, T(settings_tabs[i]), PAGE_X + 62, y + 23, 0, 0, color, 1);
+        if (covered) art_icon(&shell->art, ICON_CHEVRON, PAGE_X + 246, y + 15, 16, color, 1);
+    }
+    draw_items(shell);
 }
 
 static void draw_notice(Shell *shell) {
@@ -844,7 +850,7 @@ static void item_activate(Shell *shell, const Item *item) {
             dialog_confirm(shell, SET_CLEAR_PICTURES, T("Küçük resimler silinsin mi?"), T("Gerektiğinde yeniden oluşturulurlar."), T("Temizle"));
             break;
         case SET_RESET:
-            dialog_confirm(shell, SET_RESET, T("Ayarlar sıfırlansın mı?"), T("Ağların, Bluetooth cihazların, eklentilerin ve geçmişin korunur."), T("Sıfırla"));
+            dialog_confirm(shell, SET_RESET, T("Ayarlar sıfırlansın mı?"), T("Ağların, Bluetooth cihazların, uygulamaların ve geçmişin korunur."), T("Sıfırla"));
             break;
         case SET_SLEEP:
             dialog = dialog_open(shell, DIALOG_LIST, SET_SLEEP, T("Uyku Zamanlayıcısı"), T("Süre dolunca cihaz kapanır"));
@@ -861,7 +867,7 @@ static void item_activate(Shell *shell, const Item *item) {
             break;
         default:
             if (item->id >= SET_USB) device_activate(shell, item);
-            else if (item->id >= SET_TMDB) addon_activate(shell, item->id);
+            else if (item->id >= SET_APP_INSTALL) app_activate(shell, item);
             break;
     }
 }
@@ -977,7 +983,7 @@ static void dialog_accept(Shell *shell) {
             break;
         default:
             if (done.id >= SET_USB) device_accept(shell, &done);
-            else if (done.id >= SET_TMDB) addon_accept(shell, &done);
+            else if (done.id >= SET_APP_INSTALL) app_accept(shell, &done);
             else if (done.id >= SET_FILM_SEARCH) film_accept(shell, &done);
             else tv_accept(shell, &done);
             break;
@@ -997,7 +1003,7 @@ static void keyboard_accept(Shell *shell) {
         uint64_t subject = dialog->subject;
         snprintf(typed, sizeof(typed), "%s", dialog->input);
         dialog_close(shell);
-        if (id >= SET_TMDB) addon_typed(shell, id, typed);
+        if (id >= SET_APP_INSTALL) app_typed(shell, id, typed, subject);
         else if (id >= SET_FILM_SEARCH) film_typed(shell, id, typed, subject);
         else tv_typed(shell, id, typed);
         memset(typed, 0, sizeof(typed));
@@ -1082,6 +1088,10 @@ static bool dialog_key(Shell *shell, SDL_Keycode key) {
 
 static bool settings_leave_items(Shell *shell) {
     if (!shell->item_focus) return false;
+    if (app_page_open(shell)) {
+        app_detail_close(shell);
+        return true;
+    }
     shell->item_focus = false;
     motion_start(shell);
     return true;
@@ -1093,7 +1103,7 @@ static bool handle_settings(Shell *shell, SDL_Keycode key) {
         if (key == SDLK_UP || key == SDLK_DOWN) {
             int next = shell->settings_tab + step;
             if (next < 0) {
-                focus_move(shell, 0, shell->page);
+                focus_move(shell, 0, tab_of(shell->page));
                 return true;
             }
             if (next >= SETTINGS_COUNT) return false;
@@ -1143,10 +1153,8 @@ static bool handle_settings(Shell *shell, SDL_Keycode key) {
 }
 
 /* Take over news from the network and Bluetooth threads. Returns true if anything changed. */
-static bool addons_sync(Shell *shell);
-
 static bool services_sync(Shell *shell) {
-    bool changed = addons_sync(shell);
+    bool changed = apps_sync(shell);
     changed = device_sync(shell) || changed;
     int version = SDL_AtomicGet(&shell->wifi.version);
     if (version != shell->wifi_version) {

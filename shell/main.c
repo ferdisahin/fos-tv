@@ -11,7 +11,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
-#define FOS_VERSION "0.9.4"
+#define FOS_VERSION "0.9.5"
 
 #include "languages.h"
 #include "system.h"
@@ -28,15 +28,15 @@
 #include "live.h"
 #include "archive.h"
 #include "subtitles.h"
-#include "opensubtitles.h"
-#include "update.h"
+#include "app_ask.h"
+#include "apps.h"
 #include "shares.h"
 
 #define UI_WIDTH 1280
 #define UI_HEIGHT 720
 #define TEXT_CACHE_SIZE 160
 #define FILE_ROWS 7
-#define SETTINGS_COUNT 9
+#define SETTINGS_COUNT 8
 #define SETTINGS_STEP 52
 #define ITEM_LIMIT 96
 #define DIALOG_OPTIONS 16
@@ -56,12 +56,19 @@
 #define FOS_EXIT_DISPLAY 72 /* fos-session starts the shell again. */
 #define USB_LIMIT 8
 #define MARGIN_LIMIT 5
+#define GRID_SIMILAR 6
+#define FILM_TABS (FILM_SEASONS + 4)
+#define TILE_LIMIT (APP_LIMIT + 4)
+#define APP_SECTIONS 24
+#define APP_ENTRIES 1200
+#define APP_FAVORITES 200
+#define APP_DEPTH 8
 
-typedef enum { FONT_HERO, FONT_TITLE, FONT_CLOCK, FONT_HEAD, FONT_BODY, FONT_SMALL, FONT_COUNT } FontRole;
-typedef enum { PAGE_HOME, PAGE_FILMS, PAGE_MUSIC, PAGE_TV, PAGE_FILES, PAGE_SETTINGS, PAGE_COUNT } Page;
+typedef enum { FONT_HERO, FONT_TITLE, FONT_LABEL, FONT_CLOCK, FONT_HEAD, FONT_BODY, FONT_SMALL, FONT_COUNT } FontRole;
+typedef enum { PAGE_HOME, PAGE_FILMS, PAGE_MUSIC, PAGE_TV, PAGE_FILES, PAGE_APPS, PAGE_APP, PAGE_SETTINGS, PAGE_COUNT } Page;
 typedef enum {
-    ROW_NAV, ROW_HERO, ROW_APPS, ROW_CONTINUE, ROW_RECENT, ROW_GRID, ROW_EMPTY, ROW_LIST, ROW_SETTINGS, ROW_TV,
-    ROW_POSTERS, ROW_ACTIONS, ROW_SEASONS, ROW_EPISODE
+    ROW_NAV, ROW_HERO, ROW_TILES, ROW_CONTINUE, ROW_RECENT, ROW_GRID, ROW_EMPTY, ROW_LIST, ROW_SETTINGS, ROW_TV,
+    ROW_POSTERS, ROW_ACTIONS, ROW_SEASONS, ROW_EPISODE, ROW_SIMILAR, ROW_CARDS, ROW_APP_SEARCH, ROW_SHELF, ROW_SHEET, ROW_APP_WAIT
 } RowKind;
 
 typedef struct {
@@ -128,12 +135,13 @@ typedef struct {
     int season;
     int seasons[FILM_SEASONS];
     int season_count;
+    int tab; /* Of the lower half: a season, or one of the others. */
+    int similar[GRID_SIMILAR];
+    int similar_count;
     int from_page;
     int from_row;
     int from_column;
     float from_scroll;
-    SDL_Texture *scene;
-    uint64_t scene_key;
     /* Playback */
     SubtitleFile files[SUBTITLE_FILES];
     int file_count;
@@ -253,12 +261,6 @@ typedef struct {
     int zone;
     char name[48];
     char speaker[24];
-    /* Add-ons */
-    int tmdb;
-    int opensubtitles;
-    char tmdb_key[TMDB_KEY];
-    char subtitle_user[64];
-    char subtitle_password[128];
 } Options;
 
 typedef struct {
@@ -307,6 +309,88 @@ typedef struct {
     double position;
 } LiveUi;
 
+/* One line or tile of a page that an app has filled, or a track. */
+typedef struct {
+    bool folder;
+    const char *title, *detail, *picture;
+    const char *path; /* What to ask the app for, for a folder. */
+    const char *url;  /* What to play. */
+} AppEntry;
+
+typedef struct {
+    char *text;
+    AppEntry *entries;
+    int count;
+} EntryList;
+
+typedef struct {
+    char title[80];
+    int first, count;
+} AppSection;
+
+typedef struct {
+    char title[120];
+    char search[60]; /* The name of the search, if there is one. */
+    char path[400];
+    char query[120];
+    bool loading;
+    AppError error;
+    EntryList list;
+    AppSection sections[APP_SECTIONS];
+    int section_count;
+    int row, column; /* Where the focus was when the next page opened. */
+} AppPage;
+
+/* A large tile: a page of FOS TV, or an app. */
+typedef struct {
+    char id[APP_ID];
+    char name[48];
+    Icon icon;
+    SDL_Color top, bottom;
+    int page;
+} Tile;
+
+typedef struct {
+    AppList installed, offered;
+    AppState states[APP_LIMIT];
+    StoreState state;
+    int version, asked_version, received;
+    char installing[APP_ID];
+    long installing_size;
+    Tile tiles[TILE_LIMIT];
+    int tile_count;
+    const AppFacts *cards[2 * APP_LIMIT];
+    int card_count;
+    char detail[APP_ID]; /* The app whose page is open. */
+    int back_row, back_column;
+    /* The app that is running */
+    char running[APP_ID];
+    AppPage *pages[APP_DEPTH];
+    int depth;
+    int asked;
+    int from_page, from_row, from_column;
+    bool from_detail;
+    char favorites_of[APP_ID];
+    EntryList favorites;
+    bool subtitles; /* An app can look for them. */
+    bool heirs, heir[2], heir_asked[2]; /* See apps_inherit. */
+} StoreUi;
+
+/* Radio and music */
+typedef struct {
+    Player player;
+    EntryList list;
+    char app[APP_ID]; /* Empty for files. */
+    int at;
+    int attempts;
+    int button;
+    bool open; /* Its page is on the screen. */
+    bool steady;
+    double moment;
+    Uint64 moved_at;
+    Uint64 retry_at;
+} ListenUi;
+
 typedef struct {
     SDL_Window *window;
     SDL_Renderer *renderer;
@@ -331,9 +415,10 @@ typedef struct {
 
     Films films;
     FilmUi film;
-    Addons addons;
-    int addons_version;
-    int tmdb_state;
+    Apps apps;
+    Asker asker;
+    StoreUi store;
+    ListenUi listen;
     Updates updates;
     int updates_version, updates_received;
     UsbDrive usb[USB_LIMIT];
@@ -375,6 +460,7 @@ typedef struct {
     Spring list_y;
     Spring continue_x;
     Spring recent_x;
+    Spring shelf_x[APP_SECTIONS + 1];
 
     PerformancePreference preference;
     int volume;
@@ -454,12 +540,22 @@ static void focus_move(Shell *shell, int row, int column) {
 }
 
 static void settings_tab_open(Shell *shell, int tab);
+static void settings_build(Shell *shell);
+static void app_leave(Shell *shell);
 
 static void page_open(Shell *shell, int page, int row) {
     bool changed = page != shell->page;
     shell->page = page;
     memset(shell->columns, 0, sizeof(shell->columns));
-    shell->columns[0] = page;
+    shell->columns[0] = tab_of(page);
+    if (page != PAGE_APP) app_leave(shell);
+    if (page != PAGE_APP && page != PAGE_APPS) shell->store.detail[0] = '\0';
+    if (page == PAGE_APPS) {
+        apps_look(&shell->apps, false);
+        shell->item_focus = shell->store.detail[0] != '\0';
+        shell->item = shell->item_count = 0;
+        shell->item_scroll = (Spring){0, 0};
+    }
     if (changed) shell->page_changed = SDL_GetTicks64();
     if (is_library_page(page)) library_open(&shell->library, page == PAGE_MUSIC ? LIBRARY_AUDIO : LIBRARY_ALL);
     if (page == PAGE_SETTINGS) settings_tab_open(shell, shell->settings_tab);
@@ -472,6 +568,7 @@ static void page_open(Shell *shell, int page, int row) {
         shell->scroll = shell->continue_x = shell->recent_x = (Spring){0, 0};
         shell->list_y = (Spring){list_target(shell), 0};
     }
+    if (page == PAGE_APPS && shell->store.detail[0]) settings_build(shell);
     motion_start(shell);
 }
 
@@ -490,12 +587,17 @@ static void playback_start(Shell *shell, const char *path, const char *title, bo
 static void note_position(Shell *shell);
 static bool handle_key(Shell *shell, SDL_Keycode key);
 
+static bool listening(const Shell *shell);
+static void listen_stop(Shell *shell);
+
 #include "live_ui.h"
 #include "film_ui.h"
-#include "addons_ui.h"
 #include "device_ui.h"
 #include "hero.h"
 #include "setup.h"
+#include "listen.h"
+#include "subtitle_ui.h"
+#include "apps_ui.h"
 
 static bool controls_visible(Shell *shell);
 
@@ -503,6 +605,7 @@ static void draw_screen(Shell *shell) {
     if (shell->saver) draw_saver(shell);
     else if (shell->player.active) draw_player(shell);
     else if (shell->setup) draw_setup(shell);
+    else if (shell->listen.open) draw_listen(shell);
     else draw_page(shell);
     if (!shell->saver) {
         if (!shell->player.active && !shell->setup) draw_edges(shell);
@@ -580,7 +683,7 @@ static void mirror_draw(Shell *shell) {
 static void draw(Shell *shell, const char *snapshot) {
     Uint64 begin = SDL_GetPerformanceCounter();
     SDL_Renderer *renderer = shell->renderer;
-    if ((shell->page == PAGE_SETTINGS || shell->setup) && !shell->player.active) settings_build(shell);
+    if ((shell->page == PAGE_SETTINGS || app_page_open(shell) || shell->setup) && !shell->player.active) settings_build(shell);
     hero_update(shell);
     motion_step(shell, !shell->animating || shell->lite || shell->self_test);
 #ifdef FOS_HAVE_GSTREAMER
@@ -708,6 +811,7 @@ static bool controls_visible(Shell *shell) {
 }
 
 static void playback_start(Shell *shell, const char *path, const char *title, bool video, uint64_t key) {
+    listen_stop(shell);
     bool silent = playback_silent(shell);
     SDL_AtomicSet(&shell->films.paused, 1);
     film_begin(shell, path);
@@ -745,6 +849,14 @@ static bool activate(Shell *shell) {
     int column = shell->columns[shell->row];
     switch (row->kind) {
         case ROW_NAV:
+            if (column == TAB_SEARCH) {
+                film_search(shell);
+                return true;
+            }
+            if (column == TAB_LISTEN) {
+                listen_open(shell);
+                return true;
+            }
             if (shell->row_count > 1) focus_move(shell, 1, shell->columns[1]);
             return true;
         case ROW_HERO:
@@ -771,10 +883,12 @@ static bool activate(Shell *shell) {
             }
             page_open(shell, column == 0 ? PAGE_FILES : PAGE_SETTINGS, 1);
             return true;
-        case ROW_APPS:
-            shell->settings_tab = shortcuts[column].settings_tab;
-            page_open(shell, shortcuts[column].page, 1);
-            return true;
+        case ROW_TILES: tile_open(shell, row->first + column); return true;
+        case ROW_CARDS: app_detail_open(shell, shell->store.cards[row->first + column]->id); return true;
+        case ROW_APP_SEARCH:
+        case ROW_APP_WAIT:
+        case ROW_SHELF:
+        case ROW_SHEET: return app_enter(shell);
         case ROW_CONTINUE: return film_play(shell, shell->film.continued[column], false);
         case ROW_RECENT: film_open(shell, shell->film.recent[column]); return true;
         case ROW_EMPTY:
@@ -784,11 +898,31 @@ static bool activate(Shell *shell) {
     }
 }
 
+/* Play the chosen track, and then the others of its folder. */
+static bool listen_folder(Shell *shell) {
+    const Library *library = &shell->library;
+    AppEntry *entries = calloc((size_t)library->count + 1, sizeof(*entries));
+    char *text = malloc((size_t)(library->count + 1) * (PATH_MAX + 256));
+    int count = 0, chosen = 0;
+    for (int i = 0; entries && text && i < library->count; ++i) {
+        const LibraryEntry *item = &library->entries[i];
+        char *path = text + (size_t)count * (PATH_MAX + 256), *title = path + PATH_MAX;
+        if (item->directory || !library_matches(item->name, LIBRARY_AUDIO) || snprintf(path, PATH_MAX, "%s/%s", library->path, item->name) >= PATH_MAX) continue;
+        catalog_title(title, 256, item->name);
+        if (i == library->selected) chosen = count;
+        entries[count++] = (AppEntry){.title = title, .detail = "", .picture = "", .path = "", .url = path};
+    }
+    if (count) listen_start(shell, "", entries, count, chosen);
+    free(entries);
+    free(text);
+    return count > 0;
+}
+
 static bool handle_library(Shell *shell, SDL_Keycode key) {
     Library *library = &shell->library;
     if (key == SDLK_UP || key == SDLK_DOWN) {
         if (key == SDLK_UP && (library->detail || library->selected == 0)) {
-            focus_move(shell, 0, shell->page);
+            focus_move(shell, 0, tab_of(shell->page));
             return true;
         }
         if (library->detail) return false;
@@ -808,12 +942,18 @@ static bool handle_library(Shell *shell, SDL_Keycode key) {
         char path[PATH_MAX], title[256];
         if (snprintf(path, sizeof(path), "%s/%s", library->path, item->name) >= (int)sizeof(path)) return false;
         catalog_title(title, sizeof(title), item->name);
+        if (audio) return listen_folder(shell);
         playback_start(shell, path, title, video, catalog_key(path, item->size));
         return true;
     }
     if (!library_select(library)) return false;
     shell->list_y = (Spring){list_target(shell), 0};
     return true;
+}
+
+/* Rows of one wall keep the column when the focus moves up or down. */
+static int row_group(RowKind kind) {
+    return kind == ROW_GRID || kind == ROW_POSTERS ? 1 : kind == ROW_TILES ? 2 : kind == ROW_CARDS ? 3 : kind == ROW_SHEET ? 4 : 0;
 }
 
 static bool handle_key(Shell *shell, SDL_Keycode key) {
@@ -844,6 +984,7 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
             shell->volume_dirty = true;
             shell->volume_changed_at = SDL_GetTicks64();
         }
+        if (listening(shell)) player_set_volume(&shell->listen.player, shell->volume, shell->muted);
         if (shell->player.active) {
             player_set_volume(&shell->player, shell->volume, shell->muted);
             shell->player_controls_until = SDL_GetTicks64() + 4000;
@@ -853,8 +994,14 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
     if (shell->setup && !shell->player.active) return setup_key(shell, key);
     if (key == SDLK_HOME || key == SDLK_AC_HOME) {
         if (shell->player.active) playback_stop(shell);
+        shell->listen.open = false;
         page_open(shell, PAGE_HOME, 1);
         return true;
+    }
+    if (!shell->player.active && listening(shell)) {
+        if (shell->listen.open) return listen_key(shell, key);
+        /* The keys of the remote control also work from the menus. */
+        if (key == SDLK_AUDIOPLAY || key == SDLK_PAUSE || key == SDLK_AUDIOSTOP || key == SDLK_AUDIONEXT || key == SDLK_AUDIOPREV) return listen_key(shell, key);
     }
 
     if (key >= SDLK_KP_1 && key <= SDLK_KP_0) key = key == SDLK_KP_0 ? SDLK_0 : SDLK_1 + (key - SDLK_KP_1);
@@ -886,6 +1033,11 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
 
     if (key == SDLK_ESCAPE || key == SDLK_BACKSPACE) {
         if (shell->page == PAGE_SETTINGS && shell->row > 0 && settings_leave_items(shell)) return true;
+        if (app_page_open(shell)) {
+            app_detail_close(shell);
+            return true;
+        }
+        if (shell->page == PAGE_APP) return app_back(shell);
         if (shell->page == PAGE_TV && shell->row > 0 && shell->tv.side) return handle_tv(shell, SDLK_ESCAPE);
         if (shell->row > 0 && is_library_page(shell->page) && library_back(&shell->library)) {
             shell->list_y = (Spring){list_target(shell), 0};
@@ -909,16 +1061,20 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
 
     RowKind kind = shell->rows[shell->row].kind;
     if (kind == ROW_NAV && (key == SDLK_LEFT || key == SDLK_RIGHT)) {
-        int next = shell->page + (key == SDLK_LEFT ? -1 : 1);
-        if (next < 0 || next >= PAGE_COUNT) return false;
-        shell->settings_tab = 0;
-        page_open(shell, next, 0);
+        int next = shell->columns[0] + (key == SDLK_LEFT ? -1 : 1);
+        if (next < 0 || next >= shell->rows[0].count) return false;
+        if (tabs[next].page < 0) focus_move(shell, 0, next);
+        else {
+            shell->settings_tab = 0;
+            page_open(shell, tabs[next].page, 0);
+        }
         return true;
     }
     if (kind == ROW_SETTINGS) return handle_settings(shell, key);
     if (kind == ROW_LIST) return handle_library(shell, key);
     if (kind == ROW_TV) return handle_tv(shell, key);
     if (is_enter(key)) return activate(shell);
+    if (key == SDLK_MENU && shell->page == PAGE_APP) return app_favorite_key(shell);
     int column = shell->columns[shell->row];
     if (kind == ROW_HERO && shell->page == PAGE_HOME && shell->film.slide_count > 1 &&
         ((key == SDLK_LEFT && column == 0) || (key == SDLK_RIGHT && column + 1 == shell->rows[shell->row].count))) {
@@ -929,14 +1085,13 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
     else if (key == SDLK_RIGHT && column + 1 < shell->rows[shell->row].count) focus_move(shell, shell->row, column + 1);
     else if (key == SDLK_UP && shell->row > 0) {
         int up = shell->row - 1;
-        bool grid = (kind == ROW_GRID || kind == ROW_POSTERS) && (shell->rows[up].kind == ROW_GRID || shell->rows[up].kind == ROW_POSTERS);
-        focus_move(shell, up, up == 0 ? shell->page : grid ? column : shell->columns[up]);
+        if (up == 0 && shell->page == PAGE_FILMS && shell->film.open) return false;
+        focus_move(shell, up, up == 0 ? tab_of(shell->page) : row_group(shell->rows[up].kind) && row_group(kind) == row_group(shell->rows[up].kind) ? column : shell->columns[up]);
     } else if (key == SDLK_DOWN && shell->row + 1 < shell->row_count) {
         int down = shell->row + 1;
-        bool grid = (kind == ROW_GRID || kind == ROW_POSTERS) && (shell->rows[down].kind == ROW_GRID || shell->rows[down].kind == ROW_POSTERS);
-        focus_move(shell, down, grid ? column : shell->columns[down]);
+        focus_move(shell, down, row_group(shell->rows[down].kind) && row_group(kind) == row_group(shell->rows[down].kind) ? column : shell->columns[down]);
     } else return false;
-    if (kind == ROW_SEASONS && shell->rows[shell->row].kind == ROW_SEASONS) film_season_choose(shell, shell->columns[shell->row]);
+    if (kind == ROW_SEASONS && shell->rows[shell->row].kind == ROW_SEASONS) film_tab_choose(shell, shell->columns[shell->row]);
     return true;
 }
 
@@ -1044,8 +1199,10 @@ static void cleanup(Shell *shell) {
     wifi_stop(&shell->wifi);
     bluetooth_stop(&shell->bluetooth);
     player_stop(&shell->player);
+    apps_free(shell);
+    asker_stop(&shell->asker);
+    apps_stop(&shell->apps);
     request_close();
-    addons_stop(&shell->addons);
     updates_stop(&shell->updates);
     films_stop(&shell->films);
     film_free(shell);
@@ -1118,7 +1275,7 @@ static bool language_test(void) {
     return failed || strcmp(T("Ayarlar"), "Ayarlar") != 0;
 }
 #include "film_test.h"
-#include "addons_test.h"
+#include "apps_test.h"
 #include "device_test.h"
 
 static int core_test(Shell *shell) {
@@ -1197,12 +1354,12 @@ static int core_test(Shell *shell) {
     unlink(generation_path);
 
     if (language_test()) result = test_failed(__LINE__);
-    if (addons_test(shell)) result = test_failed(__LINE__);
+    if (apps_test(shell)) result = test_failed(__LINE__);
     if (device_test()) result = test_failed(__LINE__);
     /* Page order and focus: up to the bar, across to the settings, down into them. */
     if (shell->page != PAGE_HOME || shell->row != 1) result = test_failed(__LINE__);
     handle_key(shell, SDLK_UP);
-    for (int i = 0; i < PAGE_COUNT + 1; ++i) handle_key(shell, SDLK_RIGHT);
+    for (int i = 0; i < TAB_COUNT + 1; ++i) handle_key(shell, SDLK_RIGHT);
     if (shell->page != PAGE_SETTINGS || shell->row != 0) result = test_failed(__LINE__);
     handle_key(shell, SDLK_DOWN);
     if (shell->row != 1) result = test_failed(__LINE__);
@@ -1373,8 +1530,11 @@ int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "--cec-probe") == 0) return cec_probe();
     if (argc == 4 && strcmp(argv[1], "--picture") == 0) return picture_main(argv[2], argv[3], PICTURE_FRAME);
     if (argc == 4 && strcmp(argv[1], "--scene") == 0) return picture_main(argv[2], argv[3], PICTURE_SCENE);
-    if (argc == 4 && strcmp(argv[1], "--poster") == 0) return poster_main(argv[2], argv[3]);
+    if (argc == 4 && strcmp(argv[1], "--poster") == 0) return poster_main(argv[2], argv[3], PICTURE_POSTER);
+    if (argc == 4 && strcmp(argv[1], "--backdrop") == 0) return poster_main(argv[2], argv[3], PICTURE_SCENE);
+    if (argc == 4 && strcmp(argv[1], "--face") == 0) return poster_main(argv[2], argv[3], PICTURE_FACE);
     if (argc == 2 && strcmp(argv[1], "--shares") == 0) return shares_main();
+    if (argc == 4 && strcmp(argv[1], "--app") == 0) return app_main(argv[2], argv[3]);
     if (argc == 4 && strcmp(argv[1], "--logo") == 0) return logo_main(argv[2], argv[3]);
 
     bool self_test = argc > 1 && strcmp(argv[1], "--self-test") == 0;
@@ -1417,18 +1577,17 @@ int main(int argc, char **argv) {
     shell.film.size = settings_number("subtitle_size", 1, 0, COUNT_OF(subtitle_sizes) - 1);
     SDL_AtomicSet(&shell.films.web, shell.options.web);
     request_open();
-    /* The key of TMDB comes before the first lookup. */
-    if (shell.options.tmdb == ADDON_ON && tmdb_key_valid(shell.options.tmdb_key)) {
-        strcpy(shell.films.tmdb_key, shell.options.tmdb_key);
-        SDL_AtomicSet(&shell.films.tmdb, 1);
-    }
+    apps_repair();
+    apps_installed(&shell.store.installed);
+    apps_inherit(&shell);
     if (!films_start(&shell.films)) fprintf(stderr, "FOS_ARCHIVE_UNAVAILABLE\n");
-    if (!addons_start(&shell.addons, &shell.films)) fprintf(stderr, "FOS_ADDONS_UNAVAILABLE\n");
-    addons_apply(&shell);
+    if (!asker_start(&shell.asker)) fprintf(stderr, "FOS_ASK_UNAVAILABLE\n");
+    apps_apply(&shell); /* The app for films is known before the first lookup. */
+    if (!apps_start(&shell.apps)) fprintf(stderr, "FOS_APPS_UNAVAILABLE\n");
+    if (shell.store.heirs) apps_look(&shell.apps, false);
     if (!updates_start(&shell.updates)) fprintf(stderr, "FOS_UPDATES_UNAVAILABLE\n");
     margin_apply(&shell);
     update_report(&shell);
-    if (shell.options.tmdb == ADDON_ON && shell.options.tmdb_key[0]) addons_check(&shell.addons);
     shares_open(&shell.shares);
     tv_favorites_load(&shell);
     shell.tv.section = shell.tv.favorite_count ? TV_SECTION_FAVORITES : TV_SECTION_ALL;
@@ -1459,7 +1618,7 @@ int main(int argc, char **argv) {
             int step = SDL_AtomicGet(&shell.films.working) ? 100 : 1000;
             if (shell.animating) step = shell.last_frame_ms < 15.0 ? 16 - (int)shell.last_frame_ms : 1;
             if (step > 100 && (shell.page == PAGE_TV || backdrop_waits(&shell))) step = 100;
-            if (step > 150 && (shell.page == PAGE_SETTINGS || shell.setup || shell.notice[0])) step = 150;
+            if (step > 150 && (shell.page == PAGE_SETTINGS || shell.page == PAGE_APPS || shell.page == PAGE_APP || shell.setup || shell.notice[0] || listening(&shell))) step = 150;
             if (playing) step = shell.player.failed ? 1000 : shell.player.paused ? 250 : shell.tv.playing && !shell.tv.steady ? 40 :
                                       shell.last_frame_ms < 11.0 ? 12 - (int)shell.last_frame_ms : 1;
             if (wait > step) wait = step;
@@ -1480,7 +1639,8 @@ int main(int argc, char **argv) {
                 if (!received) received = SDL_WaitEventTimeout(&event, wait);
             }
             if (tv_sync(&shell) && shell.page == PAGE_TV) redraw = true;
-            if (services_sync(&shell)) redraw = shell.page == PAGE_SETTINGS || shell.setup || shell.notice[0] || shell.dialog.kind;
+            if (services_sync(&shell)) redraw = true;
+            if (!playing && listen_tick(&shell)) redraw = true;
             if (shell.notice[0] && SDL_GetTicks64() >= shell.notice_until) {
                 shell.notice[0] = '\0';
                 redraw = true;

@@ -9,13 +9,7 @@ CPPFLAGS += -DFOS_HAVE_GSTREAMER $(shell pkg-config --cflags $(GST_PACKAGES))
 LDLIBS += $(shell pkg-config --libs $(GST_PACKAGES))
 endif
 
-# The key of FOS TV at OpenSubtitles, from a file that is not part of the sources.
-OPENSUBTITLES_KEY ?= $(shell cat private/opensubtitles 2>/dev/null | tr -cd 'A-Za-z0-9')
-ifneq ($(OPENSUBTITLES_KEY),)
-CPPFLAGS += -DFOS_OPENSUBTITLES_KEY='"$(OPENSUBTITLES_KEY)"'
-endif
-
-fos-shell: shell/main.c $(wildcard shell/*.h) $(wildcard shell/assets/*)
+fos-shell: shell/main.c $(wildcard shell/*.h) $(wildcard sdk/*.h) $(wildcard shell/assets/*)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Wa,-Ishell $< -o $@.new $(LDLIBS) -lm
 	mv $@.new $@
 

@@ -32,7 +32,8 @@ typedef enum {
     ICON_HOME, ICON_FILM, ICON_NOTE, ICON_TV, ICON_FOLDER, ICON_GEAR, ICON_PLAY, ICON_INFO, ICON_POWER,
     ICON_RESTART, ICON_GLOBE, ICON_DISPLAY, ICON_GAUGE, ICON_CHIP, ICON_CLOCK, ICON_CHEVRON, ICON_DISK,
     ICON_HEAT, ICON_BOLT, ICON_FILE, ICON_LEAF, ICON_WIFI, ICON_WIFI_FAIR, ICON_WIFI_WEAK, ICON_BLUETOOTH,
-    ICON_SPEAKER, ICON_LOCK, ICON_CHECK, ICON_KEYBOARD, ICON_MOON, ICON_STAR, ICON_SEARCH, ICON_LIST
+    ICON_SPEAKER, ICON_LOCK, ICON_CHECK, ICON_KEYBOARD, ICON_MOON, ICON_STAR, ICON_SEARCH, ICON_LIST,
+    ICON_RADIO, ICON_PAUSE, ICON_NEXT, ICON_PREVIOUS, ICON_STORE, ICON_DOWNLOAD, ICON_TRASH, ICON_BACK
 } Icon;
 
 typedef enum { SPRITE_PANEL, SPRITE_RING, SPRITE_GLOW, SPRITE_ICON } SpriteKind;
@@ -220,6 +221,32 @@ static float sd_icon(int icon, float x, float y) {
             d = fminf(sd_line(x, y, -8, -12, 19, -12), fminf(sd_line(x, y, -8, 0, 19, 0), sd_line(x, y, -8, 12, 19, 12)));
             for (int i = -1; i <= 1; ++i) d = fminf(d, sd_circle(x + 17, y - 12.0f * i, 0.6f));
             return d - s;
+        case ICON_RADIO:
+            d = fminf(fabsf(sd_box(x, y - 5, 20, 13, 4)), sd_line(x, y, -14, -8, 12, -20));
+            d = fminf(d, fabsf(sd_circle(x + 9, y - 5, 5)));
+            return fminf(d, fminf(sd_line(x, y, 4, 1, 13, 1), sd_line(x, y, 4, 9, 13, 9))) - s;
+        case ICON_PAUSE:
+            return fminf(sd_box(x + 8, y, 4, 16, 2.5f), sd_box(x - 8, y, 4, 16, 2.5f));
+        case ICON_NEXT:
+        case ICON_PREVIOUS: {
+            float side = icon == ICON_NEXT ? x : -x;
+            d = fmaxf(0.55f * (side + 3) + 0.835f * fabsf(y) - 10.5f, -(side + 13));
+            return fminf(d - 1.5f, sd_box(side - 15, y, 2.2f, 14, 1.5f));
+        }
+        case ICON_STORE:
+            for (int i = 0; i < 3; ++i) {
+                float corner = fabsf(sd_box(x - (i == 1 ? 10.5f : -10.5f), y - (i == 2 ? 10.5f : -10.5f), 7.5f, 7.5f, 2.5f));
+                d = i ? fminf(d, corner) : corner;
+            }
+            return fminf(d, fminf(sd_line(x, y, 10.5f, 3.5f, 10.5f, 17.5f), sd_line(x, y, 3.5f, 10.5f, 17.5f, 10.5f))) - s;
+        case ICON_DOWNLOAD:
+            d = fminf(sd_line(x, y, 0, -18, 0, 7), PATH(x, y, -9, -2, 0, 7, 9, -2));
+            return fminf(d, PATH(x, y, -17, 9, -17, 17, 17, 17, 17, 9)) - s;
+        case ICON_BACK: return PATH(x, y, 8, -15, -8, 0, 8, 15) - s;
+        case ICON_TRASH:
+            d = fminf(sd_line(x, y, -16, -12, 16, -12), PATH(x, y, -6, -12, -5, -18, 5, -18, 6, -12));
+            d = fminf(d, PATH(x, y, -12, -12, -10, 18, 10, 18, 12, -12));
+            return fminf(d, fminf(sd_line(x, y, -3.5f, -4, -3, 10), sd_line(x, y, 3.5f, -4, 3, 10))) - s;
         case ICON_MOON:
             return fabsf(fmaxf(r - 18, 15 - hypotf(x - 9, y + 7))) - s;
         default:

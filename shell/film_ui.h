@@ -6,13 +6,19 @@
  * panel for sound and subtitles during playback. Included by main.c after settings.h.
  */
 
-#define DETAIL_TEXT_X 326
-#define DETAIL_POSTER_W 236
-#define DETAIL_POSTER_H 354
+#define DETAIL_ACTIONS 352
+#define DETAIL_TABS 452
+#define DETAIL_BODY 516
+#define DETAIL_W 640
+#define FACE_W 142
+#define FACE_STEP 171
+#define FACE_COUNT 7
 #define EPISODE_H 84
 #define NEXT_EPISODE_MS 8000
 
 enum { ACTION_PLAY, ACTION_RESTART, ACTION_WATCHED, ACTION_SUBTITLE, ACTION_NAME, ACTION_COUNT };
+/* The lower half of the page of a film. Seasons have their own number, from 0. */
+enum { PART_FIRST = -9, PART_ABOUT = -4, PART_SIMILAR, PART_CAST, PART_FILES };
 enum { PANEL_TEXT, PANEL_SOUND, PANEL_SIZE, PANEL_DELAY, PANEL_VOLUME, PANEL_FIND, PANEL_COUNT };
 
 static const int subtitle_sizes[] = {26, 32, 40, 50};
@@ -184,21 +190,67 @@ static int film_actions(const Shell *shell, int *actions) {
     return count;
 }
 
+/* What the lower half can show. */
+static int film_parts(const FilmUi *film, int *parts) {
+    const Work *work = &film->data->works[film->work];
+    int count = 0;
+    if (work->kind == WORK_SERIES) for (; count < film->season_count; ++count) parts[count] = count;
+    else if (work->count > 1) parts[count++] = PART_FILES;
+    if (work->cast[0]) parts[count++] = PART_CAST;
+    if (film->similar_count) parts[count++] = PART_SIMILAR;
+    parts[count++] = PART_ABOUT;
+    return count;
+}
+
+static int film_part(const FilmUi *film, const int *parts, int count) {
+    for (int i = 0; i < count; ++i) if (parts[i] == film->tab) return i;
+    return 0;
+}
+
+static int genres_shared(const char *left, const char *right) {
+    char copy[120], *rest = copy;
+    int count = 0;
+    snprintf(copy, sizeof(copy), "%s", left);
+    for (char *part; (part = strsep(&rest, ","));) {
+        while (*part == ' ') ++part;
+        count += *part && strstr(right, part) != NULL;
+    }
+    return count;
+}
+
+/* Other works of the library with the same genres, the closest first. */
+static void film_similar(FilmUi *film) {
+    int scores[GRID_SIMILAR] = {0};
+    film->similar_count = 0;
+    if (film->work < 0) return;
+    const Work *work = &film->data->works[film->work];
+    for (int i = 0; i < film->data->work_count; ++i) {
+        const Work *other = &film->data->works[i];
+        int score = i == film->work ? 0 : genres_shared(work->genres, other->genres) * 4;
+        if (!score) continue;
+        score += (other->kind == work->kind) + (work->director[0] && strcmp(work->director, other->director) == 0) * 4;
+        int at = film->similar_count;
+        while (at > 0 && scores[at - 1] < score) --at;
+        if (at == GRID_SIMILAR) continue;
+        if (film->similar_count < GRID_SIMILAR) ++film->similar_count;
+        for (int j = film->similar_count - 1; j > at; --j) scores[j] = scores[j - 1], film->similar[j] = film->similar[j - 1];
+        scores[at] = score;
+        film->similar[at] = i;
+    }
+}
+
 /* Rows of the film page. Included in the layout of ui.h. */
 static void film_layout(Shell *shell) {
     FilmUi *film = &shell->film;
     if (film->open) {
         const Work *work = &film->data->works[film->work];
-        int actions[ACTION_COUNT];
-        add_row(shell, ROW_ACTIONS, film_actions(shell, actions), 420, 44, 0);
-        int y = 506;
-        if (work->kind != WORK_SERIES && work->count < 2) return;
-        if (film->season_count > 1) {
-            add_row(shell, ROW_SEASONS, film->season_count, y, 40, 0);
-            y += 60;
-        }
-        for (int i = work->first; i < work->first + work->count; ++i) {
-            if (work->kind == WORK_SERIES && film->data->files[i].season != film->seasons[film->season]) continue;
+        int actions[ACTION_COUNT], parts[FILM_TABS], count = film_parts(film, parts), part = film_part(film, parts, count), y = DETAIL_BODY;
+        add_row(shell, ROW_ACTIONS, film_actions(shell, actions), DETAIL_ACTIONS, ACTION_H, 0);
+        add_row(shell, ROW_SEASONS, count, DETAIL_TABS, 40, 0);
+        shell->columns[2] = part;
+        if (parts[part] == PART_SIMILAR) add_row(shell, ROW_SIMILAR, film->similar_count, y, POSTER_H + 28, 0);
+        for (int i = work->first; (parts[part] >= 0 || parts[part] == PART_FILES) && i < work->first + work->count; ++i) {
+            if (parts[part] >= 0 && film->data->files[i].season != film->seasons[parts[part]]) continue;
             add_row(shell, ROW_EPISODE, 1, y, EPISODE_H, i);
             y += EPISODE_H + 10;
         }
@@ -279,6 +331,7 @@ static bool films_sync(Shell *shell) {
             shell->row = 0;
         }
         film_seasons(shell);
+        film_similar(film);
     }
     refresh_continued(shell);
     for (int i = 0; focused && i < shell->row_count; ++i) {
@@ -319,7 +372,6 @@ static void film_free(Shell *shell) {
     if (film->subtitle_font) TTF_CloseFont(film->subtitle_font);
     if (film->subtitle_fallback) TTF_CloseFont(film->subtitle_fallback);
     if (film->subtitle_wide) TTF_CloseFont(film->subtitle_wide);
-    if (film->scene) SDL_DestroyTexture(film->scene);
     archive_free(film->data);
     free(film->grid);
     memset(film, 0, sizeof(*film));
@@ -356,13 +408,25 @@ static void film_facts(Shell *shell, int index, char *value, size_t size) {
             format_span(frame->header.duration, part, sizeof(part));
             film_join(value, size, part);
         }
-        film_join(value, size, frame ? film_quality(frame->header.width) : "");
     }
     film_join(value, size, work->genres);
     if (work->rating[0]) {
         snprintf(part, sizeof(part), "%s / 10", work->rating);
         film_join(value, size, part);
     }
+}
+
+/* The facts in a line, followed by the quality in a frame. */
+static void film_details(Shell *shell, int index, const char *facts, float x, float y, int limit, SDL_Color color, float alpha) {
+    const Work *work = &shell->film.data->works[index];
+    const PictureSlot *frame = work->kind == WORK_SERIES ? NULL : film_frame(shell, work->first);
+    const char *quality = frame ? film_quality(frame->header.width) : "";
+    int badge = quality[0] ? (int)text_width(shell, FONT_SMALL, quality) + 20 : 0;
+    float width = text(shell, FONT_BODY, facts, x, y, 0, limit - (badge ? badge + 16 : 0), color, alpha);
+    if (!badge) return;
+    x += width + (width > 0 ? 16 : 0);
+    art_shape(&shell->art, SPRITE_RING, x + 2, y - 12, badge - 4, 24, 6, white, white, 0, 0.6f * alpha);
+    text(shell, FONT_SMALL, quality, x + (float)badge / 2, y, 0.5f, 0, color, alpha);
 }
 
 static void film_episode(const ArchiveFile *file, char *value, size_t size) {
@@ -451,45 +515,6 @@ static void film_poster(Shell *shell, int index, int file, float x, float y, int
     text(shell, FONT_SMALL, detail, x + w / 2.0f, y + h + 39 + 6 * focus, 0.5f, w - 4, muted, 1);
 }
 
-/* A soft, dark picture of the film fills the screen behind its details. */
-static void film_scene(Shell *shell) {
-    FilmUi *film = &shell->film;
-    const Work *work = &film->data->works[film->work];
-    const ArchiveFile *file = &film->data->files[work->first];
-    PictureSlot *slot = film_frame(shell, work->first);
-    if (slot && slot->surface && film->scene_key != file->key) {
-        SDL_Surface *scene = SDL_CreateRGBSurfaceWithFormat(0, UI_WIDTH, UI_HEIGHT, 32, SDL_PIXELFORMAT_ARGB8888);
-        for (int y = 0; scene && y < UI_HEIGHT; ++y) {
-            Uint32 *row = (Uint32 *)((Uint8 *)scene->pixels + y * scene->pitch);
-            float sy = y * (PICTURE_H - 1.01f) / UI_HEIGHT, down = (float)y / UI_HEIGHT;
-            int y0 = (int)sy, fy = (int)((sy - y0) * 256);
-            const Uint32 *a = (const Uint32 *)((const Uint8 *)slot->surface->pixels + y0 * slot->surface->pitch);
-            const Uint32 *b = (const Uint32 *)((const Uint8 *)slot->surface->pixels + (y0 + 1) * slot->surface->pitch);
-            for (int x = 0; x < UI_WIDTH; ++x) {
-                int sx = (int)(x * (PICTURE_W - 1.01f) * 256 / UI_WIDTH), x0 = sx >> 8, fx = sx & 255;
-                float right = (float)x / UI_WIDTH, light = 0.10f + 0.42f * right * right;
-                light *= down < 0.25f ? 1 : fmaxf(0.12f, 1 - (down - 0.25f) * 1.5f);
-                Uint32 pixel = 0xff000000u;
-                for (int shift = 0; shift < 24; shift += 8) {
-                    int top = (int)(a[x0] >> shift & 255) * (256 - fx) + (int)(a[x0 + 1] >> shift & 255) * fx;
-                    int bottom = (int)(b[x0] >> shift & 255) * (256 - fx) + (int)(b[x0 + 1] >> shift & 255) * fx;
-                    pixel |= (Uint32)((float)((top * (256 - fy) + bottom * fy) >> 16) * light + 7) << shift;
-                }
-                row[x] = pixel;
-            }
-        }
-        if (scene) {
-            if (film->scene) SDL_DestroyTexture(film->scene);
-            film->scene = SDL_CreateTextureFromSurface(shell->renderer, scene);
-            film->scene_key = file->key;
-            if (film->scene) SDL_SetTextureBlendMode(film->scene, SDL_BLENDMODE_NONE);
-            SDL_FreeSurface(scene);
-        }
-    }
-    if (film->scene && film->scene_key == file->key) SDL_RenderCopy(shell->renderer, film->scene, NULL, NULL);
-    else art_backdrop(&shell->art, 0, 0.72f, 1);
-}
-
 static int film_action(const Shell *shell, int column) {
     int actions[ACTION_COUNT], count = film_actions(shell, actions);
     return actions[column < count ? column : count - 1];
@@ -508,7 +533,7 @@ static void draw_episode(Shell *shell, int r, float y) {
     float focus = focus_of(shell, r, 0);
     bool bright = focus > 0.5f;
     SDL_Color color = bright ? ink : white, quiet = bright ? quiet_ink : muted;
-    panel(shell, PAGE_X, y, PAGE_W, EPISODE_H, 16, focus, 0.006f, 0.9f);
+    panel(shell, PAGE_X, y, PAGE_W, EPISODE_H, 16, focus, 0.006f, 0.55f + 0.45f * focus);
     PictureSlot *slot = film_frame(shell, shell->rows[r].first);
     SDL_Texture *card = film_texture(shell, slot, 121, 68, 10, false);
     if (card) SDL_RenderCopyF(shell->renderer, card, NULL, &(SDL_FRect){PAGE_X + 9, y + 8, 121, 68});
@@ -552,31 +577,82 @@ static Icon film_label(const Shell *shell, int column, char *label, size_t size)
     return icon;
 }
 
+/* The people in front of the camera, with their pictures. */
+static void draw_cast(Shell *shell, const Work *work, float y) {
+    char list[2400], *rest = list, *name, *picture;
+    snprintf(list, sizeof(list), "%s", work->cast);
+    for (int i = 0; i < FACE_COUNT && (name = strsep(&rest, "|")) && *name && (picture = strsep(&rest, "|")); ++i) {
+        float x = PAGE_X + (float)FACE_STEP * i;
+        PictureSlot *slot = film_picture(shell, catalog_key(picture, 0), PICTURE_FACE, picture);
+        SDL_Texture *card = film_texture(shell, slot, FACE_W, FACE_W, FACE_W / 2, false);
+        if (card) SDL_RenderCopyF(shell->renderer, card, NULL, &(SDL_FRect){x, y, FACE_W, FACE_W});
+        else {
+            char letter[8] = "";
+            size_t length = 1;
+            while ((name[length] & 0xc0) == 0x80 && length < 4) ++length;
+            snprintf(letter, sizeof(letter), "%.*s", (int)length, name);
+            art_shape(&shell->art, SPRITE_PANEL, x, y, FACE_W, FACE_W, FACE_W / 2, (SDL_Color){62, 64, 76, 255}, (SDL_Color){34, 35, 43, 255}, 0, 1);
+            text(shell, FONT_TITLE, letter, x + FACE_W / 2.0f, y + FACE_W / 2.0f, 0.5f, 0, soft, 1);
+        }
+        text(shell, FONT_SMALL, name, x + FACE_W / 2.0f, y + FACE_W + 20, 0.5f, FACE_STEP - 8, white, 1);
+    }
+}
+
+static void draw_about(Shell *shell, const Work *work, float y) {
+    const ArchiveFile *file = &shell->film.data->files[work->first];
+    const PictureSlot *frame = film_frame(shell, work->first);
+    char root[PATH_MAX], place[PATH_MAX], source[160], size[40] = "", date[40] = "";
+    library_root(root, sizeof(root));
+    size_t length = strlen(root);
+    snprintf(place, sizeof(place), "%s", strncmp(file->path, root, length) == 0 && file->path[length] == '/' ? file->path + length + 1 : file->path);
+    if (work->kind == WORK_SERIES && strrchr(place, '/')) *strrchr(place, '/') = '\0';
+    if (frame && frame->header.width > 0) snprintf(size, sizeof(size), "%d × %d", frame->header.width, frame->header.height);
+    time_t added = (time_t)work->modified;
+    struct tm *day = localtime(&added);
+    if (day && added > 0) strftime(date, sizeof(date), "%d.%m.%Y", day);
+    film_source(work->source, source, sizeof(source));
+    const char *lead = T("Kaynak: ");
+    const char *from = strncmp(source, lead, strlen(lead)) == 0 ? source + strlen(lead) : source;
+    const char *lines[][2] = {{T("Özgün Ad"), work->other}, {work->kind == WORK_SERIES ? T("Klasör") : T("Dosya"), place}, {T("Çözünürlük"), size}, {T("Eklenme"), date}, {T("Bilgi Kaynağı"), from}};
+    for (int i = 0; i < COUNT_OF(lines); ++i) {
+        if (!lines[i][1][0]) continue;
+        text(shell, FONT_BODY, lines[i][0], PAGE_X, y + 14, 0, 220, muted, 1);
+        text(shell, FONT_BODY, lines[i][1], PAGE_X + 240, y + 14, 0, PAGE_W - 240, white, 1);
+        y += 34;
+    }
+}
+
 static void draw_detail(Shell *shell) {
     FilmUi *film = &shell->film;
     const Work *work = &film->data->works[film->work];
-    float top = -shell->scroll.value;
-    if (top > -470) {
-        film_poster(shell, film->work, -1, PAGE_X, top + 104, DETAIL_POSTER_W, DETAIL_POSTER_H, 0, 0);
-        bool large = text_width(shell, FONT_HERO, work->name) <= 890;
-        text(shell, large ? FONT_HERO : FONT_TITLE, work->name, DETAIL_TEXT_X - 2, top + 140, 0, 890, white, 1);
+    float top = -shell->scroll.value, fade = fminf(1, 1 - shell->scroll.value / 160);
+    if (fade > 0.01f) {
         char facts[300], folded[2][200];
-        film_facts(shell, film->work, facts, sizeof(facts));
-        text(shell, FONT_BODY, facts, DETAIL_TEXT_X, top + 190, 0, 890, soft, 1);
-        float y = top + 222;
         text_fold(work->name, folded[0], sizeof(folded[0]));
         text_fold(work->other, folded[1], sizeof(folded[1]));
-        if (work->other[0] && strcmp(folded[0], folded[1]) != 0) {
-            text(shell, FONT_BODY, work->other, DETAIL_TEXT_X, y, 0, 890, amber, 1);
-            y += 28;
+        bool other = work->other[0] && strcmp(folded[0], folded[1]) != 0, large = text_width(shell, FONT_HERO, work->name) <= DETAIL_W + 60;
+        float y = top + (other ? 122 : 136);
+        text(shell, large ? FONT_HERO : FONT_TITLE, work->name, PAGE_X - 2, y, 0, DETAIL_W + 60, white, fade);
+        y += 46;
+        if (other) {
+            text(shell, FONT_BODY, work->other, PAGE_X + 2, y, 0, DETAIL_W, soft, fade);
+            y += 32;
         }
+        film_facts(shell, film->work, facts, sizeof(facts));
+        film_details(shell, film->work, facts, PAGE_X + 2, y, DETAIL_W + 60, white, fade);
+        y += 38;
         const char *empty = work->looked || !SDL_AtomicGet(&shell->films.working) ? T("Bu video için özet bulunamadı. Adını düzelterek yeniden arayabilirsin.") : T("Bilgiler aranıyor…");
-        int lines = (int)((top + 392 - y) / (font_sizes[FONT_BODY] * 1.4f));
-        paragraph(shell, FONT_BODY, work->overview[0] ? work->overview : empty, DETAIL_TEXT_X, y + 4, 890, lines, work->overview[0] ? white : muted, 1);
-        char source[160];
-        film_source(work->source, source, sizeof(source));
-        text(shell, FONT_SMALL, source, PAGE_RIGHT, top + 474, 1, 600, muted, 1);
+        int lines = SDL_min((int)((top + DETAIL_ACTIONS - 4 - y) / (font_sizes[FONT_BODY] * 1.4f)), 4);
+        paragraph(shell, FONT_BODY, work->overview[0] ? work->overview : empty, PAGE_X + 2, y, DETAIL_W, lines, work->overview[0] ? summary_color : muted, fade);
+        if (work->director[0]) {
+            float x = PAGE_X + 2;
+            x += text(shell, FONT_BODY, work->kind == WORK_SERIES ? T("Yaratıcı") : T("Yönetmen"), x, top + DETAIL_ACTIONS + 74, 0, 0, amber, fade) + 16;
+            text(shell, FONT_BODY, work->director, x, top + DETAIL_ACTIONS + 74, 0, 800, white, fade);
+        }
     }
+    int parts[FILM_TABS], count = film_parts(film, parts), part = film_part(film, parts, count);
+    if (parts[part] == PART_CAST) draw_cast(shell, work, top + DETAIL_BODY);
+    if (parts[part] == PART_ABOUT) draw_about(shell, work, top + DETAIL_BODY);
     for (int pass = 0; pass < 2; ++pass)
         for (int r = 1; r < shell->row_count; ++r) {
             if ((r == shell->row) != (pass == 1)) continue;
@@ -584,39 +660,35 @@ static void draw_detail(Shell *shell) {
             float y = row->y - shell->scroll.value;
             if (row->kind == ROW_ACTIONS) {
                 char label[80];
-                float x = DETAIL_TEXT_X, total = -14;
-                for (int i = 0; i < row->count; ++i) {
-                    film_label(shell, i, label, sizeof(label));
-                    total += text_width(shell, FONT_HEAD, label) + 90;
-                }
-                /* Five long names, as in German, only fit in smaller letters. */
-                bool small = total > PAGE_RIGHT - DETAIL_TEXT_X;
-                for (int i = 0; i < row->count; ++i) {
-                    Icon icon = film_label(shell, i, label, sizeof(label));
-                    float focus = focus_of(shell, r, i);
-                    if (!small) {
-                        x += button(shell, icon, label, x, y, focus, 1) + 14;
-                        continue;
-                    }
-                    int width = (int)text_width(shell, FONT_BODY, label) + 58;
-                    SDL_Color color = focus > 0.5f ? ink : white;
-                    panel(shell, x, y, width, 44, 22, focus, 0.03f, 1);
-                    art_icon(&shell->art, icon, x + 16, y + 12, 20, color, 1);
-                    text(shell, FONT_BODY, label, x + 42, y + 22, 0, 0, color, 1);
-                    x += width + 10;
-                }
-            } else if (row->kind == ROW_SEASONS) {
                 float x = PAGE_X;
                 for (int i = 0; i < row->count; ++i) {
-                    char label[32];
-                    snprintf(label, sizeof(label), T("%d. Sezon"), film->seasons[i]);
-                    int width = (int)text_width(shell, FONT_BODY, label) + 40;
-                    float focus = focus_of(shell, r, i);
-                    bool chosen = i == film->season;
-                    if (chosen && focus < 0.5f) art_shape(&shell->art, SPRITE_PANEL, x, y, width, 40, 20, (SDL_Color){84, 84, 96, 240}, (SDL_Color){72, 72, 84, 240}, 0, 1);
-                    else panel(shell, x, y, width, 40, 20, focus, 0, 0.9f);
-                    text(shell, FONT_BODY, label, x + width / 2.0f, y + 20, 0.5f, 0, focus > 0.5f ? ink : white, 1);
-                    x += width + 12;
+                    Icon icon = film_label(shell, i, label, sizeof(label));
+                    x += action(shell, icon, label, x, y, r, i, fade) + 14;
+                }
+            } else if (row->kind == ROW_SEASONS) {
+                float widths[FILM_TABS], total = 0, x = PAGE_X;
+                char labels[FILM_TABS][32];
+                for (int i = 0; i < count; ++i) {
+                    if (parts[i] >= 0) snprintf(labels[i], sizeof(labels[i]), T("%d. Sezon"), film->seasons[parts[i]]);
+                    else snprintf(labels[i], sizeof(labels[i]), "%s", parts[i] == PART_CAST ? T("Oyuncular") : parts[i] == PART_SIMILAR ? T("Benzerleri") : parts[i] == PART_FILES ? T("Dosyalar") : T("Ayrıntılar"));
+                    widths[i] = text_width(shell, FONT_HEAD, labels[i]) + 36;
+                    total += widths[i] + 8;
+                    if (i < part) x -= widths[i] + 8;
+                }
+                /* Many seasons slide along with the chosen one. */
+                x = total <= PAGE_W ? PAGE_X - 18 : fminf(PAGE_X - 18, fmaxf(x + 300, PAGE_RIGHT - total));
+                for (int i = 0; i < count; ++i) {
+                    float focus = i == part ? focus_of(shell, r, i) : 0;
+                    if (focus > 0.01f) panel(shell, x, y, (int)widths[i], 40, 20, focus, 0, focus);
+                    text(shell, FONT_HEAD, labels[i], x + widths[i] / 2, y + 20, 0.5f, 0, focus > 0.5f ? ink : i == part ? white : muted, 1);
+                    if (i == part && focus <= 0.5f) fill(shell->renderer, (int)x + 18, (int)y + 39, (int)widths[i] - 36, 3, white);
+                    x += widths[i] + 8;
+                }
+            } else if (row->kind == ROW_SIMILAR) {
+                for (int order = 0; order <= row->count; ++order) {
+                    int i = order < row->count ? order : shell->columns[r];
+                    if ((order < row->count) == (r == shell->row && i == shell->columns[r])) continue;
+                    film_poster(shell, film->similar[i], -1, PAGE_X + (float)POSTER_STEP * i, y, POSTER_W, POSTER_H, focus_of(shell, r, i), 1);
                 }
             } else if (row->kind == ROW_EPISODE) draw_episode(shell, r, y);
         }
@@ -626,20 +698,24 @@ static void draw_detail(Shell *shell) {
 
 static void film_open(Shell *shell, int index) {
     FilmUi *film = &shell->film;
-    film->from_page = shell->page;
-    film->from_row = shell->row;
-    film->from_column = shell->columns[shell->row];
-    film->from_scroll = shell->scroll.value;
+    if (!film->open) {
+        film->from_page = shell->page;
+        film->from_row = shell->row;
+        film->from_column = shell->columns[shell->row];
+        film->from_scroll = shell->scroll.value;
+    }
     film->open = film->data->works[index].key;
     film->work = index;
     film->season = 0;
+    film->tab = PART_FIRST;
     film_seasons(shell);
+    film_similar(film);
+    const Work *work = &film->data->works[index];
     const ArchiveFile *target = &film->data->files[film_target(shell, index)];
-    for (int i = 0; i < film->season_count; ++i) if (film->seasons[i] == target->season) film->season = i;
+    for (int i = 0; work->kind == WORK_SERIES && i < film->season_count; ++i) if (film->seasons[i] == target->season) film->season = film->tab = i;
     page_open(shell, PAGE_FILMS, 1);
     shell->scroll = (Spring){0, 0};
     shell->page_changed = SDL_GetTicks64();
-    for (int i = 1; i < shell->row_count; ++i) if (shell->rows[i].kind == ROW_SEASONS) shell->columns[i] = film->season;
 }
 
 static void film_close(Shell *shell) {
@@ -652,8 +728,11 @@ static void film_close(Shell *shell) {
     motion_start(shell);
 }
 
-static void film_season_choose(Shell *shell, int season) {
-    shell->film.season = season;
+/* Show another season or another part of the page. */
+static void film_tab_choose(Shell *shell, int column) {
+    int parts[FILM_TABS], count = film_parts(&shell->film, parts);
+    shell->film.tab = parts[SDL_clamp(column, 0, count - 1)];
+    if (shell->film.tab >= 0) shell->film.season = shell->film.tab;
     layout(shell);
 }
 
@@ -686,6 +765,7 @@ static bool film_activate(Shell *shell) {
     switch (row->kind) {
         case ROW_POSTERS:
         case ROW_GRID: film_open(shell, film->grid[row->first + column]); return true;
+        case ROW_SIMILAR: film_open(shell, film->similar[column]); return true;
         case ROW_SEASONS: return shell->row + 1 < shell->row_count ? (focus_move(shell, shell->row + 1, 0), true) : false;
         case ROW_EPISODE: return film_play(shell, row->first, false);
         case ROW_ACTIONS: break;

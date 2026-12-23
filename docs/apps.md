@@ -1,0 +1,47 @@
+# Apps
+
+An app is a folder with a description (`app.json`) and a program (`app`). FOS starts the program with one question, reads the answer as JSON from its output, and the program ends. FOS draws everything, so every app looks and moves like the rest of the system, and an app that hangs or crashes never holds up the interface.
+
+## What an app may do
+
+The program runs under a user of its own, without any rights, and with limits for time, memory and files. Its working folder is private and is deleted together with the app. It receives only the settings that the viewer entered for it. It can use the network. This keeps faults of an app away from the system, but it is not a full sandbox: install apps that you trust.
+
+## app.json
+
+| Member | Meaning |
+| --- | --- |
+| `id` | Lower-case letters, digits and hyphens |
+| `version`, `format` | For example `1.0.0`, and `1` for the interface described here |
+| `name`, `summary`, `notice` | A text, or an object with `tr`, `en`, `de` and `zh` |
+| `icon`, `colors` | `radio`, `film`, `music`, `tv`, `subtitles`, `server`, `globe`, `star` or `play`, and two colours for the tile |
+| `abilities` | `browse` (pages), `films` (details of films), `subtitles`, `check` (try the settings) |
+| `settings` | Up to four fields with `id`, `name`, `hint`, `secret`, `required` and `limit` |
+
+## Questions
+
+The question is the first argument. The input is a JSON object with `language`, `version`, `settings` and more members for each question. An app that cannot answer prints `{"error":"unreachable"}`, `"refused"`, `"busy"`, `"quota"` or `"inactive"`.
+
+`browse` gets a `path` (empty for the first page), the `country`, and a `query` for a search. It answers with a page:
+
+```json
+{"title": "Radio", "search": "Find a Station", "sections": [
+  {"title": "Popular", "items": [
+    {"kind": "audio", "title": "A Station", "detail": "Jazz", "url": "https://…", "picture": "https://…"},
+    {"kind": "folder", "title": "Jazz", "path": "genre/jazz"}]}]}
+```
+
+Kinds that FOS does not know are left out, so an app can use later ones. Only `http` and `https` addresses are accepted.
+
+`sdk/fos_app.h` has the frame of a program in C, with requests over HTTPS and JSON. The [radio app](https://github.com/ferdisahin/fos-app-radio) is a complete example.
+
+## The store
+
+The store is one file, `catalog.json` in [fos-store](https://github.com/ferdisahin/fos-store). It has the description, address, size and SHA-256 of each package. FOS downloads a package over HTTPS and installs it only if size and SHA-256 match. Packages are not signed separately.
+
+```
+make app && make test
+tools/make-app.py pack ../fos-app-radio ../fos-app-radio/app out/
+tools/make-app.py list ../fos-store ../fos-app-radio=out/radio-1.0.0.tar
+```
+
+To try a package on a device before it is published, put it and the `catalog.json` into `/var/lib/fos/store` as root. FOS looks there when the address does not answer.

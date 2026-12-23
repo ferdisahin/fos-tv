@@ -1,6 +1,7 @@
 #ifndef FOS_PLAYER_H
 #define FOS_PLAYER_H
 
+#include "../sdk/json.h"
 #include <SDL.h>
 #include <pthread.h>
 #include <stdbool.h>
@@ -60,6 +61,8 @@ typedef struct {
     char decoder[96];
     char path[PATH_MAX];
     char title[256];
+    char song[200];   /* What the stream says is playing. */
+    char artist[120];
     char error[256];
     SDL_Texture *texture;
     int width;
@@ -114,6 +117,9 @@ static char player_stream_agent[256];
 
 /* The next start must not use pictures without a copy, because that failed for this file. */
 static bool player_plain;
+
+/* The next start is for listening, so a picture inside the file is left alone. */
+static bool player_sound_only;
 
 /* Let the TV run at the pace of the film. */
 static bool player_match;
@@ -515,11 +521,12 @@ static bool player_start_mode(Player *player, const char *path, const char *titl
     g_free(uri);
     if (player->network) {
         /* Live channels are shown without subtitles. */
-        gst_util_set_object_arg(G_OBJECT(player->pipeline), "flags", "soft-volume+audio+video");
+        gst_util_set_object_arg(G_OBJECT(player->pipeline), "flags", player_sound_only ? "soft-volume+audio" : "soft-volume+audio+video");
         g_signal_connect(player->pipeline, "source-setup", G_CALLBACK(player_source_setup), NULL);
         g_signal_connect(player->pipeline, "element-setup", G_CALLBACK(player_element_setup),
                          GUINT_TO_POINTER(player_stream_bitrate));
-    } else {
+    } else if (player_sound_only) gst_util_set_object_arg(G_OBJECT(player->pipeline), "flags", "soft-volume+audio");
+    else {
         /*
          * Subtitles arrive as text and are drawn by the interface. The stream is always read,
          * because adding it to a file that plays stops the picture. Pictures are ignored.
@@ -901,6 +908,23 @@ static bool player_wait(Player *player, int milliseconds) {
 #endif
 }
 
+#ifdef FOS_HAVE_GSTREAMER
+/* Keep a text that came with the stream. True when it is a new one. */
+static bool player_tag(const GstTagList *tags, const char *name, char *output, size_t size) {
+    gchar *value = NULL;
+    char text[256];
+    if (!gst_tag_list_get_string(tags, name, &value) || !value) return false;
+    snprintf(text, sizeof(text), "%s", value);
+    g_free(value);
+    text_trim(text);
+    text_plain(text);
+    if (strncmp(text, output, size - 1) == 0) return false;
+    snprintf(output, size, "%s", text);
+    text_trim(output);
+    return true;
+}
+#endif
+
 static bool player_poll(Player *player, SDL_Renderer *renderer) {
     if (!player->active || player->failed) return false;
 #ifdef FOS_HAVE_GSTREAMER
@@ -940,6 +964,14 @@ static bool player_poll(Player *player, SDL_Renderer *renderer) {
                 if (percent == 100 && player->buffering) gst_element_set_state(player->pipeline, GST_STATE_PLAYING);
                 changed = changed || player->buffering != (percent < 100);
                 player->buffering = percent < 100;
+                break;
+            }
+            case GST_MESSAGE_TAG: {
+                GstTagList *tags = NULL;
+                gst_message_parse_tag(message, &tags);
+                changed = player_tag(tags, GST_TAG_TITLE, player->song, sizeof(player->song)) || changed;
+                changed = player_tag(tags, GST_TAG_ARTIST, player->artist, sizeof(player->artist)) || changed;
+                gst_tag_list_unref(tags);
                 break;
             }
             case GST_MESSAGE_CLOCK_LOST:

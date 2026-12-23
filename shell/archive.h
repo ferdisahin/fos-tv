@@ -3,7 +3,7 @@
 
 #include "film_names.h"
 #include "live.h"
-#include "request.h"
+#include "app_run.h"
 #include <sys/statvfs.h>
 
 /*
@@ -17,10 +17,10 @@
 #define ARCHIVE_WEB_PAUSE 1500
 #define ARCHIVE_WEB_AGE (7 * 86400)
 #define PICTURE_QUEUE 24
-#define TMDB_KEY 400
 #define FRAME_CACHE 160
 #define POSTER_CACHE 240
 #define SCENE_CACHE 36
+#define FACE_CACHE 300
 
 typedef enum { WORK_FILM, WORK_SERIES, WORK_VIDEO } WorkKind;
 
@@ -43,6 +43,9 @@ typedef struct {
     const char *genres;
     const char *source;
     const char *poster; /* A path or an address, or empty. */
+    const char *backdrop; /* The address of a wide picture, or empty. */
+    const char *director; /* Or who created the series. */
+    const char *cast; /* "name|address|name|address|…" */
     char rating[8];
     int tmdb;
     WorkKind kind;
@@ -98,8 +101,11 @@ typedef struct {
     char genres[96];
     char source[48];
     char poster[1024];
+    char backdrop[300];
+    char director[120];
+    char cast[2400];
     char rating[8];
-    int tmdb; /* Number of the work at TMDB, -1 when it does not know it, 0 when not asked. */
+    int tmdb; /* Number of the work for the film app, -1 when it does not know it, 0 when not asked. */
     EpisodeInfo *episodes;
     int episode_count;
     /* While looking up only: */
@@ -133,9 +139,9 @@ typedef struct {
     int web_refused; /* Lookups refused in a row. */
     Uint64 web_next;
     SDL_atomic_t web;
-    SDL_atomic_t tmdb;       /* The add-on is on and has a key. */
-    SDL_atomic_t tmdb_state;
-    char tmdb_key[TMDB_KEY];
+    AppHandle app;           /* The app that knows films, such as TMDB. */
+    SDL_atomic_t app_on;
+    SDL_atomic_t app_refused; /* The service did not accept the key. */
     uint64_t repainted[PICTURE_QUEUE]; /* Works with a new poster. */
     int repainted_count;
     Archive *ready; /* The newest archive, until the interface takes it. */
@@ -268,6 +274,9 @@ static bool info_load(uint64_t key, WorkInfo *info) {
         FIELD("source", info->source);
         FIELD("poster", info->poster);
         FIELD("rating", info->rating);
+        FIELD("backdrop", info->backdrop);
+        FIELD("director", info->director);
+        FIELD("cast", info->cast);
 #undef FIELD
         else if (strcmp(line, "episode") == 0) {
             int season, episode, used = 0;
@@ -287,15 +296,15 @@ static bool info_load(uint64_t key, WorkInfo *info) {
 
 static bool info_save(uint64_t key, const WorkInfo *info) {
     char path[PATH_MAX];
-    size_t size = 4096 + (size_t)info->episode_count * 800, used = 0;
+    size_t size = 8192 + (size_t)info->episode_count * 800, used = 0;
     char *text = malloc(size);
     if (!text || !info_path(path, sizeof(path), key)) {
         free(text);
         return false;
     }
-    used += (size_t)snprintf(text, size, "stamp\t%016llx\nweb\t%d\nfound\t%d\nwhen\t%lld\nlanguage\t%s\nyear\t%d\nother\t%s\noverview\t%s\ngenres\t%s\nsource\t%s\nposter\t%s\nrating\t%s\ntmdb\t%d\n",
+    used += (size_t)snprintf(text, size, "stamp\t%016llx\nweb\t%d\nfound\t%d\nwhen\t%lld\nlanguage\t%s\nyear\t%d\nother\t%s\noverview\t%s\ngenres\t%s\nsource\t%s\nposter\t%s\nrating\t%s\ntmdb\t%d\nbackdrop\t%s\ndirector\t%s\ncast\t%s\n",
         (unsigned long long)info->stamp, info->web ? 2 : 0, info->found, info->when, info->language, info->year, info->other, info->overview,
-        info->genres, info->source, info->poster, info->rating, info->tmdb);
+        info->genres, info->source, info->poster, info->rating, info->tmdb, info->backdrop, info->director, info->cast);
     for (int i = 0; i < info->episode_count && used < size; ++i)
         used += (size_t)snprintf(text + used, size - used, "episode\t%d %d %s\t%s\n", info->episodes[i].season, info->episodes[i].episode,
                                  info->episodes[i].name, info->episodes[i].overview);
@@ -409,6 +418,9 @@ static Archive *archive_build(const Scan *scan) {
             work->genres = archive_keep(archive, info.genres);
             work->source = archive_keep(archive, info.source);
             work->poster = archive_keep(archive, info.poster);
+            work->backdrop = archive_keep(archive, info.backdrop);
+            work->director = archive_keep(archive, info.director);
+            work->cast = archive_keep(archive, info.cast);
             memcpy(work->rating, info.rating, sizeof(work->rating));
             work->tmdb = info.tmdb > 0 ? info.tmdb : 0;
             work->stamp = 1469598103934665603ull;
@@ -500,6 +512,9 @@ static bool nfo_read(const char *path, const Work *work, WorkInfo *info) {
     if (xml_text(data, "year", text, sizeof(text))) info->year = atoi(text);
     if (xml_text(data, "rating", text, sizeof(text)) && atof(text) > 0 && atof(text) <= 10) snprintf(info->rating, sizeof(info->rating), "%.1f", atof(text));
     xml_text(data, "fossource", info->source, sizeof(info->source));
+    if (xml_text(data, "fosbackdrop", text, sizeof(info->backdrop)) && live_web(text)) strcpy(info->backdrop, text);
+    xml_text(data, "fosdirector", info->director, sizeof(info->director));
+    xml_text(data, "foscast", info->cast, sizeof(info->cast));
     if (xml_text(data, "fostmdb", text, sizeof(text))) info->tmdb = atoi(text);
     if (xml_text(data, "foswhen", text, sizeof(text)) && atoll(text) > 0) info->when = atoll(text);
     if (!xml_text(data, "foslanguage", info->language, sizeof(info->language))) strcpy(info->language, "tr");
@@ -619,6 +634,9 @@ static void kept_write(Films *films, const Archive *archive, int index, const ch
     xml_put(file, "foswhen", value);
     snprintf(value, sizeof(value), "%d", info->tmdb);
     if (info->tmdb) xml_put(file, "fostmdb", value);
+    if (info->backdrop[0]) xml_put(file, "fosbackdrop", info->backdrop);
+    if (info->director[0]) xml_put(file, "fosdirector", info->director);
+    if (info->cast[0]) xml_put(file, "foscast", info->cast);
     snprintf(value, sizeof(value), "%s/%d", work->name, work->year);
     xml_put(file, "fosname", value);
     fprintf(file, "</%s>\n", kind);
@@ -649,15 +667,6 @@ static void kept_write(Films *films, const Archive *archive, int index, const ch
 
 /* Details from the web */
 
-static void web_escape(const char *value, char *output, size_t size) {
-    size_t used = 0;
-    for (; *value && used + 4 < size; ++value) {
-        if (isalnum((unsigned char)*value) || strchr("-_.~", *value)) output[used++] = *value;
-        else used += (size_t)snprintf(output + used, size - used, "%%%02X", (unsigned char)*value);
-    }
-    output[used] = '\0';
-}
-
 typedef struct {
     int score;
     char title[160];
@@ -676,43 +685,6 @@ static int web_first_year(const char *value) {
         at = end - 1;
     }
     return 0;
-}
-
-/* Only the words of a title. File names have no colons, hyphens or accents: "Spider Man" is "Spider-Man:". */
-static void web_words(const char *value, char *output, size_t size) {
-    static const struct { const char *from, *to; } marks[] = {
-        {"\u2019", ""}, {"'", ""}, {"&", " and "}, {"\u00e9", "e"}, {"\u00c9", "e"}, {"\u00e8", "e"}, {"\u00ea", "e"}, {"\u00eb", "e"}, {"\u00e0", "a"},
-        {"\u00e1", "a"}, {"\u00e2", "a"}, {"\u00e4", "a"}, {"\u00c4", "a"}, {"\u00e3", "a"}, {"\u00e5", "a"}, {"\u00c5", "a"}, {"\u00ed", "i"}, {"\u00ee", "i"},
-        {"\u00ef", "i"}, {"\u00f1", "n"}, {"\u00f3", "o"}, {"\u00f4", "o"}, {"\u00f8", "o"}, {"\u00fa", "u"}, {"\u00fb", "u"}, {"\u00f9", "u"}, {"\u2013", " "},
-        {"\u2014", " "}, {"\u00b7", " "}, {"\u2026", " "},
-    };
-    char folded[700];
-    size_t used = 0;
-    text_fold(value, folded, sizeof(folded));
-    for (const char *at = folded; *at && used + 8 < size;) {
-        const char *put = NULL;
-        for (int i = 0; i < (int)(sizeof(marks) / sizeof(marks[0])) && !put; ++i)
-            if (strncmp(at, marks[i].from, strlen(marks[i].from)) == 0) {
-                put = marks[i].to;
-                at += strlen(marks[i].from);
-            }
-        char one[2] = {0};
-        if (!put) {
-            one[0] = isalnum((unsigned char)*at) || *at & 0x80 ? *at : ' ';
-            put = one;
-            ++at;
-        }
-        for (; *put; ++put) if (*put != ' ' || (used && output[used - 1] != ' ')) output[used++] = *put;
-    }
-    while (used && output[used - 1] == ' ') --used;
-    output[used] = '\0';
-}
-
-/* Whether the words are somewhere in a text. A suffix may follow, as in "Matrix'in". */
-static bool web_contains(const char *text, const char *words) {
-    for (const char *at = text; *words && (at = strstr(at, words)); ++at)
-        if (at == text || at[-1] == ' ') return true;
-    return false;
 }
 
 /* How well an article fits: the name, the kind of work and the year have to agree. */
@@ -763,23 +735,6 @@ static int web_score(const char *title, const char *description, const char *ext
 static bool web_portrait(const char *thumbnail) {
     int width = json_number(json_member(thumbnail, "width")), height = json_number(json_member(thumbnail, "height"));
     return width >= 100 && height > width * 11 / 10;
-}
-
-/* Cut an article after a sentence, so that it reads as a summary. */
-static void web_summary(char *value, size_t limit) {
-    text_plain(value);
-    if (strlen(value) <= limit) return;
-    size_t end = 0;
-    for (size_t i = 0; i < limit; ++i) {
-        if (value[i] == '.' && value[i + 1] == ' ' && i > 120) end = i + 1;
-        if (i > 120 && strncmp(value + i, "。", 3) == 0 && i + 3 <= limit) end = i + 3;
-    }
-    if (end) value[end] = '\0';
-    else {
-        while (limit && (value[limit] & 0xc0) == 0x80) --limit;
-        value[limit] = '\0';
-        text_trim(value);
-    }
 }
 
 /* The year of production, which is not always the first year in an article. */
@@ -875,7 +830,7 @@ static bool web_tvmaze(Films *films, const char *name, WorkInfo *info) {
     return true;
 }
 
-#include "tmdb.h"
+#include "film_app.h"
 
 /* Returns false when the web was not reached, so that the search is repeated later. */
 static bool web_info(Films *films, const Archive *archive, const Work *work, WorkInfo *info) {
@@ -886,8 +841,8 @@ static bool web_info(Films *films, const Archive *archive, const Work *work, Wor
     /* The Turkish edition knows Turkish films best. For other languages the English one is the way to all others. */
     const char *editions[] = {turkish ? "tr" : "en", turkish ? "en" : "tr"}, *from = editions[0];
     const int enough = work->year ? 60 : 85;
-    if (SDL_AtomicGet(&films->tmdb)) {
-        if (!tmdb_info(films, archive, work, info)) return false;
+    if (SDL_AtomicGet(&films->app_on)) {
+        if (!film_app_info(films, archive, work, info)) return false;
         /* The other sources only fill gaps. */
         if (info->tmdb > 0 && info->overview[0] && info->poster[0]) return true;
     }
@@ -926,7 +881,11 @@ static bool web_info(Films *films, const Archive *archive, const Work *work, Wor
         }
         if (!info->year && !series) info->year = work->year ? work->year : page.year;
         if (!local) snprintf(info->source, sizeof(info->source), "Kaynak: Vikipedi");
-        else if (told && info->tmdb > 0) snprintf(info->source, sizeof(info->source), "Kaynak: TMDB, Vikipedi");
+        else if (told && info->tmdb > 0) {
+            char source[sizeof(info->source)];
+            strcpy(source, info->source);
+            snprintf(info->source, sizeof(info->source), "%.36s, Vikipedi", source);
+        }
         info->found = true;
     }
     return !series || info->episode_count || web_tvmaze(films, work->name, info);
@@ -945,7 +904,7 @@ static void films_publish(Films *films, Archive *archive) {
 /* Details that are looked up again: in another language, not yet asked at TMDB, or older than its terms allow. */
 static bool info_old(const WorkInfo *info) {
     long long now = (long long)time(NULL);
-    return now > 1700000000 && strstr(info->source, "TMDB") && now - info->when > TMDB_AGE; /* Unless the clock is not set yet. */
+    return now > 1700000000 && strstr(info->source, "TMDB") && now - info->when > FILM_APP_AGE; /* Unless the clock is not set yet. */
 }
 
 static bool info_stale(const WorkInfo *info, bool tmdb) {
@@ -1024,8 +983,8 @@ static int archive_thread(void *context) {
                 next = news = 0;
             }
         }
-        if (web != SDL_AtomicGet(&films->web) || language != SDL_AtomicGet(&language_now) || tmdb != SDL_AtomicGet(&films->tmdb)) {
-            tmdb = SDL_AtomicGet(&films->tmdb);
+        if (web != SDL_AtomicGet(&films->web) || language != SDL_AtomicGet(&language_now) || tmdb != SDL_AtomicGet(&films->app_on)) {
+            tmdb = SDL_AtomicGet(&films->app_on);
             language = SDL_AtomicGet(&language_now);
             web = SDL_AtomicGet(&films->web);
             next = 0;
@@ -1143,7 +1102,7 @@ static void picture_trim(const char *cache, int limit) {
 
 static int picture_thread(void *context) {
     Films *films = context;
-    static const int limits[PICTURE_KINDS] = {FRAME_CACHE, POSTER_CACHE, SCENE_CACHE};
+    static const int limits[PICTURE_KINDS] = {FRAME_CACHE, POSTER_CACHE, SCENE_CACHE, FACE_CACHE};
     char directories[PICTURE_KINDS][PATH_MAX - 64];
     int written = 0;
     SDL_SetThreadPriority(SDL_THREAD_PRIORITY_LOW);
@@ -1166,7 +1125,7 @@ static int picture_thread(void *context) {
         SDL_Surface *surface = picture_load(target, request.kind, &header);
         if (surface) utimensat(AT_FDCWD, target, NULL, 0);
         else {
-            bool web = request.kind == PICTURE_POSTER && live_web(source);
+            bool web = request.kind != PICTURE_FRAME && live_web(source);
             for (int i = 0; written % 8 == 0 && i < PICTURE_KINDS; ++i) picture_trim(directories[i], limits[i]);
             ++written;
             if (web) {
@@ -1175,7 +1134,7 @@ static int picture_thread(void *context) {
                 source = download.status == 200 ? download_path : NULL;
                 free(download.data);
             }
-            if (source && picture_request(&films->stopping, &films->paused, request.kind, source, target))
+            if (source && picture_request(&films->stopping, &films->paused, request.kind, web, source, target))
                 surface = picture_load(target, request.kind, &header);
             if (web) unlink(download_path);
         }
