@@ -11,7 +11,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
-#define FOS_VERSION "0.9.7"
+#define FOS_VERSION "0.9.8"
 
 #include "languages.h"
 #include "system.h"
@@ -764,7 +764,8 @@ static void mirror_draw(Shell *shell) {
     RemoteDisplay *remote = &shell->remote;
     SDL_Surface *surface = remote->surface;
     Uint64 begin = SDL_GetTicks64();
-    if (!remote->copy) remote->copy = SDL_CreateTexture(shell->renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, UI_WIDTH, UI_HEIGHT);
+    /* In the other formats SDL trades red and blue of a film that the processor has decoded. */
+    if (!remote->copy) remote->copy = SDL_CreateTexture(shell->renderer, SDL_PIXELFORMAT_BGR888, SDL_TEXTUREACCESS_TARGET, UI_WIDTH, UI_HEIGHT);
     remote->pending = false;
     remote->copied_at = begin;
 #ifdef FOS_HAVE_GSTREAMER
