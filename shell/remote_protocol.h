@@ -21,6 +21,11 @@
 #define FOS_REMOTE_BYTES (FOS_REMOTE_STRIDE * FOS_REMOTE_HEIGHT)
 #define FOS_REMOTE_MAGIC UINT32_C(0x464f5356)
 
+/* Beside the key in a message. A key without any of these is one short press. */
+#define FOS_REMOTE_RELEASED 0x80000000u
+#define FOS_REMOTE_HELD 0x40000000u /* A message about the release follows. */
+#define FOS_REMOTE_AGAIN 0x20000000u /* Repeated, because the key stays down. */
+
 typedef struct {
     uint32_t magic;
     uint32_t width;

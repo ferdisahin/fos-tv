@@ -71,11 +71,11 @@ static int remote_keys_thread(void *context) {
             struct input_event event;
             ssize_t size;
             while ((size = read(devices[i].fd, &event, sizeof(event))) == (ssize_t)sizeof(event)) {
-                SDL_Keycode key = event.type == EV_KEY && event.value ? remote_key(event.code) : SDLK_UNKNOWN;
+                SDL_Keycode key = event.type == EV_KEY ? remote_key(event.code) : SDLK_UNKNOWN;
                 if (key == SDLK_UNKNOWN) continue;
                 SDL_Event press = {0};
-                press.type = SDL_KEYDOWN;
-                press.key.state = SDL_PRESSED;
+                press.type = event.value ? SDL_KEYDOWN : SDL_KEYUP;
+                press.key.state = event.value ? SDL_PRESSED : SDL_RELEASED;
                 press.key.repeat = event.value == 2;
                 press.key.keysym.sym = key;
                 SDL_PushEvent(&press);

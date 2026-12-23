@@ -23,11 +23,16 @@ static void stop_signal(int signal_number) {
 }
 
 static void keyboard(rfbBool down, rfbKeySym key, rfbClientPtr client) {
-    if (!down) return;
+    /* Enter can be held for a menu, so the shell also hears of its release. */
+    static rfbKeySym held;
+    bool enter = key == 0xff0d || key == 0xff8d;
+    if (!down && !enter) return;
     RemoteServer *server = client->screen->screenData;
     struct sockaddr_un address = {.sun_family = AF_UNIX};
     snprintf(address.sun_path, sizeof(address.sun_path), "%s", server->paths.input);
     uint32_t keysym = key;
+    if (enter) keysym |= !down ? FOS_REMOTE_RELEASED : held == key ? FOS_REMOTE_HELD | FOS_REMOTE_AGAIN : FOS_REMOTE_HELD;
+    held = down ? key : 0;
     sendto(server->input_fd, &keysym, sizeof(keysym), MSG_DONTWAIT, (struct sockaddr *)&address, sizeof(address));
 }
 

@@ -14,6 +14,7 @@ The program runs under a user of its own, without any rights, and with limits fo
 | `version`, `format` | For example `1.0.0`, and `1` for the interface described here |
 | `name`, `summary`, `notice` | A text, or an object with `tr`, `en`, `de` and `zh` |
 | `icon`, `colors` | `radio`, `film`, `music`, `tv`, `subtitles`, `server`, `globe`, `star` or `play`, and two colours for the tile |
+| `logo` | Made by `make-app.py` from a `logo.png` beside `app.json` (up to 256 pixels, transparent). Without it the icon is shown |
 | `abilities` | `browse` (pages), `films` (details of films), `subtitles`, `check` (try the settings) |
 | `settings` | Up to four fields with `id`, `name`, `hint`, `secret`, `required` and `limit` |
 

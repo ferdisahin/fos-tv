@@ -141,12 +141,14 @@ static bool remote_wait(RemoteDisplay *remote, SDL_Event *event, int timeout) {
         event->text.text[0] = (char)keysym;
         return true;
     }
-    SDL_Keycode key = remote_keysym(keysym);
+    uint32_t flags = keysym & (FOS_REMOTE_RELEASED | FOS_REMOTE_HELD | FOS_REMOTE_AGAIN);
+    SDL_Keycode key = remote_keysym(keysym & ~flags);
     if (key == SDLK_UNKNOWN) return false;
     memset(event, 0, sizeof(*event));
-    event->type = SDL_KEYDOWN;
+    event->type = flags & FOS_REMOTE_RELEASED ? SDL_KEYUP : SDL_KEYDOWN;
     event->key.keysym.sym = key;
-    event->key.state = SDL_PRESSED;
+    event->key.state = flags & FOS_REMOTE_HELD ? SDL_PRESSED : SDL_RELEASED; /* See hold_key() */
+    event->key.repeat = (flags & FOS_REMOTE_AGAIN) != 0;
     return true;
 }
 

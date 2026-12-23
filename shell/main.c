@@ -59,6 +59,7 @@
 #define GRID_SIMILAR 6
 #define FILM_TABS (FILM_SEASONS + 4)
 #define TILE_LIMIT (APP_LIMIT + 4)
+#define TILE_HOLD_MS 550
 #define APP_SECTIONS 24
 #define APP_ENTRIES 1200
 #define APP_FAVORITES 200
@@ -348,6 +349,7 @@ typedef struct {
     Icon icon;
     SDL_Color top, bottom;
     int page;
+    int logo;
 } Tile;
 
 typedef struct {
@@ -359,10 +361,22 @@ typedef struct {
     long installing_size;
     Tile tiles[TILE_LIMIT];
     int tile_count;
+    /* The order that the viewer chose, by tile_key(). */
+    char order[TILE_LIMIT][APP_ID + 1];
+    int order_count;
+    bool ordered; /* It was read. */
+    char menu[APP_ID + 1]; /* The tile whose menu is open. */
+    char moving[APP_ID + 1]; /* The tile that the arrow keys move. */
+    char before[TILE_LIMIT][APP_ID + 1]; /* The order when that began. */
+    int before_count;
+    SDL_FPoint shift[TILE_LIMIT]; /* Tiles glide from here to their place. */
+    int held; /* Enter on a tile: 1 while it may become a long press, 2 when it was one. */
+    Uint64 held_at;
     const AppFacts *cards[2 * APP_LIMIT];
     int card_count;
     char detail[APP_ID]; /* The app whose page is open. */
     int back_row, back_column;
+    bool from_home; /* The page was opened from there. */
     /* The app that is running */
     char running[APP_ID];
     AppPage *pages[APP_DEPTH];
@@ -542,13 +556,17 @@ static void focus_move(Shell *shell, int row, int column) {
 static void settings_tab_open(Shell *shell, int tab);
 static void settings_build(Shell *shell);
 static void app_leave(Shell *shell);
+static void tile_move_end(Shell *shell, bool keep);
 
 static void page_open(Shell *shell, int page, int row) {
     bool changed = page != shell->page;
+    if (shell->store.moving[0]) tile_move_end(shell, true);
+    shell->store.held = 0;
     shell->page = page;
     memset(shell->columns, 0, sizeof(shell->columns));
     shell->columns[0] = tab_of(page);
     if (page != PAGE_APP) app_leave(shell);
+    if (page != PAGE_APP) shell->store.from_home = false;
     if (page != PAGE_APP && page != PAGE_APPS) shell->store.detail[0] = '\0';
     if (page == PAGE_APPS) {
         apps_look(&shell->apps, false);
@@ -1031,6 +1049,7 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
         return true;
     }
 
+    if (shell->store.moving[0]) return tile_move_key(shell, key);
     if (key == SDLK_ESCAPE || key == SDLK_BACKSPACE) {
         if (shell->page == PAGE_SETTINGS && shell->row > 0 && settings_leave_items(shell)) return true;
         if (app_page_open(shell)) {
@@ -1074,6 +1093,7 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
     if (kind == ROW_LIST) return handle_library(shell, key);
     if (kind == ROW_TV) return handle_tv(shell, key);
     if (is_enter(key)) return activate(shell);
+    if (key == SDLK_MENU && kind == ROW_TILES && shell->page == PAGE_HOME) return tile_menu(shell);
     if (key == SDLK_MENU && shell->page == PAGE_APP) return app_favorite_key(shell);
     int column = shell->columns[shell->row];
     if (kind == ROW_HERO && shell->page == PAGE_HOME && shell->film.slide_count > 1 &&
@@ -1093,6 +1113,40 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
     } else return false;
     if (kind == ROW_SEASONS && shell->rows[shell->row].kind == ROW_SEASONS) film_tab_choose(shell, shell->columns[shell->row]);
     return true;
+}
+
+/*
+ * A long press on Enter opens the menu of a tile, so on tiles a short one counts when the key is released.
+ * Returns true when the event is used up. A key that was pressed without SDL_PRESSED has no release.
+ */
+static bool hold_key(Shell *shell, SDL_Event *event) {
+    StoreUi *store = &shell->store;
+    bool down = event->type == SDL_KEYDOWN;
+    if (!is_enter(event->key.keysym.sym)) {
+        if (down) store->held = 0;
+        return !down;
+    }
+    if (!down) {
+        bool tap = store->held == 1;
+        store->held = 0;
+        if (tap) event->type = SDL_KEYDOWN;
+        return !tap;
+    }
+    if (event->key.repeat && store->held) return true;
+    store->held = 0;
+    if (event->key.state != SDL_PRESSED || shell->page != PAGE_HOME || shell->rows[shell->row].kind != ROW_TILES || shell->dialog.kind ||
+        shell->player.active || shell->saver || shell->setup || shell->listen.open || store->moving[0]) return false;
+    if (event->key.repeat) return true; /* Still down from the page before. */
+    store->held = 1;
+    store->held_at = SDL_GetTicks64();
+    return true;
+}
+
+static bool hold_due(Shell *shell) {
+    StoreUi *store = &shell->store;
+    if (store->held != 1 || SDL_GetTicks64() - store->held_at < TILE_HOLD_MS) return false;
+    store->held = 2;
+    return shell->page == PAGE_HOME && !shell->dialog.kind && tile_menu(shell);
 }
 
 /* The 1080-line mode with the highest rate up to 60 pictures per second. */
@@ -1202,6 +1256,7 @@ static void cleanup(Shell *shell) {
     apps_free(shell);
     asker_stop(&shell->asker);
     apps_stop(&shell->apps);
+    app_logos_free();
     request_close();
     updates_stop(&shell->updates);
     films_stop(&shell->films);
@@ -1621,6 +1676,7 @@ int main(int argc, char **argv) {
             if (step > 150 && (shell.page == PAGE_SETTINGS || shell.page == PAGE_APPS || shell.page == PAGE_APP || shell.setup || shell.notice[0] || listening(&shell))) step = 150;
             if (playing) step = shell.player.failed ? 1000 : shell.player.paused ? 250 : shell.tv.playing && !shell.tv.steady ? 40 :
                                       shell.last_frame_ms < 11.0 ? 12 - (int)shell.last_frame_ms : 1;
+            if (shell.store.held == 1 && step > 30) step = 30;
             if (wait > step) wait = step;
             bool waited = false;
             if (playing && wait > 0) {
@@ -1638,6 +1694,7 @@ int main(int argc, char **argv) {
                 if (remote_watched(&shell.remote) && wait > 40) wait = 40; /* Also listen for the keys of the viewer. */
                 if (!received) received = SDL_WaitEventTimeout(&event, wait);
             }
+            if (hold_due(&shell)) redraw = true;
             if (tv_sync(&shell) && shell.page == PAGE_TV) redraw = true;
             if (services_sync(&shell)) redraw = true;
             if (!playing && listen_tick(&shell)) redraw = true;
@@ -1676,6 +1733,7 @@ int main(int argc, char **argv) {
         }
         if (received) {
             if (event.type == SDL_QUIT) shell.running = false;
+            else if ((event.type == SDL_KEYDOWN || event.type == SDL_KEYUP) && hold_key(&shell, &event)) shell.last_input = SDL_GetTicks64();
             else if (event.type == SDL_KEYDOWN || event.type == SDL_TEXTINPUT) {
                 /* SDL gives the same key for Play and for Play/Pause. Only the remote of the TV has a real Play. */
                 if (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_AUDIOPLAY && event.key.keysym.scancode && shell.player.active &&

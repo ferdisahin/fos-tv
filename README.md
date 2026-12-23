@@ -157,6 +157,7 @@ The script opens macOS Screen Sharing through an SSH tunnel. The native VNC serv
 | Home | Home screen |
 | Left/right during playback | Seek by 10 seconds |
 | Up/down during playback | Subtitles, sound language and volume |
+| Hold OK, or Menu, on a home tile | Move, open or remove it |
 | Menu or Info during playback | Subtitles, sound language and volume |
 | Fast forward/rewind | Seek by 30 seconds |
 | Next | Next episode |
@@ -182,7 +183,7 @@ Shared folders are added under *Settings > Storage > Add Network Folder*, with t
 
 ### Apps
 
-*Uygulamalar* on the home screen opens the store. Nothing is built in: each app is a small program with a repository and releases of its own, and is only on the device after you install it. Apps with pages of their own appear as tiles on the home screen. [docs/apps.md](docs/apps.md) explains how they work and how to write one.
+*Uygulamalar* on the home screen opens the store. Nothing is built in: each app is a small program with a repository and releases of its own, and is only on the device after you install it. Installed apps appear as tiles on the home screen. Hold OK on a tile, or press Menu, to move, open or remove it. [docs/apps.md](docs/apps.md) explains how they work and how to write one.
 
 - **Radio** plays internet stations from the free directory at [radio-browser.info](https://www.radio-browser.info), by country, genre or name. The menu key adds a favourite.
 - **TMDB** gives posters, wide pictures, summaries, ratings, casts and episode names, and is asked before Wikipedia and TVmaze. It needs your own free API key from your themoviedb.org account (*Settings > API*), which is stored on the device only. Details are renewed after five months, because TMDB does not allow keeping them longer than six. This product uses the TMDB API but is not endorsed or certified by TMDB.

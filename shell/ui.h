@@ -406,18 +406,52 @@ static float action(Shell *shell, Icon icon, const char *name, float x, float y,
     return width;
 }
 
+/* The colour of a name on a plate. */
+static SDL_Color plate_ink(SDL_Color plate) {
+    return plate.r * 3 + plate.g * 6 + plate.b > 1650 ? ink : white;
+}
+
+/* The logo of an app, or its icon, in a square. */
+static void draw_logo(Shell *shell, int logo, Icon icon, float x, float y, float size, SDL_Color color, float alpha) {
+    SDL_Texture *texture = NULL;
+    int width = 1, height = 1;
+    SDL_AtomicLock(&app_logo_lock);
+    if (logo > 0 && logo <= app_logo_count) {
+        SDL_Surface *surface = app_logos[logo - 1].surface;
+        if (!app_logos[logo - 1].texture) {
+            app_logos[logo - 1].texture = SDL_CreateTextureFromSurface(shell->renderer, surface);
+            if (app_logos[logo - 1].texture) SDL_SetTextureScaleMode(app_logos[logo - 1].texture, SDL_ScaleModeLinear);
+        }
+        texture = app_logos[logo - 1].texture;
+        width = surface->w;
+        height = surface->h;
+    }
+    SDL_AtomicUnlock(&app_logo_lock);
+    if (!texture) {
+        art_icon(&shell->art, icon, x + size * 0.17f, y + size * 0.17f, (int)(size * 0.66f), color, alpha);
+        return;
+    }
+    float step = size / (float)SDL_max(width, height);
+    SDL_FRect target = {x + (size - (float)width * step) / 2, y + (size - (float)height * step) / 2, (float)width * step, (float)height * step};
+    SDL_SetTextureAlphaMod(texture, (Uint8)(255 * SDL_clamp(alpha, 0, 1)));
+    SDL_RenderCopyF(shell->renderer, texture, NULL, &target);
+}
+
 /* A large tile with the name of an app or page. */
 static void draw_tile(Shell *shell, const Tile *tile, float x, float y, float focus, float alpha) {
     if (alpha <= 0.01f || y > UI_HEIGHT + 30 || y + TILE_H < 0) return;
     float grow = 0.035f * focus;
+    SDL_Color color = plate_ink(tile->top);
     const char *name = tile->id[0] ? tile->name : T(tile->name);
     if (focus > 0.01f) art_shape(&shell->art, SPRITE_GLOW, x, y, TILE_W, TILE_H, 22, glow_color, glow_color, grow, focus * alpha);
     art_shape(&shell->art, SPRITE_PANEL, x, y, TILE_W, TILE_H, 22, tile->top, tile->bottom, grow, alpha);
     art_shape(&shell->art, SPRITE_RING, x, y, TILE_W, TILE_H, 22, white, white, grow, (0.10f + 0.90f * focus) * alpha);
     int font = text_width(shell, FONT_LABEL, name) <= TILE_W - 110 ? FONT_LABEL : FONT_CLOCK;
-    float width = fminf(text_width(shell, font, name), TILE_W - 96), left = x + (TILE_W - width - 54) / 2;
-    art_icon(&shell->art, tile->icon, left, y + TILE_H / 2.0f - 20, 40, white, alpha);
-    text(shell, font, name, left + 54, y + TILE_H / 2.0f, 0, TILE_W - 96, white, alpha);
+    float mark = tile->logo ? 60 : 40, room = TILE_W - mark - 56;
+    float width = fminf(text_width(shell, font, name), room), left = x + (TILE_W - width - mark - 14) / 2;
+    if (tile->logo) draw_logo(shell, tile->logo, tile->icon, left, y + (TILE_H - mark) / 2, mark, color, alpha);
+    else art_icon(&shell->art, tile->icon, left, y + TILE_H / 2.0f - 20, 40, color, alpha);
+    text(shell, font, name, left + mark + 14, y + TILE_H / 2.0f, 0, room, color, alpha);
 }
 
 static void heading(Shell *shell, const char *name, float y) {
@@ -590,7 +624,21 @@ static void draw_scenic(Shell *shell) {
                 for (int order = 0; order <= row->count; ++order) {
                     int i = order < row->count ? order : shell->columns[r];
                     if ((order < row->count) == (r == shell->row && i == shell->columns[r])) continue;
-                    draw_tile(shell, &shell->store.tiles[row->first + i], PAGE_X + TILE_STEP * (float)i, y, focus_of(shell, r, i), alpha);
+                    const StoreUi *store = &shell->store;
+                    bool moving = store->moving[0], own = r == shell->row && i == shell->columns[r];
+                    SDL_FPoint shift = store->shift[row->first + i];
+                    float left = 1 - shell->focus_ease, x = PAGE_X + TILE_STEP * (float)i + shift.x * left, top = y + shift.y * left;
+                    draw_tile(shell, &store->tiles[row->first + i], x, top, moving ? own : focus_of(shell, r, i), moving && !own ? alpha * 0.5f : alpha);
+                    if (!moving || !own) continue;
+                    /* Arrows show where the tile can go. */
+                    int at = row->first + i;
+                    static const SDL_Color badge = {255, 255, 255, 255};
+                    for (int side = 0; side < 2; ++side) {
+                        if (side ? at + 1 >= store->tile_count : at == 0) continue;
+                        float middle = side ? x + TILE_W + 5 : x - 5;
+                        art_shape(&shell->art, SPRITE_PANEL, middle - 17, top + TILE_H / 2.0f - 17, 34, 34, 17, badge, badge, 0, alpha);
+                        text(shell, FONT_HEAD, side ? "›" : "‹", middle, top + TILE_H / 2.0f - 2, 0.5f, 0, ink, alpha);
+                    }
                 }
             } else if (row->kind == ROW_EMPTY) {
                 if (!films_page) heading(shell, T("Filmlerin"), y - 24);
@@ -777,6 +825,13 @@ static void draw_page(Shell *shell) {
         else art_backdrop(&shell->art, NAV_BOTTOM, shell->dim.value, 1 - shell->page_ease);
     }
     draw_nav(shell);
+    if (shell->store.moving[0]) {
+        const char *hint = T("Oklarla taşı, Tamam ile bırak");
+        int width = (int)text_width(shell, FONT_BODY, hint) + 52;
+        static const SDL_Color plate = {30, 30, 36, 245};
+        art_shape(&shell->art, SPRITE_PANEL, (UI_WIDTH - width) / 2.0f, UI_HEIGHT - 58, width, 42, 21, plate, plate, 0, 1);
+        text(shell, FONT_BODY, hint, UI_WIDTH / 2.0f, UI_HEIGHT - 37, 0.5f, 0, white, 1);
+    }
 }
 
 #endif

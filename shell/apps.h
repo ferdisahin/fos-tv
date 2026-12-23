@@ -21,6 +21,9 @@
 #define APP_FIELDS 4
 #define APP_PACKAGE (24u << 20)
 #define APP_MEMBERS 16
+#define APP_ABOUT (256u << 10) /* app.json with a logo */
+#define APP_LOGOS 64
+#define APP_LOGO 256 /* Longest side */
 
 typedef enum { APP_BROWSE = 1, APP_FILMS = 2, APP_SUBTITLES = 4, APP_CHECK = 8 } AppAbility;
 
@@ -42,6 +45,7 @@ typedef struct {
     char summary[180];
     char notice[160]; /* What the service wants to be shown. */
     Icon icon;
+    int logo; /* In app_logos, from 1. 0 when there is only the icon. */
     SDL_Color top, bottom;
     unsigned abilities;
     AppField fields[APP_FIELDS];
@@ -108,6 +112,93 @@ static bool app_color(const char *value, SDL_Color *color) {
     return true;
 }
 
+/*
+ * Logos. They are part of app.json, as a small QOI picture in Base64, so they are there before the app is
+ * installed and without a connection. A logo is decoded once and stays until the end.
+ */
+static struct {
+    uint64_t key;
+    SDL_Surface *surface;
+    SDL_Texture *texture; /* Belongs to the interface. */
+} app_logos[APP_LOGOS];
+static int app_logo_count;
+static SDL_SpinLock app_logo_lock;
+
+/* Every read is checked, because this comes from outside. */
+static SDL_Surface *logo_unpack(const unsigned char *data, size_t length) {
+    if (length < 22 || memcmp(data, "qoif", 4) != 0 || data[4] || data[5] || data[8] || data[9]) return NULL;
+    int width = data[6] << 8 | data[7], height = data[10] << 8 | data[11], run = 0;
+    if (width < 1 || height < 1 || width > APP_LOGO || height > APP_LOGO) return NULL;
+    SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, width, height, 32, SDL_PIXELFORMAT_ARGB8888);
+    if (!surface) return NULL;
+    Uint8 table[64][4] = {{0}}, color[4] = {0, 0, 0, 255};
+    size_t at = 14;
+    for (int i = 0; i < width * height; ++i) {
+        if (run) --run;
+        else {
+            Uint8 code = at < length ? data[at++] : 0xc0;
+            size_t more = code == 0xfe ? 3 : code == 0xff ? 4 : code >> 6 == 2 ? 1 : 0;
+            if (at + more > length) {
+                SDL_FreeSurface(surface);
+                return NULL;
+            }
+            const unsigned char *next = data + at;
+            at += more;
+            if (code >= 0xfe) memcpy(color, next, more);
+            else if (code >> 6 == 0) memcpy(color, table[code], 4);
+            else if (code >> 6 == 1) for (int c = 0; c < 3; ++c) color[c] = (Uint8)(color[c] + (code >> (4 - 2 * c) & 3) - 2);
+            else if (code >> 6 == 2) {
+                int green = (code & 63) - 32;
+                color[0] = (Uint8)(color[0] + green - 8 + (next[0] >> 4));
+                color[1] = (Uint8)(color[1] + green);
+                color[2] = (Uint8)(color[2] + green - 8 + (next[0] & 15));
+            } else run = code & 63;
+            memcpy(table[(color[0] * 3 + color[1] * 5 + color[2] * 7 + color[3] * 11) % 64], color, 4);
+        }
+        ((Uint32 *)((Uint8 *)surface->pixels + i / width * surface->pitch))[i % width] =
+            (Uint32)color[3] << 24 | (Uint32)color[0] << 16 | (Uint32)color[1] << 8 | color[2];
+    }
+    return surface;
+}
+
+static int app_logo(const char *value) {
+    static const char digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t length = value && *value == '"' ? strspn(++value, digits) : 0, used = 0;
+    if (length < 30 || length > APP_ABOUT) return 0;
+    uint64_t key = 14695981039346656037u;
+    for (size_t i = 0; i < length; ++i) key = (key ^ (unsigned char)value[i]) * 1099511628211u;
+    int found = 0;
+    SDL_AtomicLock(&app_logo_lock);
+    for (int i = 0; i < app_logo_count && !found; ++i) if (app_logos[i].key == key) found = i + 1;
+    if (!found && app_logo_count < APP_LOGOS) {
+        unsigned char *data = malloc(length);
+        unsigned bits = 0;
+        for (size_t i = 0; data && i < length; ++i) {
+            bits = bits << 6 | (unsigned)(strchr(digits, value[i]) - digits);
+            if (i % 4) data[used++] = (unsigned char)(bits >> (6 - 2 * (i % 4)));
+        }
+        SDL_Surface *surface = data ? logo_unpack(data, used) : NULL;
+        free(data);
+        if (surface) {
+            app_logos[app_logo_count].key = key;
+            app_logos[app_logo_count].surface = surface;
+            found = ++app_logo_count;
+        }
+    }
+    SDL_AtomicUnlock(&app_logo_lock);
+    return found;
+}
+
+/* After the thread has ended, and before the renderer goes. */
+static void app_logos_free(void) {
+    for (int i = 0; i < app_logo_count; ++i) {
+        SDL_FreeSurface(app_logos[i].surface);
+        if (app_logos[i].texture) SDL_DestroyTexture(app_logos[i].texture);
+    }
+    memset(app_logos, 0, sizeof(app_logos));
+    app_logo_count = 0;
+}
+
 static bool app_read(const char *data, AppFacts *app) {
     static const struct { const char *name; Icon icon; } icons[] = {
         {"radio", ICON_RADIO}, {"film", ICON_FILM}, {"music", ICON_NOTE}, {"tv", ICON_TV}, {"subtitles", ICON_LIST}, {"server", ICON_DISK},
@@ -127,6 +218,7 @@ static bool app_read(const char *data, AppFacts *app) {
     app->icon = ICON_STAR;
     json_text(json_member(data, "icon"), value, sizeof(value));
     for (size_t i = 0; i < sizeof(icons) / sizeof(icons[0]); ++i) if (strcmp(icons[i].name, value) == 0) app->icon = icons[i].icon;
+    app->logo = app_logo(json_member(data, "logo"));
     const char *color = json_first(json_member(data, "colors"));
     app->top = (SDL_Color){50, 50, 60, 245};
     app->bottom = (SDL_Color){30, 30, 37, 245};
@@ -198,7 +290,7 @@ static int app_compare(const void *left, const void *right) {
 static bool app_describe(const char *directory, AppFacts *app) {
     char path[PATH_MAX];
     if (snprintf(path, sizeof(path), "%s/app.json", directory) >= (int)sizeof(path)) return false;
-    char *data = live_read(path, 65536, NULL);
+    char *data = live_read(path, APP_ABOUT, NULL);
     bool ok = data && json_skip(data) && app_read(data, app) && app->format <= APPS_FORMAT;
     free(data);
     return ok;
@@ -371,7 +463,7 @@ static int apps_thread(void *context) {
             StoreState store = apps->store;
             SDL_UnlockMutex(apps->mutex);
             apps_installed(&list);
-            char *data = kept ? live_read(path, 1 << 20, NULL) : NULL;
+            char *data = kept ? live_read(path, 4 << 20, NULL) : NULL;
             if (data) apps_offer(apps, data, store);
             free(data);
             SDL_LockMutex(apps->mutex);
@@ -382,7 +474,7 @@ static int apps_thread(void *context) {
             apps->store = STORE_READING;
             SDL_UnlockMutex(apps->mutex);
             SDL_AtomicAdd(&apps->version, 1);
-            Download answer = store_get(update_setting("FOS_APPS_URL", APPS_SOURCE), 1 << 20, 20);
+            Download answer = store_get(update_setting("FOS_APPS_URL", APPS_SOURCE), 4 << 20, 20);
             apps_offer(apps, answer.status == 200 ? answer.data : NULL, STORE_READY);
             SDL_LockMutex(apps->mutex);
             if (apps->store == STORE_READY) {

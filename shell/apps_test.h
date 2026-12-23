@@ -40,6 +40,11 @@ static bool apps_test(Shell *shell) {
         "\"settings\":[{\"id\":\"key\",\"name\":\"Key\",\"secret\":true,\"required\":true,\"limit\":40}]}", &facts));
     APP_TEST(strcmp(facts.name, "Deneme") == 0 && facts.icon == ICON_RADIO && facts.abilities == (APP_BROWSE | APP_CHECK) && facts.field_count == 1 && facts.fields[0].required && facts.fields[0].secret);
     AppFacts bad;
+    /* A logo of two by one pixels: red, then clear. Damaged ones leave the icon. */
+    int logo = app_logo("\"cW9pZgAAAAIAAAABBAD+/wAA/wAAAAAAAAAAAAAAAAE\"");
+    APP_TEST(logo && app_logo("\"cW9pZgAAAAIAAAABBAD+/wAA/wAAAAAAAAAAAAAAAAE\"") == logo);
+    APP_TEST(logo && ((Uint32 *)app_logos[logo - 1].surface->pixels)[0] == 0xffff0000u && ((Uint32 *)app_logos[logo - 1].surface->pixels)[1] == 0);
+    APP_TEST(!app_logo("\"cW9pZgAAAAIAAAABBAD+/wAA\"") && !app_logo("\"cW9pZgABAAIAAAABBAD+/wAA/wAAAAAAAAAAAAAAAAE\"") && !app_logo("7") && !app_logo(NULL));
     APP_TEST(!app_read("{\"id\":\"../x\",\"version\":\"1.0.0\",\"name\":\"X\"}", &bad) && !app_id_valid("a/b") && !app_id_valid("") && app_id_valid("radio"));
     /* A package from a folder of the device keeps every byte. */
     snprintf(value, sizeof(value), "%s/demo.tar", getenv("FOS_SETTINGS_DIR"));
@@ -63,6 +68,63 @@ static bool apps_test(Shell *shell) {
     store->state = STORE_READY;
     tiles_collect(shell);
     APP_TEST(store->tile_count == 4 && strcmp(store->tiles[0].id, "demo") == 0 && store->card_count == 1);
+    /* An app without pages of its own opens its settings from the home page, and leads back there. */
+    store->installed.items[0].abilities = APP_FILMS;
+    tiles_collect(shell);
+    page_open(shell, PAGE_HOME, 1);
+    draw(shell, NULL);
+    for (int r = 1; r < shell->row_count; ++r) if (shell->rows[r].kind == ROW_TILES) { shell->row = r; break; }
+    int tiles_row = shell->row;
+    APP_TEST(shell->rows[tiles_row].kind == ROW_TILES && store->tile_count == 4);
+    handle_key(shell, SDLK_RETURN);
+    draw(shell, NULL);
+    APP_TEST(app_page_open(shell) && strcmp(store->detail, "demo") == 0);
+    handle_key(shell, SDLK_ESCAPE);
+    APP_TEST(shell->page == PAGE_HOME && shell->row == tiles_row && !store->detail[0]);
+    store->installed.items[0].abilities = facts.abilities;
+    tiles_collect(shell);
+    /* A long press opens the menu of a tile, and the arrow keys move it. The store page keeps the order. */
+    #define ENTER(kind, held, again) (SDL_Event){.key = {.type = kind, .state = held ? SDL_PRESSED : SDL_RELEASED, .repeat = again, .keysym = {.sym = SDLK_RETURN}}}
+    SDL_Event press = ENTER(SDL_KEYDOWN, true, false), release = ENTER(SDL_KEYUP, false, false), again = ENTER(SDL_KEYDOWN, true, true), brief = ENTER(SDL_KEYDOWN, false, false);
+    #undef ENTER
+    page_open(shell, PAGE_HOME, 1);
+    shell->row = tiles_row;
+    shell->columns[tiles_row] = 0;
+    APP_TEST(!hold_key(shell, &brief) && !store->held);
+    APP_TEST(hold_key(shell, &press) && store->held == 1 && !hold_due(shell) && !hold_key(shell, &release) && release.type == SDL_KEYDOWN && !store->held);
+    release.type = SDL_KEYUP;
+    APP_TEST(hold_key(shell, &press) && hold_key(shell, &again));
+    store->held_at -= TILE_HOLD_MS;
+    APP_TEST(hold_due(shell) && shell->dialog.id == SET_TILE_MENU && shell->dialog.count == 4 && hold_key(shell, &again) && hold_key(shell, &release) && !store->held);
+    draw(shell, NULL);
+    APP_TEST(!hold_key(shell, &press)); /* In the menu it counts at once. */
+    handle_key(shell, SDLK_RETURN);
+    APP_TEST(hold_key(shell, &release) && !shell->dialog.kind && strcmp(store->moving, "demo") == 0);
+    APP_TEST(!handle_key(shell, SDLK_LEFT) && !handle_key(shell, SDLK_DOWN) && handle_key(shell, SDLK_RIGHT) && handle_key(shell, SDLK_RIGHT));
+    draw(shell, NULL);
+    APP_TEST(tile_find(store, "demo") == 2 && shell->row == tiles_row && shell->columns[tiles_row] == 2 && store->tiles[0].page == PAGE_MUSIC && store->tiles[3].page == PAGE_APPS);
+    handle_key(shell, SDLK_ESCAPE);
+    APP_TEST(!store->moving[0] && shell->page == PAGE_HOME && tile_find(store, "demo") == 0 && !settings_text("home_order", value, sizeof(value)));
+    handle_key(shell, SDLK_MENU);
+    handle_key(shell, SDLK_RETURN);
+    for (int i = 0; i < 3; ++i) handle_key(shell, SDLK_RIGHT);
+    handle_key(shell, SDLK_RETURN);
+    APP_TEST(!store->moving[0] && settings_text("home_order", value, sizeof(value)));
+    store->ordered = false;
+    tiles_collect(shell);
+    APP_TEST(tile_find(store, "demo") == 3 && store->tiles[2].page == PAGE_APPS);
+    page_open(shell, PAGE_APPS, 1);
+    APP_TEST(tile_at(shell, 1)->page == PAGE_FILES && strcmp(tile_at(shell, 2)->id, "demo") == 0);
+    /* Something new goes in front of the way to the apps when that is last. */
+    snprintf(value, sizeof(value), "+%d,+%d", PAGE_FILES, PAGE_APPS);
+    settings_save_text("home_order", value);
+    store->ordered = false;
+    tiles_collect(shell);
+    APP_TEST(store->tile_count == 4 && store->tiles[0].page == PAGE_FILES && strcmp(store->tiles[1].id, "demo") == 0 && store->tiles[3].page == PAGE_APPS);
+    setting_forget("home_order");
+    store->ordered = false;
+    tiles_collect(shell);
+    APP_TEST(tile_find(store, "demo") == 0);
     /* The store and the page of the app */
     page_open(shell, PAGE_APPS, 1);
     draw(shell, NULL);

@@ -17,7 +17,7 @@ enum {
     SET_CLEAR_PICTURES, SET_RESET, SET_SLEEP, SET_POWEROFF, SET_RESTART, SET_SECRET, SET_PAIRING, SET_LANGUAGE, SET_SETUP, SET_SETUP_NEXT,
     SET_LIVE_SEARCH, SET_LIVE_CHANNEL, SET_LIVE_VIEW, SET_LIVE_LISTS, SET_LIVE_SOURCE, SET_LIVE_FILE, SET_LIVE_ADDRESS, SET_LIVE_GUIDE,
     SET_FILM_SEARCH, SET_FILM_NAME, SET_SHARE_ADDRESS, SET_SHARE_FOLDER, SET_SHARE_USER, SET_SHARE_PASSWORD, SET_SHARE, SET_SHARE_FORM, SET_WEB, SET_SOUNDS, SET_MATCH,
-    SET_APP_INSTALL, SET_APP_OPEN, SET_APP_ON, SET_APP_FIELD, SET_APP_REMOVE, SET_APP_SEARCH, SET_SUBTITLE_WAIT, SET_SUBTITLE_PICK,
+    SET_APP_INSTALL, SET_APP_OPEN, SET_APP_ON, SET_APP_FIELD, SET_APP_REMOVE, SET_APP_SEARCH, SET_TILE_MENU, SET_TILE_REMOVE, SET_SUBTITLE_WAIT, SET_SUBTITLE_PICK,
     SET_USB, SET_DISPLAY, SET_DISPLAY_KEEP, SET_MARGIN, SET_UPDATE, SET_UPDATE_BACK
 };
 
@@ -58,6 +58,7 @@ static void zone_apply(int zone) {
 
 static bool app_page_open(const Shell *shell);
 static void app_detail_close(Shell *shell);
+static void tiles_collect(Shell *shell);
 static void build_app(Shell *shell);
 static void app_activate(Shell *shell, const Item *item);
 static void app_accept(Shell *shell, const Dialog *done);
@@ -874,7 +875,7 @@ static void item_activate(Shell *shell, const Item *item) {
 
 static void settings_reset(Shell *shell) {
     static const char *names[] = {"performance", "volume", "screensaver", "backdrop", "clock12", "resume_row", "zone", "device_name", "audio_output",
-                                  "film_web", "key_sounds", "match_rate", "screen_margin", "display_mode", "sound_language", "subtitle_language", "subtitle_size"};
+                                  "film_web", "key_sounds", "match_rate", "screen_margin", "display_mode", "sound_language", "subtitle_language", "subtitle_size", "home_order"};
     char directory[PATH_MAX], path[PATH_MAX];
     if (!settings_directory(directory, sizeof(directory), false)) return;
     for (int i = 0; i < COUNT_OF(names); ++i)
@@ -883,6 +884,8 @@ static void settings_reset(Shell *shell) {
     unsetenv("TZ");
     tzset();
     options_load(shell);
+    shell->store.ordered = false;
+    tiles_collect(shell);
     shell->options.speaker[0] = '\0';
     SDL_AtomicSet(&shell->films.web, shell->options.web);
     margin_apply(shell);

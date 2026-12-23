@@ -87,30 +87,96 @@ static void app_try(Shell *shell, const AppFacts *app) {
     memset(&handle, 0, sizeof(handle));
 }
 
+/* What the order of the tiles is kept by: the app, or the page of FOS TV. */
+static void tile_key(const Tile *tile, char key[APP_ID + 1]) {
+    if (tile->id[0]) SDL_strlcpy(key, tile->id, APP_ID + 1);
+    else snprintf(key, APP_ID + 1, "+%d", tile->page);
+}
+
+static int tile_find(const StoreUi *store, const char *key) {
+    char own[APP_ID + 1];
+    for (int i = 0; i < store->tile_count; ++i) {
+        tile_key(&store->tiles[i], own);
+        if (strcmp(own, key) == 0) return i;
+    }
+    return -1;
+}
+
+static void tiles_read(StoreUi *store) {
+    char text[TILE_LIMIT * (APP_ID + 1) + 1], *rest = text, *key;
+    store->ordered = true;
+    store->order_count = 0;
+    if (!settings_text("home_order", text, sizeof(text))) return;
+    while ((key = strsep(&rest, ",")) && store->order_count < TILE_LIMIT)
+        if (key[0] && strlen(key) <= APP_ID) strcpy(store->order[store->order_count++], key);
+}
+
+static bool tiles_write(const StoreUi *store) {
+    char text[TILE_LIMIT * (APP_ID + 1) + 1];
+    size_t used = 0;
+    text[0] = '\0';
+    for (int i = 0; i < store->order_count; ++i) used += (size_t)snprintf(text + used, sizeof(text) - used, "%s%s", i ? "," : "", store->order[i]);
+    return settings_save_text("home_order", text);
+}
+
+/* Put the tiles in the order of the viewer. New ones go in front of the way to the apps when that is last, else to the end. */
+static void tiles_sort(StoreUi *store) {
+    static Tile sorted[TILE_LIMIT];
+    bool used[TILE_LIMIT] = {false};
+    int count = 0;
+    if (!store->ordered) tiles_read(store);
+    if (!store->order_count) return;
+    for (int i = 0; i < store->order_count; ++i) {
+        int at = tile_find(store, store->order[i]);
+        if (at < 0 || used[at]) continue;
+        used[at] = true;
+        sorted[count++] = store->tiles[at];
+    }
+    bool last = count && !sorted[count - 1].id[0] && sorted[count - 1].page == PAGE_APPS;
+    Tile apps = count ? sorted[count - 1] : sorted[0];
+    if (last) --count;
+    for (int i = 0; i < store->tile_count; ++i) if (!used[i]) sorted[count++] = store->tiles[i];
+    if (last) sorted[count++] = apps;
+    memcpy(store->tiles, sorted, (size_t)count * sizeof(sorted[0]));
+}
+
+/* The page of apps leaves out the way to itself. */
+static const Tile *tile_at(const Shell *shell, int index) {
+    char key[APP_ID + 1];
+    tile_key(&(Tile){.page = PAGE_APPS}, key);
+    int own = shell->page == PAGE_APPS ? tile_find(&shell->store, key) : -1;
+    return &shell->store.tiles[index + (own >= 0 && index >= own)];
+}
+
 /* The home page and the page of apps show the same tiles. */
 static void tiles_collect(Shell *shell) {
     static const Tile own[] = {
-        {"", "Müzik", ICON_NOTE, {122, 74, 190, 255}, {62, 36, 112, 255}, PAGE_MUSIC},
-        {"", "Dosyalar", ICON_FOLDER, {24, 122, 112, 255}, {12, 62, 62, 255}, PAGE_FILES},
-        {"", "Uygulamalar", ICON_STORE, {62, 66, 80, 255}, {34, 36, 46, 255}, PAGE_APPS},
+        {"", "Müzik", ICON_NOTE, {122, 74, 190, 255}, {62, 36, 112, 255}, PAGE_MUSIC, 0},
+        {"", "Dosyalar", ICON_FOLDER, {24, 122, 112, 255}, {12, 62, 62, 255}, PAGE_FILES, 0},
+        {"", "Uygulamalar", ICON_STORE, {62, 66, 80, 255}, {34, 36, 46, 255}, PAGE_APPS, 0},
     };
     StoreUi *store = &shell->store;
     store->tile_count = 0;
-    for (int i = 0; i < store->installed.count; ++i) {
-        const AppFacts *app = &store->installed.items[i];
-        if (!(app->abilities & APP_BROWSE) || !app_enabled(app->id)) continue;
+    /* What opens pages of its own comes first, then what works for other pages. */
+    for (int i = 0; i < 2 * store->installed.count; ++i) {
+        const AppFacts *app = &store->installed.items[i % store->installed.count];
+        if (!(app->abilities & APP_BROWSE) != (i >= store->installed.count) || !app_enabled(app->id)) continue;
         Tile *tile = &store->tiles[store->tile_count++];
-        *tile = (Tile){"", "", app->icon, app->top, app->bottom, PAGE_APP};
+        *tile = (Tile){"", "", app->icon, app->top, app->bottom, app->abilities & APP_BROWSE ? PAGE_APP : PAGE_APPS, app->logo};
         strcpy(tile->id, app->id);
-        snprintf(tile->name, sizeof(tile->name), "%s", app->name);
+        SDL_strlcpy(tile->name, app->name, sizeof(tile->name));
     }
     for (int i = 0; i < COUNT_OF(own); ++i) store->tiles[store->tile_count++] = own[i];
+    tiles_sort(store);
+    memset(store->shift, 0, sizeof(store->shift));
     /* Everything in the store, then what is installed but not listed there. */
     store->card_count = 0;
     for (int i = 0; i < store->offered.count; ++i) store->cards[store->card_count++] = &store->offered.items[i];
     for (int i = 0; i < store->installed.count; ++i)
         if (!app_find(&store->offered, store->installed.items[i].id)) store->cards[store->card_count++] = &store->installed.items[i];
 }
+
+static void tile_focus(Shell *shell, int index);
 
 /* Tell the threads and the pages what is installed and what the settings say. */
 static void apps_apply(Shell *shell) {
@@ -121,6 +187,8 @@ static void apps_apply(Shell *shell) {
     memset(&handle, 0, sizeof(handle));
     tiles_collect(shell);
     if (shell->page == PAGE_HOME || shell->page == PAGE_APPS || shell->page == PAGE_FILMS) layout(shell);
+    int moving = shell->store.moving[0] ? tile_find(&shell->store, shell->store.moving) : -1;
+    if (moving >= 0) tile_focus(shell, moving);
 }
 
 /* Keys that were entered before there were apps. The app comes from the store once, and gets them. */
@@ -235,6 +303,7 @@ static void app_detail_close(Shell *shell) {
     shell->item_focus = false;
     shell->item_count = 0;
     shell->page_changed = SDL_GetTicks64();
+    if (store->from_home) page_open(shell, PAGE_HOME, 1);
     layout(shell);
     shell->row = SDL_clamp(store->back_row, 0, shell->row_count - 1);
     shell->columns[shell->row] = SDL_clamp(store->back_column, 0, shell->rows[shell->row].count - 1);
@@ -248,6 +317,12 @@ static void apps_changed(Shell *shell, const char *id) {
 }
 
 static void app_run_open(Shell *shell, const char *id);
+
+static void app_remove_ask(Shell *shell, int id, const AppFacts *app) {
+    char title[128];
+    snprintf(title, sizeof(title), T("%s kaldırılsın mı?"), app->name);
+    dialog_confirm(shell, id, title, T("Ayarları ve kayıtlı bilgileri de silinir. Mağazadan yeniden yükleyebilirsin."), T("Kaldır"));
+}
 
 static void app_activate(Shell *shell, const Item *item) {
     StoreUi *store = &shell->store;
@@ -270,11 +345,7 @@ static void app_activate(Shell *shell, const Item *item) {
         dialog->subject = (uint64_t)item->index;
         app_setting_name(app->id, field->id, name, sizeof(name));
         if (!field->secret) settings_text(name, dialog->input, sizeof(dialog->input));
-    } else if (item->id == SET_APP_REMOVE) {
-        char title[128];
-        snprintf(title, sizeof(title), T("%s kaldırılsın mı?"), app->name);
-        dialog_confirm(shell, SET_APP_REMOVE, title, T("Ayarları ve kayıtlı bilgileri de silinir. Mağazadan yeniden yükleyebilirsin."), T("Kaldır"));
-    }
+    } else if (item->id == SET_APP_REMOVE) app_remove_ask(shell, SET_APP_REMOVE, app);
 }
 
 static void favorites_load(Shell *shell, const char *id);
@@ -293,7 +364,10 @@ static void app_remove(Shell *shell, const char *id) {
 static void app_search(Shell *shell, const char *query);
 static void subtitle_wait(Shell *shell, const char *title);
 
+static void tile_accept(Shell *shell, const Dialog *done);
+
 static void app_accept(Shell *shell, const Dialog *done) {
+    if (done->id == SET_TILE_MENU || done->id == SET_TILE_REMOVE) tile_accept(shell, done);
     if (done->id == SET_APP_REMOVE && done->selected == 1) app_remove(shell, shell->store.detail);
     if (done->id == SET_SUBTITLE_WAIT) subtitle_cancel(shell);
     if (done->id == SET_SUBTITLE_PICK && done->selected < shell->film.offer_count) {
@@ -678,10 +752,132 @@ static bool app_favorite_key(Shell *shell) {
 
 /* Tiles of the home page and of the page of apps */
 
+/* The page of one app, over the home page or the page of apps. */
+static void tile_settings(Shell *shell, const char *name) {
+    bool home = shell->page == PAGE_HOME;
+    int row = shell->row, column = shell->columns[shell->row];
+    char id[APP_ID];
+    SDL_strlcpy(id, name, sizeof(id));
+    if (home) page_open(shell, PAGE_APPS, 1);
+    app_detail_open(shell, id);
+    shell->store.from_home = home;
+    shell->store.back_row = row;
+    shell->store.back_column = column;
+}
+
 static void tile_open(Shell *shell, int index) {
-    const Tile *tile = &shell->store.tiles[index];
-    if (tile->id[0]) app_run_open(shell, tile->id);
+    const Tile *tile = tile_at(shell, index);
+    if (tile->page == PAGE_APP) app_run_open(shell, tile->id);
+    else if (tile->id[0]) tile_settings(shell, tile->id); /* An app that works for other pages. */
     else page_open(shell, tile->page, 1);
+}
+
+/* The menu of a tile on the home page, and moving it */
+
+enum { TILE_MOVE, TILE_OPEN, TILE_SETTINGS, TILE_REMOVE, TILE_CHOICES };
+
+/* Which choices a tile has, in this order. */
+static int tile_choices(const Tile *tile, int choices[TILE_CHOICES]) {
+    int count = 0;
+    choices[count++] = TILE_MOVE;
+    choices[count++] = TILE_OPEN;
+    if (tile->id[0] && tile->page == PAGE_APP) choices[count++] = TILE_SETTINGS;
+    if (tile->id[0]) choices[count++] = TILE_REMOVE;
+    return count;
+}
+
+static bool tile_menu(Shell *shell) {
+    static const char *names[] = {"Taşı", "Aç", "Uygulama Ayarları", "Kaldır"};
+    const Row *row = &shell->rows[shell->row];
+    int choices[TILE_CHOICES];
+    if (row->kind != ROW_TILES) return false;
+    const Tile *tile = &shell->store.tiles[row->first + shell->columns[shell->row]];
+    int count = tile_choices(tile, choices);
+    tile_key(tile, shell->store.menu);
+    Dialog *dialog = dialog_open(shell, DIALOG_LIST, SET_TILE_MENU, tile->id[0] ? tile->name : T(tile->name), "");
+    for (int i = 0; i < count; ++i) dialog_option(dialog, T(names[choices[i]]));
+    return true;
+}
+
+static void tile_focus(Shell *shell, int index) {
+    for (int r = 1; r < shell->row_count; ++r)
+        if (shell->rows[r].kind == ROW_TILES && index >= shell->rows[r].first && index < shell->rows[r].first + shell->rows[r].count) {
+            focus_move(shell, r, index - shell->rows[r].first);
+            shell->old_row = -1;
+            return;
+        }
+}
+
+static void tile_move_start(Shell *shell) {
+    StoreUi *store = &shell->store;
+    if (tile_find(store, store->menu) < 0) return;
+    memcpy(store->before, store->order, sizeof(store->before));
+    store->before_count = store->order_count;
+    strcpy(store->moving, store->menu);
+    motion_start(shell);
+}
+
+static void tile_move_end(Shell *shell, bool keep) {
+    StoreUi *store = &shell->store;
+    if (!keep) {
+        memcpy(store->order, store->before, sizeof(store->order));
+        store->order_count = store->before_count;
+        tiles_collect(shell);
+        layout(shell);
+        tile_focus(shell, SDL_max(tile_find(store, store->moving), 0));
+    } else if (!tiles_write(store)) notice(shell, T("Ayar kaydedilemedi."));
+    store->moving[0] = '\0';
+}
+
+/* Take the tile out and put it in at another place. The ones between make room. */
+static void tile_move(Shell *shell, int from, int to) {
+    StoreUi *store = &shell->store;
+    SDL_FPoint shift[TILE_LIMIT];
+    float left = 1 - art_ease(shell->focus_changed, 170.0f);
+    for (int i = 0; i < store->tile_count; ++i) {
+        int target = i == from ? to : i > from && i <= to ? i - 1 : i < from && i >= to ? i + 1 : i;
+        tile_key(&store->tiles[i], store->order[target]);
+        shift[target] = (SDL_FPoint){store->shift[i].x * left + TILE_STEP * (float)(i % TILE_COLUMNS - target % TILE_COLUMNS),
+                                     store->shift[i].y * left + (float)((TILE_H + 14) * (i / TILE_COLUMNS - target / TILE_COLUMNS))};
+    }
+    store->order_count = store->tile_count;
+    tiles_collect(shell);
+    memcpy(store->shift, shift, (size_t)store->tile_count * sizeof(shift[0]));
+    tile_focus(shell, to);
+}
+
+static bool tile_move_key(Shell *shell, SDL_Keycode key) {
+    StoreUi *store = &shell->store;
+    int at = tile_find(store, store->moving), to = at;
+    if (at < 0 || is_enter(key) || key == SDLK_MENU || key == SDLK_ESCAPE || key == SDLK_BACKSPACE) {
+        tile_move_end(shell, at < 0 || is_enter(key) || key == SDLK_MENU);
+        return true;
+    }
+    if (key == SDLK_LEFT) to = at - 1;
+    else if (key == SDLK_RIGHT) to = at + 1;
+    else if (key == SDLK_UP) to = at - TILE_COLUMNS;
+    else if (key == SDLK_DOWN) to = at / TILE_COLUMNS < (store->tile_count - 1) / TILE_COLUMNS ? SDL_min(at + TILE_COLUMNS, store->tile_count - 1) : -1;
+    if (to < 0 || to >= store->tile_count || to == at) return false;
+    tile_move(shell, at, to);
+    return true;
+}
+
+static void tile_accept(Shell *shell, const Dialog *done) {
+    StoreUi *store = &shell->store;
+    int choices[TILE_CHOICES], at = tile_find(store, store->menu);
+    if (at < 0) return;
+    const Tile *tile = &store->tiles[at];
+    const AppFacts *app = app_find(&store->installed, tile->id);
+    if (done->id == SET_TILE_REMOVE) {
+        if (done->selected == 1 && app) app_remove(shell, tile->id);
+        return;
+    }
+    if (done->selected >= tile_choices(tile, choices)) return;
+    int choice = choices[done->selected];
+    if (choice == TILE_MOVE) tile_move_start(shell);
+    else if (choice == TILE_OPEN) tile_open(shell, at);
+    else if (choice == TILE_SETTINGS) tile_settings(shell, tile->id);
+    else if (app) app_remove_ask(shell, SET_TILE_REMOVE, app);
 }
 
 static void apps_layout(Shell *shell) {
@@ -709,7 +905,7 @@ static void draw_card(Shell *shell, const AppFacts *app, float x, float y, float
     SDL_Color color = bright ? ink : white;
     panel(shell, x, y, CARD_W, CARD_H, 18, focus, 0.012f, 0.85f);
     art_shape(&shell->art, SPRITE_PANEL, x + 14, y + 14, 76, 76, 18, app->top, app->bottom, 0, 1);
-    art_icon(&shell->art, app->icon, x + 34, y + 34, 36, white, 1);
+    draw_logo(shell, app->logo, app->icon, x + 25, y + 25, 54, plate_ink(app->top), 1);
     char value[40];
     bool installing = strcmp(store->installing, app->id) == 0, update = own && app->number > own->number;
     long received = SDL_AtomicGet(&shell->apps.received);
@@ -737,7 +933,7 @@ static void draw_apps(Shell *shell) {
             if (row->kind == ROW_TILES) last = row->y + row->height;
             if ((r == shell->row) != (pass == 1)) continue;
             for (int i = 0; i < row->count; ++i) {
-                if (row->kind == ROW_TILES) draw_tile(shell, &store->tiles[row->first + i], PAGE_X + TILE_STEP * (float)i, row->y + top, focus_of(shell, r, i), 1);
+                if (row->kind == ROW_TILES) draw_tile(shell, tile_at(shell, row->first + i), PAGE_X + TILE_STEP * (float)i, row->y + top, focus_of(shell, r, i), 1);
                 else draw_card(shell, store->cards[row->first + i], PAGE_X + (float)CARD_STEP * i, row->y + top, focus_of(shell, r, i));
             }
         }
@@ -753,7 +949,7 @@ static void draw_app_detail(Shell *shell) {
     const AppFacts *offer = app_find(&store->offered, store->detail), *app = offer ? offer : app_find(&store->installed, store->detail);
     if (!app) return;
     art_shape(&shell->art, SPRITE_PANEL, PAGE_X, 122, 132, 132, 30, app->top, app->bottom, 0, 1);
-    art_icon(&shell->art, app->icon, PAGE_X + 34, 156, 64, white, 1);
+    draw_logo(shell, app->logo, app->icon, PAGE_X + 18, 140, 96, plate_ink(app->top), 1);
     text(shell, text_width(shell, FONT_TITLE, app->name) > SIDE_X - PAGE_X - 24 ? FONT_CLOCK : FONT_TITLE, app->name, PAGE_X, 296, 0, SIDE_X - PAGE_X - 24, white, 1);
     float y = 334 + paragraph(shell, FONT_BODY, app->summary, PAGE_X + 2, 336, SIDE_X - PAGE_X - 40, 6, soft, 1) + 14;
     paragraph(shell, FONT_SMALL, app->notice, PAGE_X + 2, y, SIDE_X - PAGE_X - 40, 4, muted, 1);

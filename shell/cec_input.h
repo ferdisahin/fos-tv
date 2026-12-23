@@ -239,6 +239,8 @@ static void cec_sent(CecInput *input, const struct cec_msg *message) {
 static int cec_thread(void *context) {
     CecInput *input = context;
     struct pollfd descriptor = {.fd = input->fd, .events = POLLIN | POLLPRI};
+    SDL_Keycode held = SDLK_UNKNOWN;
+    Uint64 held_at = 0;
     while (!SDL_AtomicGet(&input->stopping)) {
         int result = poll(&descriptor, 1, 250);
         if (result < 0 && errno == EINTR) continue;
@@ -271,12 +273,18 @@ static int cec_thread(void *context) {
             if (reply && answer.msg[1] == CEC_MSG_ACTIVE_SOURCE) reply = !cec_show(input);
             if (reply && ioctl(input->fd, CEC_TRANSMIT, &answer) != 0)
                 fprintf(stderr, "FOS_CEC_ANSWER_FAILED %s\n", strerror(errno));
-            if (message.len < 3 ||
-                message.msg[1] != CEC_MSG_USER_CONTROL_PRESSED) continue;
-            SDL_Keycode key = cec_key(message.msg[2]);
+            bool released = message.len > 1 && message.msg[1] == CEC_MSG_USER_CONTROL_RELEASED;
+            if (!released && (message.len < 3 || message.msg[1] != CEC_MSG_USER_CONTROL_PRESSED)) continue;
+            /* A key that stays down comes again and again, at least twice a second. */
+            Uint64 now = SDL_GetTicks64();
+            SDL_Keycode key = released ? held : cec_key(message.msg[2]);
+            bool again = !released && key == held && now - held_at < 600;
+            held = released ? SDLK_UNKNOWN : key;
+            held_at = now;
             if (key == SDLK_UNKNOWN) continue;
             SDL_Event event = {0};
-            event.type = SDL_KEYDOWN;
+            event.key.repeat = again;
+            event.type = released ? SDL_KEYUP : SDL_KEYDOWN;
             event.key.state = SDL_PRESSED;
             event.key.keysym.sym = key;
             SDL_PushEvent(&event);
