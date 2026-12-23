@@ -291,4 +291,10 @@ The resulting image is `/path/to/output/images/sdcard.img`. A separate media-ena
 - Then add more apps, a music library and control from a phone.
 - Refine storage, recovery and application isolation.
 
+## Licence
+
+FOS TV is under the [MIT licence](LICENSE): anyone may use, change and share it, also in their own products, as long as the copyright notice with the name *Ferdi Sahin* and the licence text stay with it. A link to this repository is welcome.
+
+This covers the code of this repository. The fonts (OFL), the films in the pictures, the logos of other services, the data that FOS shows and the open-source programs in the image keep their own licences and owners; `COMPONENTS.txt` of each release lists the programs. The apps have repositories of their own, and FOS Cast is under the GPL.
+
 FOS is still in development. The focus right now is getting the fundamentals right on the Pi before expanding to more hardware.

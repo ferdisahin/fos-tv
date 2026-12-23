@@ -106,6 +106,7 @@ static const char *const words[][LANGUAGE_COUNT] = {
     {"Uyku zamanlayıcısı, yeniden başlatma ve kapatma", "Sleep timer, restart and shutdown", "Schlaftimer, Neustart und Ausschalten", "睡眠定时、重新启动和关机"},
     {"Hakkında", "About", "Über FOS TV", "关于"},
     {"Proje, kaynak kodu ve lisanslar", "Project, source code and licences", "Projekt, Quellcode und Lizenzen", "项目、源代码和许可证"},
+    {"Lisans", "Licence", "Lizenz", "许可证"},
     {"Kaynak Kodu", "Source Code", "Quellcode", "源代码"},
     {"Sorun veya Öneri Bildir", "Report a Problem or an Idea", "Problem oder Idee melden", "报告问题或建议"},
     {"Tüm Parçalar ve Lisansları", "All Parts and Their Licences", "Alle Teile und ihre Lizenzen", "所有组件及其许可证"},

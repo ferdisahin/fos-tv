@@ -23,7 +23,8 @@ static void build_about(Shell *shell) {
     item_add(shell, ITEM_SECTION, 0, 0, T("Hakkında"), NULL);
     item_add(shell, ITEM_INFO, 0, ICON_INFO, "FOS TV", FOS_VERSION);
     item_add(shell, ITEM_NOTE, 0, 0, T("Raspberry Pi 4 için sıfırdan yazılmış bir televizyon sistemi. Arayüzü C ve SDL2 ile çizilir, filmleri GStreamer oynatır."), NULL);
-    item_add(shell, ITEM_INFO, 0, ICON_PERSON, T("Geliştiren"), "ferdisahin");
+    item_add(shell, ITEM_INFO, 0, ICON_PERSON, T("Geliştiren"), "Ferdi Sahin");
+    item_add(shell, ITEM_INFO, 0, ICON_CHECK, T("Lisans"), "MIT");
     about_link(shell, 0);
     about_link(shell, 1);
     item_add(shell, ITEM_NOTE, 0, 0, T("Hesap istemez ve kullanım verisi toplamaz. Film bilgileri, hava durumu ve yeni sürüm haberi internete sorulur, hepsi ayarlardan kapatılabilir."), NULL);
