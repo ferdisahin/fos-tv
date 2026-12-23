@@ -71,7 +71,7 @@ static uint64_t hero_source(const FilmUi *film, int index, const char **source) 
 /* Whether it is time for the next slide. */
 static bool hero_due(const Shell *shell) {
     const FilmUi *film = &shell->film;
-    if (shell->page != PAGE_HOME || shell->setup || film->slide_count < 2 || shell->player.active || shell->saver || shell->dialog.kind ||
+    if (shell->page != PAGE_HOME || shell->setup || shell->who.open || film->slide_count < 2 || shell->player.active || shell->saver || shell->dialog.kind ||
         shell->lite || shell->self_test || shell->animating || scroll_target(shell) > 0 || focused_work(shell) >= 0) return false;
     /* Wait a little for a picture that is still being made. */
     uint64_t next = hero_source(film, film->slides[(film->slide + 1) % film->slide_count], NULL);

@@ -124,6 +124,31 @@ static bool settings_directory(char *path, size_t length, bool create) {
     return true;
 }
 
+/* Whose settings are used. The files of the first profile lie beside the others, those of the rest in profiles/<number>. */
+static int settings_profile;
+
+/* What every profile has for itself. All else belongs to the device. */
+static bool settings_personal(const char *name) {
+    static const char *const names[] = {"resume", "watched", "favorites", "searches", "home_order", "sound_language", "subtitle_language", "subtitle_size"};
+    size_t length = strlen(name), end = strlen(".favorites");
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) if (strcmp(names[i], name) == 0) return true;
+    return strncmp(name, "app.", 4) == 0 && length > end && strcmp(name + length - end, ".favorites") == 0;
+}
+
+/* The file of one setting. */
+static bool settings_place(const char *name, char *path, size_t size, bool create) {
+    char directory[PATH_MAX - 64], own[PATH_MAX];
+    if (!settings_directory(directory, sizeof(directory), create)) return false;
+    if (!settings_profile || !settings_personal(name)) return snprintf(path, size, "%s/%s", directory, name) < (int)size;
+    if (create) {
+        snprintf(own, sizeof(own), "%s/profiles", directory);
+        mkdir(own, 0700);
+        snprintf(own, sizeof(own), "%s/profiles/%d", directory, settings_profile);
+        mkdir(own, 0700);
+    }
+    return snprintf(path, size, "%s/profiles/%d/%s", directory, settings_profile, name) < (int)size;
+}
+
 static PerformancePreference settings_load(void) {
     char directory[PATH_MAX], path[PATH_MAX];
     if (!settings_directory(directory, sizeof(directory), false) ||
@@ -139,9 +164,9 @@ static PerformancePreference settings_load(void) {
 
 static bool settings_save_text(const char *name, const char *value) {
     char directory[PATH_MAX], path[PATH_MAX], temporary[PATH_MAX];
-    if (!settings_directory(directory, sizeof(directory), true) ||
-        snprintf(path, sizeof(path), "%s/%s", directory, name) >= (int)sizeof(path) ||
-        snprintf(temporary, sizeof(temporary), "%s/.setting-XXXXXX", directory) >= (int)sizeof(temporary))
+    if (!settings_place(name, path, sizeof(path), true)) return false;
+    snprintf(directory, sizeof(directory), "%.*s", (int)(strrchr(path, '/') - path), path);
+    if (snprintf(temporary, sizeof(temporary), "%s/.setting-XXXXXX", directory) >= (int)sizeof(temporary))
         return false;
 
     int fd = mkstemp(temporary);
@@ -175,10 +200,9 @@ static bool settings_save_number(const char *name, int value) {
 
 /* Read one line. Returns false, with an empty value, when the setting is missing. */
 static bool settings_text(const char *name, char *value, size_t size) {
-    char directory[PATH_MAX], path[PATH_MAX];
+    char path[PATH_MAX];
     value[0] = '\0';
-    if (!settings_directory(directory, sizeof(directory), false) ||
-        snprintf(path, sizeof(path), "%s/%s", directory, name) >= (int)sizeof(path)) return false;
+    if (!settings_place(name, path, sizeof(path), false)) return false;
     FILE *file = fopen(path, "r");
     if (!file) return false;
     if (!fgets(value, (int)size, file)) value[0] = '\0';

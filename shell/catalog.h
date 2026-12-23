@@ -224,9 +224,7 @@ typedef struct {
 } ResumeList;
 
 static bool resume_path(char *path, size_t size, bool create) {
-    char directory[PATH_MAX];
-    return settings_directory(directory, sizeof(directory), create) &&
-           snprintf(path, size, "%s/resume", directory) < (int)size;
+    return settings_place("resume", path, size, create);
 }
 
 static void resume_load(ResumeList *list) {
@@ -293,26 +291,21 @@ typedef struct {
     int count;
 } WatchedList;
 
-static bool watched_path(char *path, size_t size) {
-    char directory[PATH_MAX - 16];
-    return settings_directory(directory, sizeof(directory), true) && snprintf(path, size, "%s/watched", directory) < (int)size;
-}
-
 static bool watched_find(const WatchedList *list, uint64_t key) {
     for (int i = 0; i < list->count; ++i) if (list->keys[i] == key) return true;
     return false;
 }
 
-static void watched_load(WatchedList *list) {
+static void keys_load(WatchedList *list, const char *name) {
     char path[PATH_MAX];
     unsigned long long key;
-    FILE *file = watched_path(path, sizeof(path)) ? fopen(path, "r") : NULL;
+    FILE *file = settings_place(name, path, sizeof(path), false) ? fopen(path, "r") : NULL;
     list->count = 0;
     while (file && list->count < WATCHED_LIMIT && fscanf(file, "%llx", &key) == 1) list->keys[list->count++] = key;
     if (file) fclose(file);
 }
 
-static bool watched_set(WatchedList *list, uint64_t key, bool on) {
+static bool keys_set(WatchedList *list, const char *name, uint64_t key, bool on) {
     int at = 0;
     while (at < list->count && list->keys[at] != key) ++at;
     if ((at < list->count) == on) return true;
@@ -323,7 +316,7 @@ static bool watched_set(WatchedList *list, uint64_t key, bool on) {
     }
     if (on) list->keys[list->count++] = key;
     char path[PATH_MAX], temporary[PATH_MAX + 8];
-    if (!watched_path(path, sizeof(path))) return false;
+    if (!settings_place(name, path, sizeof(path), true)) return false;
     snprintf(temporary, sizeof(temporary), "%s.new", path);
     FILE *file = fopen(temporary, "w");
     if (!file) return false;
@@ -333,6 +326,14 @@ static bool watched_set(WatchedList *list, uint64_t key, bool on) {
     if (ok && rename(temporary, path) == 0) return true;
     unlink(temporary);
     return false;
+}
+
+static void watched_load(WatchedList *list) {
+    keys_load(list, "watched");
+}
+
+static bool watched_set(WatchedList *list, uint64_t key, bool on) {
+    return keys_set(list, "watched", key, on);
 }
 
 #ifdef FOS_HAVE_GSTREAMER

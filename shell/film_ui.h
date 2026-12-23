@@ -16,7 +16,7 @@
 #define EPISODE_H 84
 #define NEXT_EPISODE_MS 8000
 
-enum { ACTION_PLAY, ACTION_RESTART, ACTION_WATCHED, ACTION_SUBTITLE, ACTION_NAME, ACTION_COUNT };
+enum { ACTION_PLAY, ACTION_RESTART, ACTION_WATCHED, ACTION_SUBTITLE, ACTION_KIDS, ACTION_NAME, ACTION_COUNT };
 /* The lower half of the page of a film. Seasons have their own number, from 0. */
 enum { PART_FIRST = -9, PART_ABOUT = -4, PART_SIMILAR, PART_CAST, PART_FILES };
 enum { PANEL_TEXT, PANEL_SOUND, PANEL_SIZE, PANEL_DELAY, PANEL_VOLUME, PANEL_FIND, PANEL_COUNT };
@@ -178,7 +178,8 @@ static int film_actions(const Shell *shell, int *actions) {
     if (target >= 0 && resume_find(&shell->resume, film->data->files[target].key)) actions[count++] = ACTION_RESTART;
     actions[count++] = ACTION_WATCHED;
     if (target >= 0 && subtitles_offered(shell)) actions[count++] = ACTION_SUBTITLE;
-    actions[count++] = ACTION_NAME;
+    if (kids_known(shell)) actions[count++] = ACTION_KIDS;
+    if (!profile_child) actions[count++] = ACTION_NAME;
     return count;
 }
 
@@ -291,6 +292,39 @@ static void films_arrived(Shell *shell) {
         }
 }
 
+/* Everything that is made from the archive, for whoever is watching. */
+static void film_show(Shell *shell) {
+    FilmUi *film = &shell->film;
+    if (film->data != film->full) archive_free(film->data);
+    film->data = profile_child && film->full ? archive_allowed(film->full, &shell->who.films) : film->full;
+    int count = film->data ? film->data->work_count : 0;
+    shell->find.stale_films = true;
+    free(film->grid);
+    film->grid = malloc(sizeof(int) * (size_t)(count + 1));
+    film->recent_count = 0;
+    if (film->grid && count) {
+        for (int i = 0; i < count; ++i) film->grid[i] = i;
+        film_sorting = film->data;
+        qsort(film->grid, (size_t)count, sizeof(int), film_date_compare);
+        while (film->recent_count < 12 && film->recent_count < count) {
+            film->recent[film->recent_count] = film->grid[film->recent_count];
+            ++film->recent_count;
+        }
+    }
+    film_filter(shell);
+    if (film->open) {
+        film->work = -1;
+        for (int i = 0; i < count; ++i) if (film->data->works[i].key == film->open) film->work = i;
+        if (film->work < 0) {
+            film->open = 0;
+            shell->row = 0;
+        }
+        film_seasons(shell);
+        film_similar(film);
+    }
+    refresh_continued(shell);
+}
+
 /* Take over a new archive and new pictures. Returns true if anything changed. */
 static bool films_sync(Shell *shell) {
     FilmUi *film = &shell->film;
@@ -333,39 +367,16 @@ static bool films_sync(Shell *shell) {
     const Row *row = &shell->rows[shell->row];
     if (shell->page == PAGE_FILMS && !film->open && (row->kind == ROW_POSTERS || row->kind == ROW_GRID))
         focused = film->data->works[film->grid[row->first + shell->columns[shell->row]]].key;
-    archive_free(film->data);
-    film->data = archive;
-    shell->find.stale_films = true;
+    if (film->data != film->full) archive_free(film->data);
+    archive_free(film->full);
+    film->full = film->data = archive;
     film->ready = true;
-    free(film->grid);
-    film->grid = malloc(sizeof(int) * (size_t)(archive->work_count + 1));
-    film->recent_count = 0;
-    if (film->grid) {
-        for (int i = 0; i < archive->work_count; ++i) film->grid[i] = i;
-        film_sorting = archive;
-        qsort(film->grid, (size_t)archive->work_count, sizeof(int), film_date_compare);
-        while (film->recent_count < 12 && film->recent_count < archive->work_count) {
-            film->recent[film->recent_count] = film->grid[film->recent_count];
-            ++film->recent_count;
-        }
-    }
-    film_filter(shell);
-    if (film->open) {
-        film->work = -1;
-        for (int i = 0; i < archive->work_count; ++i) if (archive->works[i].key == film->open) film->work = i;
-        if (film->work < 0) {
-            film->open = 0;
-            shell->row = 0;
-        }
-        film_seasons(shell);
-        film_similar(film);
-    }
-    refresh_continued(shell);
+    film_show(shell);
     for (int i = 0; focused && i < shell->row_count; ++i) {
         const Row *item = &shell->rows[i];
         if (item->kind != ROW_POSTERS && item->kind != ROW_GRID) continue;
         for (int c = 0; c < item->count; ++c)
-            if (archive->works[film->grid[item->first + c]].key == focused) {
+            if (film->data->works[film->grid[item->first + c]].key == focused) {
                 shell->row = i;
                 shell->columns[i] = c;
                 focused = 0;
@@ -400,7 +411,8 @@ static void film_free(Shell *shell) {
     if (film->subtitle_font) TTF_CloseFont(film->subtitle_font);
     if (film->subtitle_fallback) TTF_CloseFont(film->subtitle_fallback);
     if (film->subtitle_wide) TTF_CloseFont(film->subtitle_wide);
-    archive_free(film->data);
+    if (film->data != film->full) archive_free(film->data);
+    archive_free(film->full);
     free(film->grid);
     memset(film, 0, sizeof(*film));
 }
@@ -485,6 +497,12 @@ static void film_plate(Shell *shell, uint64_t key, Icon icon, float x, float y, 
 }
 
 /* A wide card with a frame of the video. A work shows its name, a file also where it was left. */
+static void film_kids(Shell *shell, uint64_t key, float x, float y) {
+    if (shell->page != PAGE_FILMS || !kids_known(shell) || !kids_film(shell, key)) return;
+    art_shape(&shell->art, SPRITE_PANEL, x + 10, y + 10, 28, 28, 14, (SDL_Color){20, 20, 24, 200}, (SDL_Color){20, 20, 24, 200}, 0, 1);
+    art_icon(&shell->art, ICON_KIDS, x + 14, y + 14, 20, (SDL_Color){255, 190, 110, 255}, 1);
+}
+
 static void film_card(Shell *shell, int file, float x, float y, int w, int h, float focus) {
     if (y > UI_HEIGHT + 30 || y + h < 0 || x > UI_WIDTH + 30 || x + w < -30) return;
     const ArchiveFile *item = &shell->film.data->files[file];
@@ -501,6 +519,7 @@ static void film_card(Shell *shell, int file, float x, float y, int w, int h, fl
     const ResumePoint *resume = work->count > 1 ? NULL : resume_find(&shell->resume, item->key);
     text(shell, FONT_SMALL, work->name, x + 14, y + h - (resume ? 24 : 18), 0, w - 28, white, 1);
     if (resume) progress(shell, x + 15, y + h - 12, w - 28, resume->position / resume->duration, white);
+    film_kids(shell, work->key, x, y);
 }
 
 /* The poster of a work. Without one, a frame of the video carries the name. */
@@ -526,6 +545,7 @@ static void film_poster(Shell *shell, int index, int file, float x, float y, int
         art_shape(&shell->art, SPRITE_PANEL, x + w - 38, y + 10, 28, 28, 14, (SDL_Color){20, 20, 24, 200}, (SDL_Color){20, 20, 24, 200}, 0, 1);
         art_icon(&shell->art, ICON_CHECK, x + w - 32, y + 16, 16, theme.amber, 1);
     }
+    film_kids(shell, work->key, x, y);
     if (file >= 0 && focus > 0.01f) {
         /* These start at once, without the page of the film. */
         art_shape(&shell->art, SPRITE_PANEL, x + w / 2.0f - 27, y + h / 2.0f - 27, 54, 54, 27, (SDL_Color){20, 20, 24, 200}, (SDL_Color){20, 20, 24, 200}, 0, focus);
@@ -601,6 +621,7 @@ static Icon film_label(const Shell *shell, int column, char *label, size_t size)
     } else if (action == ACTION_RESTART) snprintf(label, size, T("Baştan")), icon = ICON_RESTART;
     else if (action == ACTION_WATCHED) snprintf(label, size, film_seen(shell) ? T("İzlenmedi Yap") : T("İzlendi Yap")), icon = ICON_CHECK;
     else if (action == ACTION_SUBTITLE) snprintf(label, size, T("Altyazı Bul")), icon = ICON_SEARCH;
+    else if (action == ACTION_KIDS) snprintf(label, size, kids_film(shell, shell->film.data->works[shell->film.work].key) ? T("Çocuğa Kapat") : T("Çocuğa Aç")), icon = ICON_KIDS;
     else snprintf(label, size, T("Adı Düzelt")), icon = ICON_KEYBOARD;
     return icon;
 }
@@ -669,7 +690,7 @@ static void draw_detail(Shell *shell) {
         film_facts(shell, film->work, facts, sizeof(facts));
         film_details(shell, film->work, facts, PAGE_X + 2, y, DETAIL_W + 60, theme.strong, fade);
         y += 38;
-        const char *empty = work->looked || !SDL_AtomicGet(&shell->films.working) ? T("Bu video için özet bulunamadı. Adını düzelterek yeniden arayabilirsin.") : T("Bilgiler aranıyor…");
+        const char *empty = work->looked || !SDL_AtomicGet(&shell->films.working) ? profile_child ? T("Bu video için özet bulunamadı.") : T("Bu video için özet bulunamadı. Adını düzelterek yeniden arayabilirsin.") : T("Bilgiler aranıyor…");
         int lines = SDL_min((int)((top + DETAIL_ACTIONS - 4 - y) / (font_sizes[FONT_BODY] * 1.4f)), 4);
         paragraph(shell, FONT_BODY, work->overview[0] ? work->overview : empty, PAGE_X + 2, y, DETAIL_W, lines, work->overview[0] ? theme.summary : theme.muted, fade);
         if (work->director[0]) {
@@ -806,6 +827,7 @@ static bool film_activate(Shell *shell) {
     int action = film_action(shell, column);
     if (action == ACTION_PLAY || action == ACTION_RESTART) return film_play(shell, film_target(shell, film->work), action == ACTION_RESTART);
     if (action == ACTION_SUBTITLE) subtitle_search(shell, film_target(shell, film->work));
+    else if (action == ACTION_KIDS) kids_turn(shell, true, work->key);
     else if (action == ACTION_WATCHED) {
         bool seen = !film_seen(shell);
         for (int i = work->first; i < work->first + work->count; ++i) {

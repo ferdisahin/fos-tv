@@ -18,8 +18,8 @@ static void app_setting_name(const char *id, const char *field, char *name, size
 }
 
 static void setting_forget(const char *name) {
-    char directory[PATH_MAX], path[PATH_MAX];
-    if (settings_directory(directory, sizeof(directory), false) && snprintf(path, sizeof(path), "%s/%s", directory, name) < (int)sizeof(path)) unlink(path);
+    char path[PATH_MAX];
+    if (settings_place(name, path, sizeof(path), false)) unlink(path);
 }
 
 static bool app_enabled(const char *id) {
@@ -184,6 +184,11 @@ static void tiles_collect(Shell *shell) {
         *tile = (Tile){"", "", app->icon, app->top, app->bottom, app->abilities & (APP_BROWSE | APP_SCREEN | APP_CAST) ? PAGE_APP : PAGE_APPS, app->logo};
         strcpy(tile->id, app->id);
         SDL_strlcpy(tile->name, app->name, sizeof(tile->name));
+    }
+    if (profile_child) {
+        int kept = 0;
+        for (int i = 0; i < store->tile_count; ++i) if (kids_place(shell, &store->tiles[i])) store->tiles[kept++] = store->tiles[i];
+        store->tile_count = kept;
     }
     tiles_sort(store);
     shell->find.stale = true;
@@ -381,6 +386,11 @@ static void app_remove(Shell *shell, const char *id) {
     DIR *settings = settings_directory(directory, sizeof(directory), false) ? opendir(directory) : NULL;
     while (settings && (entry = readdir(settings))) if (strncmp(entry->d_name, prefix, strlen(prefix)) == 0) setting_forget(entry->d_name);
     if (settings) closedir(settings);
+    /* The favourites that each profile has. */
+    int now = settings_profile;
+    snprintf(prefix, sizeof(prefix), "app.%s.favorites", id);
+    for (settings_profile = 0; settings_profile < PROFILE_LIMIT; ++settings_profile) setting_forget(prefix);
+    settings_profile = now;
 }
 
 static void app_search(Shell *shell, const char *query);
@@ -424,11 +434,11 @@ static void app_typed(Shell *shell, int id, const char *typed, uint64_t subject)
 
 static void favorites_load(Shell *shell, const char *id) {
     StoreUi *store = &shell->store;
-    char name[80], directory[PATH_MAX], path[PATH_MAX];
+    char name[80], path[PATH_MAX];
     entries_free(&store->favorites);
     snprintf(store->favorites_of, sizeof(store->favorites_of), "%s", id);
     app_setting_name(id, "favorites", name, sizeof(name));
-    if (!settings_directory(directory, sizeof(directory), false) || snprintf(path, sizeof(path), "%s/%s", directory, name) >= (int)sizeof(path)) return;
+    if (!settings_place(name, path, sizeof(path), false)) return;
     char *data = live_read(path, 512 << 10, NULL), *rest = data;
     static AppEntry found[APP_FAVORITES];
     int count = 0;
@@ -456,7 +466,7 @@ static bool app_favorite(const Shell *shell, const char *app, const AppEntry *en
 static void app_favorite_toggle(Shell *shell, const char *app, const AppEntry *entry) {
     StoreUi *store = &shell->store;
     static AppEntry next[APP_FAVORITES];
-    char name[80], directory[PATH_MAX], path[PATH_MAX];
+    char name[80], path[PATH_MAX];
     if (strcmp(store->favorites_of, app) != 0) favorites_load(shell, app);
     int found = favorite_find(shell, app, entry), count = 0;
     for (int i = 0; i < store->favorites.count; ++i) if (i != found) next[count++] = store->favorites.entries[i];
@@ -477,7 +487,7 @@ static void app_favorite_toggle(Shell *shell, const char *app, const AppEntry *e
         }
     }
     app_setting_name(app, "favorites", name, sizeof(name));
-    bool ok = settings_directory(directory, sizeof(directory), true) && snprintf(path, sizeof(path), "%s/%s", directory, name) < (int)sizeof(path) && live_write(path, data, used);
+    bool ok = settings_place(name, path, sizeof(path), true) && live_write(path, data, used);
     free(data);
     /* The entry may be one of the old list, so it is copied before that goes. */
     if (ok) entries_copy(&store->favorites, next, count);
@@ -816,6 +826,7 @@ static int tile_choices(const Tile *tile, int choices[TILE_CHOICES]) {
     int count = 0;
     choices[count++] = TILE_MOVE;
     choices[count++] = TILE_OPEN;
+    if (profile_child) return count;
     if (tile->id[0] && tile->page == PAGE_APP) choices[count++] = TILE_SETTINGS;
     if (tile->id[0]) choices[count++] = TILE_REMOVE;
     return count;

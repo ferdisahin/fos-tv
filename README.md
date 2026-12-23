@@ -8,7 +8,7 @@ FOS TV is an experimental Linux TV operating system, starting with the Raspberry
 
 ## Where things stand
 
-The project is at version **0.9.11**, an early development milestone. The independent BusyBox-based system now boots on a Raspberry Pi 4 from microSD, with a native launcher and local media playback. The interface is available in Turkish, English, German and Chinese.
+The project is at version **0.9.12**, an early development milestone. The independent BusyBox-based system now boots on a Raspberry Pi 4 from microSD, with a native launcher and local media playback. The interface is available in Turkish, English, German and Chinese.
 
 Here is what I have running on the Pi so far.
 
@@ -35,6 +35,7 @@ Here is what I have running on the Pi so far.
 - Wi-Fi setup on the screen: nearby networks, passwords typed on an on-screen keyboard (with a row of Turkish and other letters for names and searches), saved networks and region.
 - Bluetooth setup for speakers, headphones, keyboards and remotes, with a choice of audio output.
 - Bluetooth remotes, such as those of Google TV and Android TV: the first start asks for the two pairing keys and connects the remote by itself. Later ones are added under *Settings > Bluetooth > Add a Remote*. Tried with the remote of a realme TV stick.
+- Up to six profiles, each with its own history, favourites and home screen. A child profile only shows the films, channels and apps that an adult allowed, and leaving it needs a PIN.
 - A dark and a light look, or both by the time of day. Films and their pages stay dark.
 - One search for everything: films and series, live TV channels, apps, settings and photo albums, typed with the remote, a keyboard or a phone.
 - Photos from USB drives and network folders as albums and as a slideshow. JPEG, PNG and the HEIC of iPhones are supported, WebP is not yet.
@@ -96,7 +97,7 @@ The headless display uses a shared framebuffer. The renderer and the remote disp
 
 ![Newly added films below the apps](docs/screenshots/fos-0.9.7-films.png)
 
-The pictures come from FOS TV on a Raspberry Pi 4. Those with films, radio and live TV are from version 0.9.7, with its older icons, and the page of apps is from 0.9.9. There are none of the search, the photos and FOS Cast yet. Only the pages for Wi-Fi, Bluetooth and the first setup were taken in its ARM64 build container with made-up networks and devices, so that no real ones are published.
+The pictures come from FOS TV on a Raspberry Pi 4. Those with films, radio and live TV are from version 0.9.7, with its older icons, and the page of apps is from 0.9.9. There are none of the search, the photos, the profiles and FOS Cast yet. Only the pages for Wi-Fi, Bluetooth and the first setup were taken in its ARM64 build container with made-up networks and devices, so that no real ones are published.
 
 The films are open films of the Blender Foundation under [CC BY](https://creativecommons.org/licenses/by/3.0/): *Sintel* (© Blender Foundation, [durian.blender.org](https://durian.blender.org)), *Big Buck Bunny* ([peach.blender.org](https://peach.blender.org)), *Elephants Dream* ([orange.blender.org](https://orange.blender.org)), *Tears of Steel* ([mango.blender.org](https://mango.blender.org)) and *Cosmos Laundromat* ([gooseberry.blender.org](https://gooseberry.blender.org)).
 
@@ -202,6 +203,14 @@ The result is kept in a hidden `.nfo` file and picture beside the video, so it i
 Subtitles inside the video (SRT, ASS) and files beside it (`Film.tr.srt`) are supported, including older Turkish encodings. So are the picture subtitles of Blu-ray discs (PGS). Those of DVDs (VobSub) are not shown.
 
 Shared folders are added under *Settings > Storage > Add Network Folder*, with the address of the computer, the folder and, if needed, a user name and password. The password is stored on the data partition, readable by the system only. SMB 2 or later is required.
+
+### Profiles and the child lock
+
+Profiles are added under *Settings > Profiles*. With more than one, FOS TV asks who is watching when it starts, and the round sign in the bar at the top switches later. What was watched before belongs to the first profile. Films, network folders, apps and their keys, and the data of the browser are shared by all.
+
+A child profile starts empty. In your own profile, hold OK on a film or series in the library (or press Menu), or use the button on its page; in live TV press right on a channel. Photos, music and each app are allowed in the settings. An app is not filtered inside, so allowing the browser opens the whole internet. All child profiles share one list. There are no settings, files or store in a child profile, and phones can still show their screen with FOS Cast.
+
+The PIN has four digits and is stored as a salted hash. It is asked for when going from a child to an adult, at the start and after the screen saver. If it is forgotten, put an empty file named `fos-pin-reset.txt` on a USB drive, plug it in and choose an adult profile. The lock keeps children out, not somebody who can take out the card.
 
 ### Apps
 

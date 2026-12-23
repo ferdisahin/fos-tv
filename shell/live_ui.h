@@ -15,6 +15,7 @@
 #define TV_ZAP_MS 350
 
 static int tv_section_count(const Shell *shell) {
+    if (profile_child) return TV_SECTION_LISTS; /* Neither the lists nor the names of all groups. */
     return TV_SECTION_GROUPS + (shell->tv.list ? shell->tv.list->group_count : 0);
 }
 
@@ -25,10 +26,15 @@ static bool tv_favorite(const Shell *shell, uint64_t key) {
     return false;
 }
 
+/* The first profile keeps them beside the lists. */
+static bool tv_favorites_path(char *path, size_t size) {
+    return settings_profile ? settings_place("favorites", path, size, true) : live_path(path, size, "favorites");
+}
+
 static void tv_favorites_load(Shell *shell) {
     char path[PATH_MAX];
     unsigned long long key;
-    FILE *file = live_path(path, sizeof(path), "favorites") ? fopen(path, "r") : NULL;
+    FILE *file = tv_favorites_path(path, sizeof(path)) ? fopen(path, "r") : NULL;
     shell->tv.favorite_count = 0;
     while (file && shell->tv.favorite_count < TV_FAVORITES && fscanf(file, "%llx", &key) == 1)
         shell->tv.favorites[shell->tv.favorite_count++] = key;
@@ -46,7 +52,7 @@ static void tv_favorite_toggle(Shell *shell, uint64_t key) {
     for (int i = 0; i < tv->favorite_count; ++i)
         length += snprintf(text + length, sizeof(text) - (size_t)length, "%016llx\n", (unsigned long long)tv->favorites[i]);
     char path[PATH_MAX];
-    if (!live_path(path, sizeof(path), "favorites") || !live_write(path, text, (size_t)length)) notice(shell, T("Favoriler kaydedilemedi."));
+    if (!tv_favorites_path(path, sizeof(path)) || !live_write(path, text, (size_t)length)) notice(shell, T("Favoriler kaydedilemedi."));
     else notice(shell, found >= 0 ? T("Favorilerden çıkarıldı.") : T("Favorilere eklendi."));
 }
 
@@ -78,7 +84,7 @@ static void tv_filter(Shell *shell, uint64_t keep) {
             if (wanted[0]) text_fold(channel->name, name, sizeof(name));
             match = wanted[0] && strstr(name, wanted);
         } else if (tv->section >= TV_SECTION_GROUPS) match = channel->group_index == tv->section - TV_SECTION_GROUPS;
-        if (!match) continue;
+        if (!match || (profile_child && !kids_channel(shell, channel->key))) continue;
         if (channel->key == keep) selected = tv->shown_count;
         tv->shown[tv->shown_count++] = i;
     }
@@ -266,6 +272,10 @@ static void tv_channel_row(Shell *shell, int channel, float y, bool covered) {
         art_icon(&shell->art, ICON_STAR, right - 18, y + 17, 18, covered ? ink : theme.amber, 1);
         right -= 32;
     }
+    if (kids_known(shell) && kids_channel(shell, item->key)) {
+        art_icon(&shell->art, ICON_KIDS, right - 19, y + 16, 20, covered ? ink : theme.amber, 1);
+        right -= 32;
+    }
     if (programme) {
         fill(shell->renderer, (int)right - 110, (int)y + 25, 110, 3, covered ? (SDL_Color){190, 190, 198, 255} : theme.track);
         fill(shell->renderer, (int)right - 110, (int)y + 25,
@@ -283,6 +293,7 @@ static void draw_tv(Shell *shell) {
     LiveUi *tv = &shell->tv;
     bool focused = shell->row > 0;
     int count = tv_section_count(shell), channels = tv->list ? tv->list->count : 0;
+    if (profile_child) for (int i = channels - 1; i >= 0; --i) channels -= !kids_channel(shell, tv->list->channels[i].key);
     text(shell, FONT_HERO, T("Canlı TV"), PAGE_X - 2, 132, 0, 0, theme.strong, 1);
     char value[160];
     snprintf(value, sizeof(value), tv->loading ? T("%d kanal · güncelleniyor…") : T("%d kanal"), channels);
@@ -313,7 +324,7 @@ static void draw_tv(Shell *shell) {
     text(shell, FONT_BODY, value, PAGE_RIGHT, 180, 1, 0, theme.muted, 1);
 
     if (!tv->shown_count) {
-        const char *title = T("Kanal yok"), *detail = T("Kanal eklemek için Kanal Listeleri bölümünü aç.");
+        const char *title = T("Kanal yok"), *detail = profile_child ? T("Bir yetişkin kendi profilinden izin verince burada görünür.") : T("Kanal eklemek için Kanal Listeleri bölümünü aç.");
         if (tv->section == TV_SECTION_LISTS) {
             title = T("Kanal listelerini yönet");
             detail = T("Adresle veya USB bellekten liste ekle, listeleri yenile. Açmak için Enter'a bas.");
@@ -521,6 +532,20 @@ static void tv_leave(Shell *shell) {
     shell->list_y = (Spring){list_target(shell), 0};
 }
 
+/* Go to all channels. Returns the place of one of them there, or -1 when a child may not see it. */
+static int tv_find(Shell *shell, int channel) {
+    LiveUi *tv = &shell->tv;
+    int section = tv->section, place = -1;
+    uint64_t keep = tv->shown_count ? tv->list->channels[tv->shown[tv->selected]].key : 0;
+    tv_section(shell, TV_SECTION_ALL);
+    for (int i = 0; i < tv->shown_count; ++i) if (tv->shown[i] == channel) place = i;
+    if (place < 0) {
+        tv_section(shell, section);
+        tv_filter(shell, keep);
+    }
+    return place;
+}
+
 static void tv_retry(Shell *shell, const char *message, bool refused) {
     LiveUi *tv = &shell->tv;
     static const int delays[] = {1, 2, 4, 8, 15};
@@ -544,10 +569,12 @@ static bool tv_tick(Shell *shell) {
             int position = -1;
             for (int i = 0; i < tv->shown_count; ++i) if (tv->shown[i] == number - 1) position = i;
             if (position < 0) {
-                /* The number belongs to another section. */
-                tv->section = TV_SECTION_ALL;
-                tv_section(shell, TV_SECTION_ALL);
-                position = number - 1;
+                /* The number belongs to another section, or to nothing that a child may see. */
+                position = tv_find(shell, number - 1);
+                if (position < 0) {
+                    notice(shell, T("Bu numarada kanal yok."));
+                    return true;
+                }
             }
             tv_switch(shell, position, 0);
         } else notice(shell, T("Bu numarada kanal yok."));
@@ -733,7 +760,7 @@ static void tv_accept(Shell *shell, const Dialog *done) {
                 }
                 if (now) dialog->active = 0;
                 if (!dialog->count) dialog_option(dialog, T("Pencereyi Kapat"));
-            }
+            } else if (choice == 2 && done->count == 4) kids_turn(shell, false, done->subject);
             break;
         case SET_LIVE_LISTS:
             count = done->number;
@@ -852,6 +879,7 @@ static bool handle_tv(Shell *shell, SDL_Keycode key) {
             dialog->subject = channel->key;
             dialog_option(dialog, tv_favorite(shell, channel->key) ? T("Favorilerden Çıkar") : T("Favorilere Ekle"));
             dialog_option(dialog, T("Yayın Akışı"));
+            if (kids_known(shell)) dialog_option(dialog, kids_channel(shell, channel->key) ? T("Çocuğa Kapat") : T("Çocuğa Aç"));
             dialog_option(dialog, T("Vazgeç"));
         } else return false;
     }

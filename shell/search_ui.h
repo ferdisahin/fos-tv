@@ -142,6 +142,7 @@ static void find_channels(Shell *shell, const char *wanted) {
     int64_t now = (int64_t)time(NULL);
     find->channel_count = 0;
     for (int i = 0; tv->list && i < tv->list->count; ++i) {
+        if (profile_child && !kids_channel(shell, tv->list->channels[i].key)) continue;
         find_fold(tv->list->channels[i].name, name, sizeof(name));
         int score = find_score(name, wanted);
         /* What is on now counts too. */
@@ -180,12 +181,12 @@ static void find_places(Shell *shell, const char *wanted) {
         const AppFacts *app = tile->id[0] ? app_find(&store->installed, tile->id) : NULL;
         find_place_add(find, tile, FIND_TILE, 0, find_place_score(app ? tile->name : T(tile->name), app ? app->summary : "", wanted));
     }
-    for (int i = 0; i < SETTINGS_COUNT; ++i) {
+    for (int i = 0; !profile_child && i < SETTINGS_COUNT; ++i) {
         Tile tile = {.icon = settings_icons[i], .top = {150, 152, 162, 255}, .bottom = {104, 106, 118, 255}, .page = PAGE_SETTINGS};
         SDL_strlcpy(tile.name, settings_tabs[i], sizeof(tile.name));
         find_place_add(find, &tile, FIND_SETTING, i, find_place_score(T(settings_tabs[i]), T(settings_about[i]), wanted));
     }
-    for (int i = 0; i < store->offered.count; ++i) {
+    for (int i = 0; !profile_child && i < store->offered.count; ++i) {
         const AppFacts *app = &store->offered.items[i];
         if (app_find(&store->installed, app->id)) continue;
         Tile tile = {.icon = app->icon, .top = app->top, .bottom = app->bottom, .page = PAGE_APPS, .logo = app->logo};
@@ -193,7 +194,7 @@ static void find_places(Shell *shell, const char *wanted) {
         SDL_strlcpy(tile.name, app->name, sizeof(tile.name));
         find_place_add(find, &tile, FIND_OFFER, 0, find_place_score(app->name, app->summary, wanted));
     }
-    const Gallery *photos = shell->photo.data;
+    const Gallery *photos = profile_child && !kids_place(shell, &(Tile){.page = PAGE_PHOTOS}) ? NULL : shell->photo.data;
     for (int i = 0; photos && i < photos->album_count; ++i) {
         Tile tile = {.icon = ICON_PHOTO, .top = {92, 206, 112, 255}, .bottom = {38, 158, 82, 255}, .page = PAGE_PHOTOS};
         char name[256];
@@ -330,7 +331,7 @@ static bool find_erase(Shell *shell) {
 
 /* True while letters go into the field. */
 static bool find_typing(const Shell *shell) {
-    return shell->page == PAGE_SEARCH && !shell->dialog.kind && !shell->player.active && !shell->setup && !shell->web.open && !shell->cast.open &&
+    return shell->page == PAGE_SEARCH && !shell->dialog.kind && !shell->who.open && !shell->player.active && !shell->setup && !shell->web.open && !shell->cast.open &&
            !shell->listen.open && !shell->photo.open && !shell->saver;
 }
 
@@ -390,8 +391,8 @@ static bool find_enter(Shell *shell) {
         else if (row->first == SHELF_CHANNELS) {
             /* Up and down then go through all channels, not only through what was found. */
             int channel = find->channels[column].index;
-            tv_section(shell, TV_SECTION_ALL);
-            if (channel < shell->tv.shown_count) tv_play(shell, channel);
+            channel = tv_find(shell, channel);
+            if (channel >= 0) tv_play(shell, channel);
         } else if (row->first == SHELF_PLACES) {
             const FindPlace place = find->places[column];
             if (place.kind == FIND_SETTING) {

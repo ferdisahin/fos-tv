@@ -284,6 +284,7 @@ static bool photo_key(Shell *shell, SDL_Keycode key) {
 
 static void photo_saver_start(Shell *shell) {
     PhotoUi *photo = &shell->photo;
+    if (profile_child && !kids_place(shell, &(Tile){.page = PAGE_PHOTOS})) return;
     if (shell->options.saver_look != SAVER_PHOTOS || !photo->data || !photo->data->count || shell->player.active) return;
     photo->kept = photo->open ? photo->wanted >= 0 ? photo->wanted : photo->at : -1;
     photo->saving = true;

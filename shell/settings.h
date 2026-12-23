@@ -18,6 +18,7 @@ enum {
     SET_NOTHING, SET_WIFI, SET_NETWORK, SET_COUNTRY, SET_BLUETOOTH, SET_REMOTE, SET_DEVICE, SET_VOLUME, SET_MUTE, SET_OUTPUT,
     SET_SAVER, SET_SAVER_LOOK, SET_THEME, SET_BACKDROP, SET_PERFORMANCE, SET_NAME, SET_ZONE, SET_CLOCK, SET_RESUME, SET_CLEAR_HISTORY, SET_CAST, SET_PHONE,
     SET_CLEAR_PICTURES, SET_RESET, SET_SLEEP, SET_POWEROFF, SET_RESTART, SET_SECRET, SET_PAIRING, SET_LANGUAGE, SET_SETUP, SET_SETUP_NEXT,
+    SET_PROFILE, SET_PROFILE_ADD, SET_PROFILE_NAME, SET_PROFILE_REMOVE, SET_PIN, SET_KIDS_PLACE,
     SET_LIVE_SEARCH, SET_LIVE_CHANNEL, SET_LIVE_VIEW, SET_LIVE_LISTS, SET_LIVE_SOURCE, SET_LIVE_FILE, SET_LIVE_ADDRESS, SET_LIVE_GUIDE,
     SET_FILM_SEARCH, SET_FILM_NAME, SET_SHARE_ADDRESS, SET_SHARE_FOLDER, SET_SHARE_USER, SET_SHARE_PASSWORD, SET_SHARE, SET_SHARE_FORM, SET_WEB, SET_SOUNDS, SET_MATCH,
     SET_APP_INSTALL, SET_APP_OPEN, SET_APP_ON, SET_APP_FIELD, SET_APP_REMOVE, SET_APP_SEARCH, SET_TILE_MENU, SET_TILE_REMOVE, SET_SUBTITLE_WAIT, SET_SUBTITLE_PICK,
@@ -26,14 +27,14 @@ enum {
 };
 
 static const char *preferences[] = {"Otomatik", "Hafif", "Standart"};
-static const char *settings_tabs[SETTINGS_COUNT] = {"Ağ", "Bluetooth", "Ses", "Görüntü", "Genel", "Depolama", "Sistem", "Güç"};
+static const char *settings_tabs[SETTINGS_COUNT] = {"Ağ", "Bluetooth", "Ses", "Görüntü", "Genel", "Profiller", "Depolama", "Sistem", "Güç"};
 static const Icon settings_icons[SETTINGS_COUNT] = {
-    ICON_WIFI, ICON_BLUETOOTH, ICON_SPEAKER, ICON_DISPLAY, ICON_GEAR, ICON_DISK, ICON_CHIP, ICON_POWER
+    ICON_WIFI, ICON_BLUETOOTH, ICON_SPEAKER, ICON_DISPLAY, ICON_GEAR, ICON_PERSON, ICON_DISK, ICON_CHIP, ICON_POWER
 };
 
 static const char *settings_about[SETTINGS_COUNT] = {
     "Wi-Fi, kablolu ağ ve bağlantı bilgileri", "Kumanda, kulaklık, hoparlör ve klavye", "Ses düzeyi, ses çıkışı ve tuş sesleri",
-    "Görüntü modu, ekran koruyucu ve arka plan", "Dil, saat, cihaz adı ve izleme", "Boş alan ve ağ klasörleri", "Sürüm, güncelleme ve cihaz bilgileri",
+    "Görüntü modu, ekran koruyucu ve arka plan", "Dil, saat, cihaz adı ve izleme", "Kim izliyor, çocuk kilidi ve PIN", "Boş alan ve ağ klasörleri", "Sürüm, güncelleme ve cihaz bilgileri",
     "Uyku zamanlayıcısı, yeniden başlatma ve kapatma"
 };
 
@@ -455,7 +456,7 @@ static int side_width(const Shell *shell) {
 
 static void settings_build(Shell *shell) {
     static void (*const builders[SETTINGS_COUNT])(Shell *) = {
-        build_network, build_bluetooth, build_sound, build_display, build_general, build_storage, build_system, build_power
+        build_network, build_bluetooth, build_sound, build_display, build_general, build_profiles, build_storage, build_system, build_power
     };
     Item selected = {0};
     if (shell->item < shell->item_count) selected = shell->items[shell->item];
@@ -534,7 +535,7 @@ static void draw_item(Shell *shell, const Item *item, float y, bool focused) {
     SDL_Color color = focused ? ink : theme.strong, quiet = focused ? quiet_ink : theme.soft;
     float middle = y + ITEM_H / 2.0f, right = side_x + side_w - 22;
     /* Only what differs from row to row needs an icon in the settings: the strength of a network, the kind of a device. */
-    bool marked = !plain || item->id == SET_NETWORK || item->id == SET_DEVICE || item->id == SET_SHARE;
+    bool marked = !plain || item->id == SET_NETWORK || item->id == SET_DEVICE || item->id == SET_PROFILE || item->id == SET_SHARE;
     const int left = side_x + (marked ? 62 : 22), room = SDL_min(420, side_w / 2);
     if (marked) art_icon(&shell->art, item->icon, side_x + 20, y + 15, 24, item->on && item->kind == ITEM_ACTION && !focused ? theme.amber : color, 1);
     if (item->kind == ITEM_TOGGLE) {
@@ -723,6 +724,10 @@ static void draw_dialog(Shell *shell) {
             text(shell, FONT_BODY, keyboard_action(dialog, i), kx + 70, ky + 27, 0.5f, 0,
                  current ? ink : i == 5 ? (complete ? theme.amber : theme.muted) : theme.strong, 1);
         }
+        return;
+    }
+    if (dialog->kind == DIALOG_PIN) {
+        draw_pin(shell);
         return;
     }
     if (dialog->kind == DIALOG_FORM) {
@@ -936,6 +941,10 @@ static void item_activate(Shell *shell, const Item *item) {
             dialog->active = SDL_AtomicGet(&language_now);
             dialog_select(dialog, dialog->active);
             break;
+        case SET_PROFILE:
+        case SET_PROFILE_ADD:
+        case SET_PIN:
+        case SET_KIDS_PLACE: profile_activate(shell, item); break;
         case SET_SETUP: setup_open(shell, SETUP_LANGUAGE); break;
         case SET_SETUP_NEXT: setup_next(shell); break;
         case SET_RESUME:
@@ -1004,11 +1013,10 @@ static void item_activate(Shell *shell, const Item *item) {
 static void settings_reset(Shell *shell) {
     static const char *names[] = {"performance", "volume", "screensaver", "saver_look", "theme", "backdrop", "clock12", "resume_row", "zone", "device_name", "audio_output",
                                   "film_web", "key_sounds", "cast_always", "phone", "match_rate", "screen_margin", "display_mode", "sound_language", "subtitle_language", "subtitle_size", "home_order", "searches"};
-    char directory[PATH_MAX], path[PATH_MAX];
+    char path[PATH_MAX];
     phone_forget(shell);
-    if (!settings_directory(directory, sizeof(directory), false)) return;
     for (int i = 0; i < COUNT_OF(names); ++i)
-        if (snprintf(path, sizeof(path), "%s/%s", directory, names[i]) < (int)sizeof(path)) unlink(path);
+        if (settings_place(names[i], path, sizeof(path), false)) unlink(path);
     SDL_setenv("TZ", "", 1);
     unsetenv("TZ");
     tzset();
@@ -1048,6 +1056,9 @@ static void dialog_accept(Shell *shell) {
             else if (strcmp(name, T("Ağı Unut")) == 0) wifi_request(&shell->wifi, WIFI_FORGET, &done.network, NULL);
             break;
         case SET_PHONE: phone_choice(shell, choice); break;
+        case SET_PROFILE:
+        case SET_PROFILE_ADD:
+        case SET_PROFILE_REMOVE: profile_accept(shell, &done); break;
         case SET_COUNTRY: wifi_request(&shell->wifi, WIFI_COUNTRY, NULL, countries[choice].code); break;
         case SET_DEVICE:
             if (choice == 0) bluetooth_request(&shell->bluetooth, done.device.connected ? BLUETOOTH_DISCONNECT : BLUETOOTH_CONNECT, &done.device, NULL);
@@ -1155,6 +1166,12 @@ static void keyboard_accept(Shell *shell) {
         memset(typed, 0, sizeof(typed));
         return;
     }
+    if (dialog->id == SET_PROFILE_NAME) {
+        Dialog done = *dialog;
+        dialog_close(shell);
+        profile_typed(shell, done.number, done.input);
+        return;
+    }
     if (dialog->id == SET_SECRET) {
         wifi_request(&shell->wifi, WIFI_JOIN, &dialog->network, dialog->input);
     } else if (dialog->id == SET_PAIRING) {
@@ -1236,6 +1253,7 @@ static bool dialog_key(Shell *shell, SDL_Keycode key) {
         return true;
     }
     if (dialog->kind == DIALOG_KEYBOARD) return keyboard_key(shell, key);
+    if (dialog->kind == DIALOG_PIN) return pin_key(shell, key);
     if (key == SDLK_UP && dialog->selected > 0) dialog_select(dialog, dialog->selected - 1);
     else if (key == SDLK_DOWN && dialog->selected + 1 < dialog->count) dialog_select(dialog, dialog->selected + 1);
     else if (is_enter(key)) dialog_accept(shell);

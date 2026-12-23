@@ -29,12 +29,12 @@
 #define HERO_SCENE_MS 700.0f
 #define FILE_STEP 59
 
-/* The bar at the top. The last one is only there while something plays. */
-enum { TAB_SEARCH, TAB_HOME, TAB_TV, TAB_LIBRARY, TAB_SETTINGS, TAB_LISTEN, TAB_COUNT = TAB_LISTEN };
+/* The bar at the top. The profile is only there when there are several, and the last one while something plays. */
+enum { TAB_SEARCH, TAB_HOME, TAB_TV, TAB_LIBRARY, TAB_SETTINGS, TAB_PROFILE, TAB_LISTEN, TAB_COUNT = TAB_PROFILE };
 
-static const struct { const char *name; Icon icon; int page; } tabs[TAB_COUNT + 1] = {
+static const struct { const char *name; Icon icon; int page; } tabs[TAB_LISTEN + 1] = {
     {"Ara", ICON_SEARCH, PAGE_SEARCH}, {"Ana Sayfa", ICON_HOME, PAGE_HOME}, {"Canlı TV", ICON_TV, PAGE_TV},
-    {"Kitaplık", ICON_FILM, PAGE_FILMS}, {"Ayarlar", ICON_GEAR, PAGE_SETTINGS}, {"Şimdi Çalıyor", ICON_NOTE, -1},
+    {"Kitaplık", ICON_FILM, PAGE_FILMS}, {"Ayarlar", ICON_GEAR, PAGE_SETTINGS}, {"Profiller", ICON_PERSON, -1}, {"Şimdi Çalıyor", ICON_NOTE, -1},
 };
 
 /* The tab that a page belongs to. */
@@ -42,6 +42,29 @@ static int tab_of(int page) {
     return page == PAGE_SEARCH ? TAB_SEARCH : page == PAGE_TV ? TAB_TV : page == PAGE_SETTINGS ? TAB_SETTINGS : page == PAGE_FILMS || page == PAGE_MUSIC || page == PAGE_FILES || page == PAGE_PHOTOS ? TAB_LIBRARY : TAB_HOME;
 }
 
+static bool listening(const Shell *shell);
+
+/* Children do not get the settings. */
+static bool nav_shown(const Shell *shell, int tab) {
+    return tab == TAB_SETTINGS ? !profile_child : tab == TAB_PROFILE ? shell->who.all.count > 1 : tab == TAB_LISTEN ? listening(shell) : true;
+}
+
+/* The tab at a place in the bar. Those up to the settings always have their own number as place. */
+static int nav_tab(const Shell *shell, int column) {
+    for (int tab = 0; tab <= TAB_LISTEN; ++tab) if (nav_shown(shell, tab) && column-- == 0) return tab;
+    return TAB_HOME;
+}
+
+static int nav_count(const Shell *shell) {
+    int count = 0;
+    for (int tab = 0; tab <= TAB_LISTEN; ++tab) count += nav_shown(shell, tab);
+    return count;
+}
+
+static bool kids_known(const Shell *shell);
+static bool kids_film(const Shell *shell, uint64_t key);
+static void draw_avatar(Shell *shell, const Profile *profile, float x, float y, int size, float grow, float alpha);
+static const Profile *profile_now(const Shell *shell);
 static void draw_settings(Shell *shell);
 static void settings_build(Shell *shell);
 static void film_layout(Shell *shell);
@@ -225,11 +248,11 @@ static bool is_library_page(int page) {
 
 static void layout(Shell *shell) {
     shell->row_count = 0;
-    add_row(shell, ROW_NAV, TAB_COUNT + listening(shell), 20, 42, 0);
+    add_row(shell, ROW_NAV, nav_count(shell), 20, 42, 0);
     int films = shell->film.recent_count;
     switch (shell->page) {
         case PAGE_HOME: {
-            add_row(shell, ROW_HERO, 2, HERO_BUTTONS, ACTION_H, 0);
+            add_row(shell, ROW_HERO, profile_child && !films ? 1 : 2, HERO_BUTTONS, ACTION_H, 0);
             int y = TILE_TOP;
             for (int first = 0; first < shell->store.tile_count; first += TILE_COLUMNS) {
                 add_row(shell, ROW_TILES, SDL_min(shell->store.tile_count - first, TILE_COLUMNS), y, TILE_H, first);
@@ -290,23 +313,23 @@ static float slide_target(const Shell *shell, RowKind kind) {
 
 /* Search and the pages are in the middle, the settings beside the clock. */
 static void nav_place(Shell *shell, int index, float *x, float *width) {
-    float widths[TAB_COUNT + 1], total = 0;
+    float widths[TAB_LISTEN + 1], total = 0;
     char clock[32];
     for (int i = TAB_HOME; i <= TAB_LIBRARY; ++i) widths[i] = text_width(shell, FONT_HEAD, T(tabs[i].name)) + 44;
-    widths[TAB_SEARCH] = widths[TAB_SETTINGS] = widths[TAB_LISTEN] = 42;
+    widths[TAB_SEARCH] = widths[TAB_SETTINGS] = widths[TAB_PROFILE] = widths[TAB_LISTEN] = 42;
     for (int i = 0; i <= TAB_LIBRARY; ++i) total += widths[i] + 8;
     *x = (UI_WIDTH - total) / 2;
     if (index > TAB_LIBRARY) {
         clock_text(shell, clock, sizeof(clock));
         *x = PAGE_RIGHT - text_width(shell, FONT_CLOCK, clock) - 58;
-        if (index == TAB_SETTINGS && listening(shell)) *x -= 48;
+        for (int i = index + 1; i <= TAB_LISTEN; ++i) if (nav_shown(shell, i)) *x -= 48;
     } else for (int i = 0; i < index; ++i) *x += widths[i] + 8;
     *width = widths[index];
 }
 
 /* What is always dark: a film, the browser, the first setup and the page of a film. */
 static bool page_light(const Shell *shell) {
-    return shell->light && !shell->saver && !shell->player.active && !shell->setup && !shell->web.open && !shell->cast.width && !shell->photo.open &&
+    return shell->light && !shell->saver && !shell->who.open && !shell->player.active && !shell->setup && !shell->web.open && !shell->cast.width && !shell->photo.open &&
            !(shell->page == PAGE_FILMS && shell->film.open && !shell->listen.open);
 }
 
@@ -360,7 +383,7 @@ static float tv_section_target(const Shell *shell) {
 /* Advance all motion by one frame, or jump to the end when animations are off. */
 static void motion_step(Shell *shell, bool jump) {
     float nav_x, nav_w;
-    nav_place(shell, shell->row == 0 ? shell->columns[0] : tab_of(shell->page), &nav_x, &nav_w);
+    nav_place(shell, shell->row == 0 ? nav_tab(shell, shell->columns[0]) : tab_of(shell->page), &nav_x, &nav_w);
     struct { Spring *spring; float target; float rest; } moves[] = {
         {&shell->nav_x, nav_x, 0.2f}, {&shell->nav_w, nav_w, 0.2f},
         {&shell->scroll, scroll_target(shell), 0.2f}, {&shell->dim, dim_target(shell), 0.004f},
@@ -596,7 +619,7 @@ static void draw_nav(Shell *shell) {
         return;
     }
     draw_brand(shell, x, 41, 32, alpha);
-    int here = tab_of(shell->page), count = TAB_COUNT + listening(shell), current = shell->row == 0 ? shell->columns[0] : here;
+    int here = tab_of(shell->page), current = shell->row == 0 ? nav_tab(shell, shell->columns[0]) : here;
     if (focus > 0.01f) {
         /* Stretch the pill while it slides, so only one sprite per tab is needed. */
         nav_place(shell, current, &x, &width);
@@ -610,10 +633,15 @@ static void draw_nav(Shell *shell) {
         key.bottom = bright_bottom;
         art_draw(art, &key, shell->nav_x.value, 20, shell->nav_w.value, 42, focus);
     }
-    for (int i = 0; i < count; ++i) {
+    for (int i = 0; i <= TAB_LISTEN; ++i) {
+        if (!nav_shown(shell, i)) continue;
         nav_place(shell, i, &x, &width);
         bool covered = focus > 0.5f && i == current;
         SDL_Color color = covered ? ink : i == here ? theme.strong : i == TAB_LISTEN ? theme.amber : theme.soft;
+        if (i == TAB_PROFILE) {
+            draw_avatar(shell, profile_now(shell), x + 6, 26, 30, 0, alpha);
+            continue;
+        }
         if (i == TAB_SEARCH || i > TAB_LIBRARY) {
             art_icon(art, tabs[i].icon, x + 10, 30, 22, color, alpha);
             continue;
@@ -621,7 +649,7 @@ static void draw_nav(Shell *shell) {
         text(shell, FONT_HEAD, T(tabs[i].name), x + width / 2, 41, 0.5f, 0, color, alpha);
         if (i == here && !covered && alpha > 0.9f) fill(shell->renderer, (int)x + 22, 60, (int)width - 44, 3, theme.strong);
     }
-    nav_place(shell, TAB_SETTINGS, &x, &width);
+    nav_place(shell, nav_shown(shell, TAB_SETTINGS) ? TAB_SETTINGS : TAB_PROFILE, &x, &width);
     x -= 14;
     if (shell->muted || shell->volume < 100) {
         if (shell->muted) snprintf(value, sizeof(value), T("Sessiz"));
@@ -686,6 +714,12 @@ static void draw_hero(Shell *shell, int row, float alpha) {
         first_icon = ICON_FOLDER;
         second = T("Ayarlar");
         second_icon = ICON_GEAR;
+        if (profile_child) {
+            snprintf(detail, sizeof(detail), T("Buradaki filmleri bir yetişkin seçer."));
+            first = T("Profil Değiştir");
+            first_icon = ICON_PERSON;
+            second = NULL;
+        }
     }
     text(shell, FONT_SMALL, eyebrow, PAGE_X + 3, y + 118, 0, 0, theme.soft, alpha);
     bool large = text_width(shell, FONT_HERO, title) <= 660;
@@ -717,7 +751,7 @@ static void draw_scenic(Shell *shell) {
             const Row *row = &shell->rows[r];
             float y = row->y - shell->scroll.value;
             if (row->kind == ROW_HERO) {
-                theme_use(false); /* Over the picture. */
+                if (!films_page || shell->dim.value < 0.4f) theme_use(false); /* Over the picture, until that goes pale. */
                 if (!films_page && shell->film.slide_count) draw_slides(shell, r, hero);
                 else draw_hero(shell, r, hero);
                 theme_use(page_light(shell));
@@ -751,9 +785,9 @@ static void draw_scenic(Shell *shell) {
                 SDL_Color color = focus > 0.5f ? ink : theme.strong;
                 panel(shell, PAGE_X, y, PAGE_W, WIDE_H, 18, focus, 0.008f, 1);
                 art_icon(&shell->art, ICON_DISK, PAGE_X + 32, y + 33, 40, color, 1);
-                text(shell, FONT_HEAD, shell->film.ready ? T("USB belleğini tak, filmlerin burada görünsün") :
+                text(shell, FONT_HEAD, shell->film.ready ? profile_child ? T("Henüz izin verilen film yok") : T("USB belleğini tak, filmlerin burada görünsün") :
                      T("Medya taranıyor"), PAGE_X + 100, y + 40, 0, 0, color, 1);
-                text(shell, FONT_SMALL, T("Eklediğin videolar küçük resimleriyle otomatik olarak listelenir."),
+                text(shell, FONT_SMALL, profile_child ? T("Bir yetişkin kendi profilinden izin verince burada görünür.") : T("Eklediğin videolar küçük resimleriyle otomatik olarak listelenir."),
                      PAGE_X + 100, y + 68, 0, 0, focus > 0.5f ? quiet_ink : theme.muted, 1);
             } else {
                 const FilmUi *film = &shell->film;

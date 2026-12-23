@@ -38,7 +38,7 @@ typedef enum {
     ICON_RESTART, ICON_GLOBE, ICON_DISPLAY, ICON_GAUGE, ICON_CHIP, ICON_CLOCK, ICON_CHEVRON, ICON_DISK,
     ICON_HEAT, ICON_BOLT, ICON_FILE, ICON_LEAF, ICON_WIFI, ICON_WIFI_FAIR, ICON_WIFI_WEAK, ICON_BLUETOOTH,
     ICON_SPEAKER, ICON_LOCK, ICON_CHECK, ICON_KEYBOARD, ICON_MOON, ICON_STAR, ICON_SEARCH, ICON_LIST,
-    ICON_RADIO, ICON_PAUSE, ICON_NEXT, ICON_PREVIOUS, ICON_STORE, ICON_DOWNLOAD, ICON_TRASH, ICON_BACK, ICON_CAST, ICON_PHOTO
+    ICON_RADIO, ICON_PAUSE, ICON_NEXT, ICON_PREVIOUS, ICON_STORE, ICON_DOWNLOAD, ICON_TRASH, ICON_BACK, ICON_CAST, ICON_PHOTO, ICON_PERSON, ICON_KIDS
 } Icon;
 
 typedef enum { SPRITE_PANEL, SPRITE_RING, SPRITE_GLOW, SPRITE_ICON, SPRITE_GLYPH } SpriteKind;
@@ -267,6 +267,14 @@ static float sd_icon(int icon, float x, float y) {
             d = fminf(sd_line(x, y, -16, -12, 16, -12), PATH(x, y, -6, -12, -5, -18, 5, -18, 6, -12));
             d = fminf(d, PATH(x, y, -12, -12, -10, 18, 10, 18, 12, -12));
             return fminf(d, fminf(sd_line(x, y, -3.5f, -4, -3, 10), sd_line(x, y, 3.5f, -4, 3, 10))) - s;
+        case ICON_PERSON:
+            /* A head above shoulders. */
+            d = fabsf(sd_circle(x, y + 9, 8.5f));
+            return fminf(d, fmaxf(fabsf(hypotf(x * 0.92f, y - 20) - 15.5f), y - 18)) - s;
+        case ICON_KIDS:
+            /* A smile. */
+            d = fminf(fabsf(r - 19), sd_arc(y - 1, x, 10, 1.05f)) - s;
+            return fminf(d, sd_circle(fabsf(x) - 7, y + 5, 2.6f));
         case ICON_MOON:
             return fabsf(fmaxf(r - 18, 15 - hypotf(x - 9, y + 7))) - s;
         default:

@@ -65,6 +65,10 @@ static int glyph_layers(int icon, float x, float y, GlyphLayer *layer) {
             LAYER(d, 1, 0.96f);
             break;
         }
+        case ICON_PERSON:
+            LAYER(fmaxf(hypotf(x * 0.86f, y - 22) - 18, y - 21), 0.72f, 0.5f);
+            LAYER(sd_circle(x, y + 9, 10.5f), 1, 0.9f);
+            break;
         case ICON_PHOTO: {
             /* A sun and two mountains in front of a frame. */
             float frame = sd_box(x, y, 23, 18.5f, 6);
