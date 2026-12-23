@@ -540,6 +540,7 @@ static bool draw_photo_saver(Shell *shell) {
     static const SDL_Color shadow = {0, 0, 0, 255};
     for (int i = 0; i < 4; ++i) text(shell, FONT_HERO, clock, x + (i & 1 ? 2 : -1), 652 + (i & 2 ? 3 : 0), anchor, 0, shadow, 0.28f * alpha);
     text(shell, FONT_HERO, clock, x, 652, anchor, 0, white, 0.95f * alpha);
+    draw_weather_line(shell, x, 598, anchor, white, true, 0.95f * alpha);
     return true;
 }
 

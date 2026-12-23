@@ -397,9 +397,10 @@ static void web_word(Shell *shell, char *text) {
     } else if (IS("url")) {
         if (live_web(value)) SDL_strlcpy(web->url, value, sizeof(web->url));
     } else if (IS("load")) web->load = SDL_clamp(atoi(value), 0, 100);
+    else if (IS("busy")) web->busy = value[0] == '1'; /* The page has not answered a key yet. */
     else if (IS("page")) {
         web->failed[0] = '\0';
-        web->grown = web->full = web->fresh = false;
+        web->grown = web->full = web->fresh = web->busy = false;
         web->bar_until = SDL_GetTicks64() + 2500;
         screen_do_number(&web->screen, "zoom", web->zoom);
     } else if (IS("state")) {
@@ -763,11 +764,11 @@ static void draw_web(Shell *shell) {
         fill(shell->renderer, 0, 0, UI_WIDTH, 4, (SDL_Color){0, 0, 0, 90});
         fill(shell->renderer, 0, 0, UI_WIDTH * SDL_max(web->load, 5) / 100, 4, theme.amber);
     }
-    if (!empty && (web->load < 100 || SDL_GetTicks64() < web->bar_until)) {
+    if (!empty && (web->busy || web->load < 100 || SDL_GetTicks64() < web->bar_until)) {
         static const SDL_Color glass = {20, 20, 26, 232};
         char host[100], label[180];
         web_host(web->url, host, sizeof(host));
-        snprintf(label, sizeof(label), "%s", host);
+        snprintf(label, sizeof(label), "%s", web->busy ? T("Sayfa meşgul, bekleniyor…") : host);
         int width = SDL_min((int)text_width(shell, FONT_SMALL, label), 460) + 74;
         float x = (UI_WIDTH - (float)width) / 2;
         art_shape(&shell->art, SPRITE_PANEL, x, 18, width, 40, 20, glass, glass, 0, 1);

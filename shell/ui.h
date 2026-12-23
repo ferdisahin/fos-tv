@@ -98,6 +98,9 @@ static void draw_slides(Shell *shell, int row, float alpha);
 static void draw_tv(Shell *shell);
 static void draw_live(Shell *shell);
 static void time_text(const Shell *shell, time_t moment, char *value, size_t size);
+static float draw_weather(Shell *shell, float x, float middle, SDL_Color color, float alpha);
+static float weather_width(Shell *shell);
+static void draw_weather_line(Shell *shell, float x, float middle, float anchor, SDL_Color color, bool shadow, float alpha);
 
 static void fill(SDL_Renderer *renderer, int x, int y, int w, int h, SDL_Color color) {
     SDL_Rect area = {x, y, w, h};
@@ -593,7 +596,9 @@ static void draw_corner(Shell *shell, float alpha) {
     const char *warning = offline(shell) ? T("Ağ yok") : shell->muted ? T("Sessiz") : "";
     bool music = listening(shell);
     float clock = text_width(shell, FONT_HEAD, value), extra = warning[0] ? text_width(shell, FONT_SMALL, warning) + 14 : 0;
-    int width = (int)(clock + extra) + 62 + (music ? 32 : 0);
+    float sky = weather_width(shell);
+    if (sky > 0) sky += 16;
+    int width = (int)(clock + extra + sky) + 62 + (music ? 32 : 0);
     float x = PAGE_RIGHT - (float)width;
     art_shape(&shell->art, SPRITE_PANEL, x, 28, width, 40, 20, glass, glass, 0, alpha);
     x += 18;
@@ -602,7 +607,8 @@ static void draw_corner(Shell *shell, float alpha) {
         x += 32;
     }
     text(shell, FONT_SMALL, warning, x, 48, 0, 0, shell->muted && !offline(shell) ? theme.soft : theme.amber, alpha);
-    text(shell, FONT_HEAD, value, x + extra, 48, 0, 0, theme.strong, alpha);
+    if (sky > 0) draw_weather(shell, x + extra + sky - 16, 48, theme.strong, alpha);
+    text(shell, FONT_HEAD, value, x + extra + sky, 48, 0, 0, theme.strong, alpha);
     draw_brand(shell, PAGE_RIGHT - 34, 48, 26, alpha);
 }
 

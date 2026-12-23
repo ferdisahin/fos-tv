@@ -8,7 +8,7 @@ FOS TV is an experimental Linux TV operating system, starting with the Raspberry
 
 ## Where things stand
 
-The project is at version **0.9.13**, an early development milestone. The independent BusyBox-based system now boots on a Raspberry Pi 4 from microSD, with a native launcher and local media playback. The interface is available in Turkish, English, German and Chinese.
+The project is at version **0.9.14**, an early development milestone. The independent BusyBox-based system now boots on a Raspberry Pi 4 from microSD, with a native launcher and local media playback. The interface is available in Turkish, English, German and Chinese.
 
 Here is what I have running on the Pi so far.
 
@@ -40,8 +40,10 @@ Here is what I have running on the Pi so far.
 - A dark and a light look, or both by the time of day. Films and their pages stay dark.
 - One search for everything: films and series, live TV channels, apps, settings and photo albums, typed with the remote, a keyboard or a phone.
 - Photos from USB drives and network folders as albums and as a slideshow. JPEG, PNG and the HEIC of iPhones are supported, WebP is not yet.
+- The weather beside the clock and on the screen saver, from [Open-Meteo](https://open-meteo.com) ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). The town is estimated from the address of the internet connection with [GeoJS](https://www.geojs.io), or chosen under *Settings > General > Weather*. The place is rounded to about a kilometre before it is sent. Switched off, neither service is asked.
 - A screen saver that moves slowly through your photos, or shows a clock, a sleep timer, time zones, a device name and a settings reset.
 - Automatic, light, and standard performance modes with persistent settings.
+- An *About* page in the settings with the source code, the open-source software inside, and whose data is shown.
 - Real system, memory, temperature, network, and storage information.
 - A local file browser and video playback with pause and seek controls.
 - A native remote display that sends frames directly from FOS over VNC through an SSH tunnel. With a TV connected it shows a copy of the TV.
@@ -239,7 +241,9 @@ The picture leaves the Pi at 1080 lines, so a 4K film is scaled down. Turn on *S
 
 ### Live TV
 
-FOS starts with a small list of public test channels, so there is something to watch right away. Add your own M3U lists under *Canlı TV > Kanal Listeleri*, by address or from a USB drive, and remove the test list there if you do not need it. FOS provides no channels of its own beyond those free broadcasts; use lists that you have the right to watch.
+FOS starts with *Dünya Kanalları*: about 1,800 free channels from 132 countries, with those of your own country first. The country follows the time zone and can be changed under *Canlı TV > Kanal Listeleri*, where the whole list can also be removed. Add your own M3U lists there, by address or from a USB drive, and use only lists that you have the right to watch.
+
+The world list is made by `tools/channels.py` from the collection of [iptv-org](https://github.com/iptv-org/iptv) (Unlicense). It keeps a channel only when the address belongs to the broadcaster or to a known delivery service, leaves out pay channels, blocked entries and adult content, and tests that a picture really arrives. FOS hosts no channels; some broadcasters without a reliable public address are missing.
 
 A programme guide in XMLTV format (plain or gzip) is loaded when the list names one, or from an address that you enter. Lists are refreshed every 12 hours, the guide every 6. Addresses are stored on the data partition, readable by the system only, because they often contain a password. Error messages never show them.
 

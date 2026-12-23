@@ -11,7 +11,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
-#define FOS_VERSION "0.9.13"
+#define FOS_VERSION "0.9.14"
 
 #include "languages.h"
 #include "system.h"
@@ -27,6 +27,7 @@
 #include "wifi.h"
 #include "direct.h"
 #include "bluetooth.h"
+#include "countries.h"
 #include "live.h"
 #include "archive.h"
 #include "subtitles.h"
@@ -39,12 +40,13 @@
 #include "profiles.h"
 #include "history.h"
 #include "intro.h"
+#include "weather.h"
 
 #define UI_WIDTH 1280
 #define UI_HEIGHT 720
 #define TEXT_CACHE_SIZE 160
 #define FILE_ROWS 7
-#define SETTINGS_COUNT 9
+#define SETTINGS_COUNT 10
 #define SETTINGS_STEP 60
 #define SETTINGS_TOP 150
 #define ITEM_LIMIT 96
@@ -256,7 +258,7 @@ typedef struct {
     int load, zoom;
     Uint64 bar_until, blocked_at;
     WebFilm film;
-    bool full, grown;
+    bool full, grown, busy;
     Uint64 controls_until, pressed_at;
     bool had_controls, had_bar;
     bool asking, asking_menu, field_sends;
@@ -357,6 +359,8 @@ typedef struct {
     int sounds; /* Play a sound for keys in the menus. */
     int cast;   /* Devices always find the TV. */
     int phone;  /* A phone may be the remote control. */
+    int weather; /* WEATHER_OFF, WEATHER_HERE or WEATHER_CHOSEN. */
+    int fahrenheit;
     int news;   /* Look for new versions and tell of them. */
     int intro;  /* Find what the episodes of a series begin with. */
     int surround; /* Pass on the sound of a film as it is. */
@@ -650,6 +654,15 @@ typedef struct {
     WhoUi who;
     Updates updates;
     Intros intros;
+    Weather weather;
+    struct {
+        WeatherPlace place, found[WEATHER_FOUND];
+        WeatherReport report;
+        Uint64 reported;
+        int found_count;
+    } weather_seen; /* The copy of the interface. */
+    int weather_version;
+    bool weather_fresh;
     int updates_version, updates_received;
     char updates_new[24], updates_told[24]; /* The version that can be installed, and the one that was told of. */
     UsbDrive usb[USB_LIMIT];
@@ -866,6 +879,7 @@ static void profile_typed(Shell *shell, int number, const char *value);
 static void draw_pin(Shell *shell);
 static bool pin_key(Shell *shell, SDL_Keycode key);
 #include "settings.h"
+#include "weather_ui.h"
 
 static bool playback_silent(Shell *shell);
 static void playback_stop(Shell *shell);
@@ -904,6 +918,7 @@ static void listen_stop(Shell *shell);
 #include "photo_ui.h"
 #include "search_ui.h"
 #include "phone_ui.h"
+#include "about_ui.h"
 #include "profile_ui.h"
 #include "history_ui.h"
 
@@ -1661,6 +1676,7 @@ static void cleanup(Shell *shell) {
     app_logos_free();
     request_close();
     updates_stop(&shell->updates);
+    weather_stop(&shell->weather);
     intros_stop(&shell->intros);
     films_stop(&shell->films);
     film_free(shell);
@@ -1746,6 +1762,7 @@ static bool language_test(void) {
 #include "photo_test.h"
 #include "device_test.h"
 #include "intro_test.h"
+#include "weather_test.h"
 
 static int core_test(Shell *shell) {
     char directory[] = "/tmp/fos-core-test-XXXXXX";
@@ -1828,7 +1845,7 @@ static int core_test(Shell *shell) {
     if (phone_test(shell)) result = test_failed(__LINE__);
     if (search_test(shell)) result = test_failed(__LINE__);
     if (photo_test(shell)) result = test_failed(__LINE__);
-    if (device_test() || intro_test()) result = test_failed(__LINE__);
+    if (device_test() || intro_test() || weather_test()) result = test_failed(__LINE__);
     /* Page order and focus: up to the bar, across to the settings, down into them. */
     if (shell->page != PAGE_HOME || shell->row != HOME_ROW) result = test_failed(__LINE__);
     handle_key(shell, SDLK_UP);
@@ -1849,7 +1866,8 @@ static int core_test(Shell *shell) {
         if (shell->item_focus) result = test_failed(__LINE__);
         handle_key(shell, SDLK_DOWN);
     }
-    /* The last tab is power. Restarting needs an explicit yes. */
+    /* Above the last tab is power. Restarting needs an explicit yes. */
+    handle_key(shell, SDLK_UP);
     handle_key(shell, SDLK_RIGHT);
     handle_key(shell, SDLK_DOWN);
     handle_key(shell, SDLK_RETURN);
@@ -2120,12 +2138,15 @@ int main(int argc, char **argv) {
     if (!apps_start(&shell.apps)) fprintf(stderr, "FOS_APPS_UNAVAILABLE\n");
     if (shell.store.heirs) apps_look(&shell.apps, false);
     if (!updates_start(&shell.updates, shell.options.news)) fprintf(stderr, "FOS_UPDATES_UNAVAILABLE\n");
+    if (weather_start(&shell.weather)) weather_apply(&shell);
+    else fprintf(stderr, "FOS_WEATHER_UNAVAILABLE\n");
     margin_apply(&shell);
     theme_update(&shell);
     update_report(&shell);
     shares_open(&shell.shares);
     shell.tv.section = shell.tv.favorite_count ? TV_SECTION_FAVORITES : TV_SECTION_ALL;
     shell.tv.loading = true;
+    tv_home(&shell);
     if (!live_start(&shell.live)) fprintf(stderr, "FOS_LIVE_UNAVAILABLE\n");
     if (!wifi_start(&shell.wifi)) fprintf(stderr, "FOS_WIFI_UNAVAILABLE\n");
     if (!bluetooth_start(&shell.bluetooth, shell.options.speaker)) fprintf(stderr, "FOS_BLUETOOTH_UNAVAILABLE\n");
@@ -2339,6 +2360,7 @@ int main(int argc, char **argv) {
                 /* What failed without a network is worth another try now. */
                 SDL_AtomicAdd(&shell.films.online, 1);
                 live_wake(&shell.live);
+                weather_wake(&shell.weather);
             }
         }
         if (who_due(&shell)) redraw = true;

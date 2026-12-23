@@ -21,12 +21,17 @@
 #define LIVE_GUIDE_BYTES (80u << 20)
 #define LIVE_PROGRAMMES 150000
 #define LIVE_LIST_AGE (12 * 3600)
+#define LIVE_WORLD_AGE (24 * 3600)
+#define LIVE_WORLD "https://raw.githubusercontent.com/ferdisahin/fos-tv/main/system/channels.m3u"
+#define LIVE_WORLD_FILE "/usr/lib/fos/streaming/channels.m3u"
+#define LIVE_WORLD_NAME "Dünya Kanalları"
 #define LIVE_GUIDE_AGE (6 * 3600)
 #define LOGO_W 96
 #define LOGO_H 56
 #define LOGO_QUEUE 24
 #define LIVE_AGENT "FOS-TV/" FOS_VERSION
 
+/* SOURCE_BUILTIN is the list of free channels of the world that belongs to the system. */
 typedef enum { SOURCE_BUILTIN, SOURCE_WEB, SOURCE_FILE } SourceKind;
 
 typedef struct {
@@ -97,6 +102,7 @@ typedef struct {
     SDL_atomic_t playing;
     bool refresh;
     bool loading;
+    char home[3]; /* The country whose channels come first. */
     LiveList *list;
     Guide *guide;
     /* Tuning */
@@ -114,17 +120,18 @@ typedef struct {
     int logo_count;
 } Live;
 
+/* Only for the case that the list of the system is missing. */
 static const char live_builtin[] =
     "#EXTM3U\n"
-    "#EXTINF:-1 group-title=\"TRT\",TRT 1\nhttps://tv-trt1.medya.trt.com.tr/master.m3u8\n"
-    "#EXTINF:-1 group-title=\"TRT\",TRT 2\nhttps://tv-trt2.medya.trt.com.tr/master.m3u8\n"
-    "#EXTINF:-1 group-title=\"TRT\",TRT Haber\nhttps://tv-trthaber.medya.trt.com.tr/master.m3u8\n"
-    "#EXTINF:-1 group-title=\"TRT\",TRT Spor\nhttps://tv-trtspor1.medya.trt.com.tr/master.m3u8\n"
-    "#EXTINF:-1 group-title=\"TRT\",TRT Belgesel\nhttps://tv-trtbelgesel.medya.trt.com.tr/master.m3u8\n"
-    "#EXTINF:-1 group-title=\"TRT\",TRT Çocuk\nhttps://tv-trtcocuk.medya.trt.com.tr/master.m3u8\n"
-    "#EXTINF:-1 group-title=\"TRT\",TRT Müzik\nhttps://tv-trtmuzik.medya.trt.com.tr/master.m3u8\n"
-    "#EXTINF:-1 group-title=\"TRT\",TRT Türk\nhttps://tv-trtturk.medya.trt.com.tr/master.m3u8\n"
-    "#EXTINF:-1 group-title=\"TRT\",TRT Avaz\nhttps://tv-trtavaz.medya.trt.com.tr/master.m3u8\n"
+    "#EXTINF:-1 group-title=\"TR\",TRT 1\nhttps://tv-trt1.medya.trt.com.tr/master.m3u8\n"
+    "#EXTINF:-1 group-title=\"TR\",TRT 2\nhttps://tv-trt2.medya.trt.com.tr/master.m3u8\n"
+    "#EXTINF:-1 group-title=\"TR\",TRT Haber\nhttps://tv-trthaber.medya.trt.com.tr/master.m3u8\n"
+    "#EXTINF:-1 group-title=\"TR\",TRT Spor\nhttps://tv-trtspor1.medya.trt.com.tr/master.m3u8\n"
+    "#EXTINF:-1 group-title=\"TR\",TRT Belgesel\nhttps://tv-trtbelgesel.medya.trt.com.tr/master.m3u8\n"
+    "#EXTINF:-1 group-title=\"TR\",TRT Çocuk\nhttps://tv-trtcocuk.medya.trt.com.tr/master.m3u8\n"
+    "#EXTINF:-1 group-title=\"TR\",TRT Müzik\nhttps://tv-trtmuzik.medya.trt.com.tr/master.m3u8\n"
+    "#EXTINF:-1 group-title=\"TR\",TRT Türk\nhttps://tv-trtturk.medya.trt.com.tr/master.m3u8\n"
+    "#EXTINF:-1 group-title=\"TR\",TRT Avaz\nhttps://tv-trtavaz.medya.trt.com.tr/master.m3u8\n"
     "#EXTINF:-1 group-title=\"Dünya\",TRT World\nhttps://tv-trtworld.medya.trt.com.tr/master.m3u8\n"
     "#EXTINF:-1 group-title=\"Dünya\",DW English\nhttps://dwamdstream102.akamaized.net/hls/live/2015525/dwstream102/index.m3u8\n"
     "#EXTINF:-1 group-title=\"Dünya\",France 24 English\nhttps://live.france24.com/hls/live/2037218-b/F24_EN_HI_HLS/master_5000.m3u8\n"
@@ -241,12 +248,12 @@ static const char *live_keep(char **store, char *value) {
 }
 
 /* Split a list in place. The channels point into the buffer, which the list keeps. */
-static void live_parse(LiveList *list, int slot, char *data, const char *source, const char *origin) {
+static void live_parse(LiveList *list, int slot, char *data, const char *source, const char *origin, const char *home) {
     list->buffers[slot] = data;
     char *at = data;
     if (strncmp(at, "\xef\xbb\xbf", 3) == 0) at += 3;
     Channel next = {0};
-    bool described = false;
+    bool described = false, elsewhere = false;
     if (strstr(at, "#EXT-X-STREAM-INF") || strstr(at, "#EXT-X-TARGETDURATION")) {
         /* This is not a list but one stream. Use its address as the only channel. */
         if (!origin || strlen(origin) > strlen(at)) return;
@@ -283,6 +290,10 @@ static void live_parse(LiveList *list, int slot, char *data, const char *source,
             char *group = live_attribute(line, "group-title"), *logo = live_attribute(line, "tvg-logo");
             char *guide = live_attribute(line, "tvg-id"), *title = *name ? strdup(name) : live_attribute(line, "tvg-name");
             if (group) group[strcspn(group, ";")] = '\0';
+            /* Some channels can only be watched in their own country. */
+            char *local = live_attribute(line, "fos-home");
+            elsewhere = local && group && strcmp(group, home) != 0;
+            free(local);
             char *store = line;
             next = (Channel){0};
             next.name = live_keep(&store, title);
@@ -306,7 +317,7 @@ static void live_parse(LiveList *list, int slot, char *data, const char *source,
                 }
             }
             /* Only web streams: a list must not be able to open files on this device. */
-            if (live_web(line) && list->count < LIVE_CHANNELS) {
+            if (live_web(line) && !elsewhere && list->count < LIVE_CHANNELS) {
                 if (!described) next = (Channel){.name = line, .group = "", .logo = "", .guide = "", .agent = ""};
                 next.url = line;
                 if (!next.name[0]) next.name = line;
@@ -322,7 +333,7 @@ static void live_parse(LiveList *list, int slot, char *data, const char *source,
                 next.group_index = live_group(list, next.group);
                 list->channels[list->count++] = next;
             }
-            described = false;
+            described = elsewhere = false;
         }
         if (!*at && !*line) break;
     }
@@ -383,7 +394,7 @@ static int live_sources_load(LiveSource *sources) {
     int count = 0;
     FILE *file = live_path(path, sizeof(path), "sources") ? fopen(path, "r") : NULL;
     if (!file) {
-        sources[0] = (LiveSource){SOURCE_BUILTIN, "FOS Test Kanalları", "builtin"};
+        sources[0] = (LiveSource){SOURCE_BUILTIN, LIVE_WORLD_NAME, "builtin"};
         return 1;
     }
     while (count < LIVE_SOURCES && fgets(line, sizeof(line), file)) {
@@ -393,7 +404,7 @@ static int live_sources_load(LiveSource *sources) {
         *location++ = '\0';
         LiveSource *source = &sources[count++];
         source->kind = (SourceKind)(line[0] - '0');
-        snprintf(source->name, sizeof(source->name), "%.63s", name + 1);
+        snprintf(source->name, sizeof(source->name), "%.63s", source->kind == SOURCE_BUILTIN ? LIVE_WORLD_NAME : name + 1);
         snprintf(source->location, sizeof(source->location), "%.1023s", location);
     }
     fclose(file);
@@ -773,15 +784,107 @@ static const Programme *live_programme(const Guide *guide, int channel, int64_t 
 
 /* Loading thread */
 
+/* Tests put something else in the place of the usual one. */
+static const char *live_setting(const char *name, const char *usual) {
+    const char *value = getenv(name);
+    return value && *value ? value : usual;
+}
+
+/* The day a list was made, which stands in its second line. */
+static const char *live_day(const char *data) {
+    const char *line = data ? strchr(data, '\n') : NULL;
+    return line && strncmp(line, "\n# 20", 5) == 0 ? line + 3 : "";
+}
+
+/* The list of the system, or a newer one from the internet. A failure is no news: there is always one to show. */
+static char *live_world(Live *live, bool refresh, size_t *length, bool *changed) {
+    static const LiveSource source = {SOURCE_BUILTIN, "", "builtin"};
+    char path[PATH_MAX], *fresh = NULL;
+    size_t count = 0;
+    if (live_source_path(path, sizeof(path), &source)) {
+        if (refresh) {
+            Download download = live_fetch(&live->stopping, live_setting("FOS_CHANNELS_URL", LIVE_WORLD), NULL, LIVE_LIST_BYTES, 60, NULL, NULL, 0);
+            if (download.status == 200 && live_day(download.data)[0] && live_write(path, download.data, download.length)) *changed = true;
+            free(download.data);
+        }
+        fresh = live_read(path, LIVE_LIST_BYTES, &count);
+    }
+    char *data = live_read(live_setting("FOS_CHANNELS", LIVE_WORLD_FILE), LIVE_LIST_BYTES, length);
+    if (fresh && (!data || strncmp(live_day(fresh), live_day(data), 10) >= 0)) {
+        free(data);
+        *length = count;
+        return fresh;
+    }
+    free(fresh);
+    if (!data && (data = strdup(live_builtin))) *length = strlen(data);
+    return data;
+}
+
+typedef struct {
+    int group, rank;
+    char name[96];
+} LiveOrder;
+
+static int live_order_compare(const void *left, const void *right) {
+    const LiveOrder *a = left, *b = right;
+    int order = a->rank != b->rank ? a->rank - b->rank : a->rank == 2 ? strcmp(a->name, b->name) : 0;
+    return order ? order : a->group - b->group;
+}
+
+/* The viewer's own groups stay in front. Then come the home country and the other ones by name. */
+static void live_arrange(LiveList *list, const char *home) {
+    static const char *const accents = "ÇçĞğİıÖöŞşÜüÂâÅåÄä", *const plain = "CcGgIiOoSsUuAaAaAa";
+    LiveOrder order[LIVE_GROUPS];
+    const char *groups[LIVE_GROUPS];
+    int places[LIVE_GROUPS], starts[LIVE_GROUPS + 1] = {0};
+    Channel *sorted = list->count ? malloc((size_t)list->count * sizeof(*sorted)) : NULL;
+    if (!sorted) return;
+    for (int i = 0; i < list->group_count; ++i) {
+        const char *name = country_name(list->groups[i]);
+        order[i] = (LiveOrder){.group = i, .rank = !name ? 0 : strcmp(list->groups[i], home) == 0 ? 1 : 2};
+        size_t used = 0;
+        for (const char *c = name ? name : ""; *c && used + 2 < sizeof(order[i].name);) {
+            const char *accent = NULL;
+            if ((unsigned char)*c >= 0xc3 && (unsigned char)*c <= 0xc5 && c[1]) {
+                char letter[3] = {c[0], c[1], '\0'};
+                accent = strstr(accents, letter);
+            }
+            if (accent) {
+                /* Directly after the plain letter. */
+                order[i].name[used++] = plain[(accent - accents) / 2];
+                c += 2;
+            } else order[i].name[used++] = *c++;
+        }
+    }
+    qsort(order, (size_t)list->group_count, sizeof(order[0]), live_order_compare);
+    for (int i = 0; i < list->group_count; ++i) {
+        groups[i] = list->groups[order[i].group];
+        places[order[i].group] = i;
+    }
+    memcpy(list->groups, groups, (size_t)list->group_count * sizeof(groups[0]));
+    for (int i = 0; i < list->count; ++i) {
+        list->channels[i].group_index = places[list->channels[i].group_index];
+        ++starts[list->channels[i].group_index + 1];
+    }
+    for (int i = 0; i < list->group_count; ++i) starts[i + 1] += starts[i];
+    for (int i = 0; i < list->count; ++i) sorted[starts[list->channels[i].group_index]++] = list->channels[i];
+    free(list->channels);
+    list->channels = sorted;
+    list->capacity = list->count;
+}
+
 static LiveList *live_load(Live *live, const LiveSource *sources, int count, bool refresh, bool *changed) {
     LiveList *list = calloc(1, sizeof(*list));
+    char home[sizeof(live->home)];
     if (!list) return NULL;
+    SDL_LockMutex(live->mutex);
+    strcpy(home, live->home);
+    SDL_UnlockMutex(live->mutex);
     for (int i = 0; i < count && !SDL_AtomicGet(&live->stopping); ++i) {
         char path[PATH_MAX], *data = NULL;
         size_t length = 0;
         if (sources[i].kind == SOURCE_BUILTIN) {
-            data = strdup(live_builtin);
-            length = data ? strlen(data) : 0;
+            data = live_world(live, refresh, &length, changed);
         } else if (live_source_path(path, sizeof(path), &sources[i])) {
             if (sources[i].kind == SOURCE_WEB && refresh) {
                 Download download = live_fetch(&live->stopping, sources[i].location, NULL, LIVE_LIST_BYTES, 60, NULL, NULL, 0);
@@ -793,9 +896,10 @@ static LiveList *live_load(Live *live, const LiveSource *sources, int count, boo
             data = live_read(path, LIVE_LIST_BYTES, &length);
         }
         if (data) data = live_utf8(data, length);
-        if (data) live_parse(list, i, data, sources[i].name, sources[i].kind == SOURCE_WEB ? sources[i].location : NULL);
+        if (data) live_parse(list, i, data, sources[i].name, sources[i].kind == SOURCE_WEB ? sources[i].location : NULL, home);
         else list->failed = true;
     }
+    live_arrange(list, home);
     return list;
 }
 
@@ -861,6 +965,7 @@ static int live_thread(void *context) {
         for (int i = 0; i < count; ++i) {
             char path[PATH_MAX];
             if (sources[i].kind == SOURCE_WEB && live_source_path(path, sizeof(path), &sources[i]) && live_stale(path, LIVE_LIST_AGE)) stale = true;
+            if (sources[i].kind == SOURCE_BUILTIN && live_source_path(path, sizeof(path), &sources[i]) && live_stale(path, LIVE_WORLD_AGE)) stale = true;
         }
         if (shown) {
             shown->failed = shown->failed && !force && !stale; /* The download may still succeed. */
@@ -1136,6 +1241,15 @@ static void live_reload(Live *live, bool refresh) {
     SDL_AtomicAdd(&live->reload, 1);
     SDL_CondBroadcast(live->condition);
     SDL_UnlockMutex(live->mutex);
+}
+
+/* Put the channels of this country first. */
+static void live_home(Live *live, const char *code) {
+    bool same = strcmp(live->home, code) == 0;
+    if (live->mutex) SDL_LockMutex(live->mutex);
+    snprintf(live->home, sizeof(live->home), "%s", code);
+    if (live->mutex) SDL_UnlockMutex(live->mutex);
+    if (!same) live_reload(live, false);
 }
 
 static bool live_start(Live *live) {

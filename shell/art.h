@@ -38,7 +38,8 @@ typedef enum {
     ICON_RESTART, ICON_GLOBE, ICON_DISPLAY, ICON_GAUGE, ICON_CHIP, ICON_CLOCK, ICON_CHEVRON, ICON_DISK,
     ICON_HEAT, ICON_BOLT, ICON_FILE, ICON_LEAF, ICON_WIFI, ICON_WIFI_FAIR, ICON_WIFI_WEAK, ICON_BLUETOOTH,
     ICON_SPEAKER, ICON_LOCK, ICON_CHECK, ICON_KEYBOARD, ICON_MOON, ICON_STAR, ICON_SEARCH, ICON_LIST,
-    ICON_RADIO, ICON_PAUSE, ICON_NEXT, ICON_PREVIOUS, ICON_STORE, ICON_DOWNLOAD, ICON_TRASH, ICON_BACK, ICON_CAST, ICON_PHOTO, ICON_PERSON, ICON_KIDS
+    ICON_RADIO, ICON_PAUSE, ICON_NEXT, ICON_PREVIOUS, ICON_STORE, ICON_DOWNLOAD, ICON_TRASH, ICON_BACK, ICON_CAST, ICON_PHOTO, ICON_PERSON, ICON_KIDS,
+    ICON_SUN, ICON_CLOUD, ICON_SUN_CLOUD, ICON_MOON_CLOUD, ICON_RAIN, ICON_SNOW, ICON_STORM, ICON_FOG
 } Icon;
 
 typedef enum { SPRITE_PANEL, SPRITE_RING, SPRITE_GLOW, SPRITE_ICON, SPRITE_GLYPH } SpriteKind;
@@ -113,6 +114,13 @@ static float sd_arc(float along, float across, float radius, float half) {
     across = fabsf(across);
     if (atan2f(across, along) <= half) return fabsf(hypotf(along, across) - radius);
     return hypotf(along - radius * cosf(half), across - radius * sinf(half));
+}
+
+/* A filled cloud, 38 wide and 25 high. */
+static float sd_cloud(float x, float y) {
+    float d = fminf(sd_circle(x + 9.5f, y - 3, 9.5f), sd_circle(x - 11, y - 4.5f, 8));
+    d = fminf(d, sd_circle(x - 1.5f, y + 2.5f, 12));
+    return fminf(d, sd_box(x - 0.5f, y - 7, 11, 5.5f, 0));
 }
 
 static float sd_icon(int icon, float x, float y) {
@@ -275,6 +283,36 @@ static float sd_icon(int icon, float x, float y) {
             /* A smile. */
             d = fminf(fabsf(r - 19), sd_arc(y - 1, x, 10, 1.05f)) - s;
             return fminf(d, sd_circle(fabsf(x) - 7, y + 5, 2.6f));
+        case ICON_SUN: {
+            float ray = (float)M_PI / 4, angle = atan2f(y, x);
+            angle -= ray * roundf(angle / ray);
+            return fminf(fabsf(r - 8.5f), sd_line(r * cosf(angle), r * sinf(angle), 15, 0, 20, 0)) - s;
+        }
+        case ICON_CLOUD:
+            return fabsf(sd_cloud(x, y - 1)) - s;
+        case ICON_SUN_CLOUD:
+        case ICON_MOON_CLOUD: {
+            /* What lies behind the cloud ends before it. */
+            float px = x - 8, py = y + 9, cloud = sd_cloud(x * 1.12f + 4, y * 1.12f - 6) / 1.12f, behind;
+            if (icon == ICON_SUN_CLOUD) {
+                float ray = (float)M_PI / 4, away = hypotf(px, py), angle = atan2f(py, px);
+                angle -= ray * roundf(angle / ray);
+                behind = fminf(fabsf(away - 6), sd_line(away * cosf(angle), away * sinf(angle), 10.5f, 0, 13, 0)) - s;
+            } else behind = fabsf(fmaxf(hypotf(px, py) - 10.5f, 8.5f - hypotf(px - 5.5f, py + 4))) - s;
+            return fminf(fabsf(cloud) - s, fmaxf(behind, 4 - cloud));
+        }
+        case ICON_RAIN:
+        case ICON_SNOW:
+        case ICON_STORM:
+        case ICON_FOG:
+            d = fabsf(sd_cloud(x, y + 6)) - s;
+            if (icon == ICON_STORM) return fminf(fmaxf(d, 3.5f - fabsf(sd_line(x, y, 0, 8, 0, 9))), PATH(x, y, 3, 4, -4, 13, 3, 13, -3, 21) - s);
+            for (int i = -1; i <= 1; ++i) {
+                float at = 9.0f * (float)i;
+                if (icon == ICON_RAIN) d = fminf(d, sd_line(x, y, at + 1.5f, 13.5f, at - 2, 20) - s);
+                else if (icon == ICON_SNOW) d = fminf(d, sd_circle(x - at, y - (i ? 15 : 19), 2.4f));
+            }
+            return icon == ICON_FOG ? fminf(d, fminf(sd_line(x, y, -15, 14, 15, 14), sd_line(x, y, -9, 20, 9, 20)) - s) : d;
         case ICON_MOON:
             return fabsf(fmaxf(r - 18, 15 - hypotf(x - 9, y + 7))) - s;
         default:

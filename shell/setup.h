@@ -80,6 +80,7 @@ static void setup_next(Shell *shell) {
         shell->options.zone = setup_places[language].zone;
         option_save(shell, "zone", shell->options.zone);
         zone_apply(shell->options.zone);
+        tv_home(shell);
     }
     if (shell->setup < SETUP_READY) {
         setup_page(shell, shell->setup + 1);

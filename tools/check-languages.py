@@ -8,7 +8,7 @@ SHELL = Path(__file__).resolve().parent.parent / "shell"
 STRING = r'"((?:[^"\\\n]|\\.)*)"'
 TURKISH = re.compile("[çğıöşüÇĞİÖŞÜâ]")
 # Names in the data of other programs, and folders on the disk.
-KEEP = {"FOS medya testi", "/Altyazı", " yapımı", "Test Yayını", "/Subs", "Ağ Klasörleri", "FOS Test Kanalları", "Tüm Filmler",
+KEEP = {"ÇçĞğİıÖöŞşÜüÂâÅåÄä", "FOS medya testi", "/Altyazı", " yapımı", "Test Yayını", "/Subs", "Ağ Klasörleri", "Dünya Kanalları", "Tüm Filmler",
         "Dosyanın yanındaki bilgiler", "Kaynak: ", "Vikipedi", "Evğ \\\"1\\\\", "parolağğğ"}
 
 
@@ -50,7 +50,7 @@ def load_words():
 def main():
     words, used, failed = load_words(), set(), False
     for path in sorted(SHELL.glob("*.[ch]")):
-        if path.name == "languages.h" or "test" in path.name:
+        if path.name in ("languages.h", "countries.h") or "test" in path.name:
             continue
         for _, value, table, wrapped, _ in tokens(path.read_text()):
             if value in words:

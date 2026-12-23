@@ -14,6 +14,12 @@
 #define TV_SECTION_GROUPS 4
 #define TV_ZAP_MS 350
 
+/* The groups of the world list are countries. */
+static const char *tv_group(const char *group) {
+    const char *name = country_name(group);
+    return name ? name : group;
+}
+
 static int tv_section_count(const Shell *shell) {
     if (profile_child) return TV_SECTION_LISTS; /* Neither the lists nor the names of all groups. */
     return TV_SECTION_GROUPS + (shell->tv.list ? shell->tv.list->group_count : 0);
@@ -313,7 +319,7 @@ static void draw_tv(Shell *shell) {
         Icon icon = section == TV_SECTION_SEARCH ? ICON_SEARCH : section == TV_SECTION_FAVORITES ? ICON_STAR :
                     section == TV_SECTION_ALL ? ICON_TV : lists ? ICON_GEAR : ICON_LIST;
         const char *name = section == TV_SECTION_SEARCH ? T("Ara") : section == TV_SECTION_FAVORITES ? T("Favoriler") :
-                           section == TV_SECTION_ALL ? T("Tüm Kanallar") : lists ? T("Kanal Listeleri") : tv->list->groups[section - TV_SECTION_GROUPS];
+                           section == TV_SECTION_ALL ? T("Tüm Kanallar") : lists ? T("Kanal Listeleri") : tv_group(tv->list->groups[section - TV_SECTION_GROUPS]);
         art_icon(&shell->art, icon, PAGE_X + 20, y + 14, 24, color, 1);
         text(shell, FONT_BODY, name, PAGE_X + 62, y + 26, 0, TV_SIDE_W - 80, color, 1);
     }
@@ -450,7 +456,7 @@ static void draw_live(Shell *shell) {
         fill(renderer, PAGE_X + 734, 627, (int)(280 * (now - programme->start) / (programme->stop - programme->start)), 4, theme.amber);
         text(shell, FONT_SMALL, from, PAGE_X + 722, 629, 1, 0, theme.soft, 1);
         text(shell, FONT_SMALL, to, PAGE_X + 1026, 629, 0, 0, theme.soft, 1);
-    } else text(shell, FONT_BODY, channel->group, PAGE_X + 156, 628, 0, 560, theme.soft, 1);
+    } else text(shell, FONT_BODY, tv_group(channel->group), PAGE_X + 156, 628, 0, 560, theme.soft, 1);
     if (shell->muted) snprintf(value, sizeof(value), T("Sessiz"));
     else snprintf(value, sizeof(value), T("Ses %%%d"), shell->volume);
     clock_text(shell, from, sizeof(from));
@@ -650,6 +656,12 @@ static void tv_lists_dialog(Shell *shell) {
     dialog_option(dialog, T("+ USB Bellekten Ekle"));
     dialog_option(dialog, T("Yayın Akışı Adresi"));
     dialog_option(dialog, T("Şimdi Yenile"));
+    char label[120];
+    snprintf(label, sizeof(label), T("Önce Gösterilen Ülke: %s"), shell->live.home[0] ? tv_group(shell->live.home) : "–");
+    dialog_option(dialog, label);
+    bool world_there = false;
+    for (int i = 0; i < count; ++i) world_there = world_there || sources[i].kind == SOURCE_BUILTIN;
+    if (!world_there) dialog_option(dialog, T("+ Dünya Kanalları"));
     dialog_option(dialog, T("Pencereyi Kapat"));
 }
 
@@ -705,7 +717,7 @@ static bool tv_source_add(Shell *shell, SourceKind kind, const char *location) {
             return false;
         }
         snprintf(source->name, sizeof(source->name), "%.60s", slash ? slash + 1 : location);
-    } else snprintf(source->name, sizeof(source->name), T("FOS Test Kanalları"));
+    } else snprintf(source->name, sizeof(source->name), LIVE_WORLD_NAME);
     if (!live_sources_save(sources, count)) {
         notice(shell, T("Liste kaydedilemedi."));
         return false;
@@ -732,6 +744,18 @@ static void tv_typed(Shell *shell, int id, const char *value) {
         }
     }
     motion_start(shell);
+}
+
+/* The country that was chosen, or the one that fits the time zone or the language. */
+static void tv_home(Shell *shell) {
+    char code[3];
+    if (!settings_text("live_home", code, sizeof(code)) || !country_name(code)) {
+        const char *language = language_code_now();
+        const char *guess = shell->options.zone >= 0 ? zones[shell->options.zone].country :
+                            strcmp(language, "tr") == 0 ? "TR" : strcmp(language, "de") == 0 ? "DE" : strcmp(language, "zh") == 0 ? "CN" : "";
+        snprintf(code, sizeof(code), "%s", guess);
+    }
+    live_home(&shell->live, code);
 }
 
 static void tv_accept(Shell *shell, const Dialog *done) {
@@ -797,7 +821,22 @@ static void tv_accept(Shell *shell, const Dialog *done) {
             } else if (choice == count + 3) {
                 live_reload(&shell->live, true);
                 notice(shell, T("Kanal listeleri yenileniyor…"));
-            }
+            } else if (choice == count + 4) {
+                dialog = dialog_open(shell, DIALOG_LIST, SET_LIVE_HOME, T("Önce Gösterilen Ülke"), T("Bu ülkenin kanalları en üstte durur"));
+                char saved[3];
+                bool chosen = settings_text("live_home", saved, sizeof(saved));
+                dialog_option(dialog, T("Otomatik"));
+                dialog->active = chosen ? -1 : 0;
+                for (int i = 0; i < COUNT_OF(countries); ++i) {
+                    dialog_option(dialog, T(countries[i].name));
+                    if (chosen && strcmp(saved, countries[i].code) == 0) dialog->active = i + 1;
+                }
+                dialog_select(dialog, dialog->active > 0 ? dialog->active : 0);
+            } else if (choice == count + 5 && done->count == count + 7) tv_source_add(shell, SOURCE_BUILTIN, "builtin");
+            break;
+        case SET_LIVE_HOME:
+            if (!settings_save_text("live_home", choice ? countries[choice - 1].code : "")) notice(shell, T("Ayar kaydedilemedi."));
+            tv_home(shell);
             break;
         case SET_LIVE_SOURCE:
             count = live_sources_load(sources);
@@ -874,7 +913,7 @@ static bool handle_tv(Shell *shell, SDL_Keycode key) {
         else if (key == SDLK_RIGHT) {
             int index = tv->shown[tv->selected];
             const Channel *channel = &tv->list->channels[index];
-            Dialog *dialog = dialog_open(shell, DIALOG_LIST, SET_LIVE_CHANNEL, channel->name, channel->group);
+            Dialog *dialog = dialog_open(shell, DIALOG_LIST, SET_LIVE_CHANNEL, channel->name, tv_group(channel->group));
             dialog->number = index;
             dialog->subject = channel->key;
             dialog_option(dialog, tv_favorite(shell, channel->key) ? T("Favorilerden Çıkar") : T("Favorilere Ekle"));

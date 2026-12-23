@@ -11,7 +11,7 @@ static int live_test(Shell *shell) {
         "#EXTINF:-1,Yerel\nfile:///etc/passwd\nrtmp://a.test/3\nhttp://a.test/4\n"
         "#EXTINF:-1 group-title=\"Ulusal\",Şehir TV HD\nhttp://a.test/5\n#EXTINF:-1,Son";
     LiveList *list = calloc(1, sizeof(*list));
-    live_parse(list, 0, strdup(text), "Liste", "http://a.test/list");
+    live_parse(list, 0, strdup(text), "Liste", "http://a.test/list", "TR");
     if (list->count != 4 || list->guide_count != 1 || list->group_count != 3) return test_failed(__LINE__);
     const Channel *c = list->channels;
     if (strcmp(c[0].name, "Kanal, Bir") || strcmp(c[0].group, "Ulusal") || strcmp(c[0].guide, "bir.tr") ||
@@ -23,10 +23,22 @@ static int live_test(Shell *shell) {
 
     /* The address of one stream becomes a list with one channel. */
     LiveList *single = calloc(1, sizeof(*single));
-    live_parse(single, 0, strdup("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nvideo.m3u8\n#EXT-X-VERSION:3\n"), "Tek", "http://a.test/x.m3u8");
+    live_parse(single, 0, strdup("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nvideo.m3u8\n#EXT-X-VERSION:3\n"), "Tek", "http://a.test/x.m3u8", "TR");
     if (single->count != 1 || strcmp(single->channels[0].url, "http://a.test/x.m3u8") || strcmp(single->channels[0].name, "Tek"))
         result = test_failed(__LINE__);
     live_list_free(single);
+    LiveList *countries_list = calloc(1, sizeof(*countries_list));
+    live_parse(countries_list, 0, strdup("#EXTM3U\n#EXTINF:-1 group-title=\"DE\",A\nhttp://a/1\n#EXTINF:-1 fos-home=\"1\" group-title=\"DE\",B\nhttp://a/2\n"
+               "#EXTINF:-1 group-title=\"CN\",C\nhttp://a/3\n#EXTINF:-1 fos-home=\"1\" group-title=\"TR\",D\nhttp://a/4\n#EXTINF:-1 group-title=\"XX own\",E\nhttp://a/5\n"
+               "#EXTINF:-1 group-title=\"DE\",F\nhttp://a/6\n"), "Dünya", NULL, "TR");
+    live_arrange(countries_list, "TR");
+    char arranged[16] = "";
+    for (int i = 0; i < countries_list->count; ++i) strncat(arranged, countries_list->channels[i].name, 1);
+    if (strcmp(arranged, "EDAFC") != 0 || countries_list->group_count != 4 || strcmp(countries_list->groups[1], "TR") != 0 ||
+        countries_list->channels[4].group_index != 3 || country_name("tr") || country_name("TURKEY") || !country_name("XK")) result = test_failed(__LINE__);
+    live_list_free(countries_list);
+    for (size_t i = 1; i < sizeof(world) / sizeof(world[0]); ++i) if (strcmp(world[i - 1].code, world[i].code) >= 0) result = test_failed(__LINE__);
+    if (strcmp(live_day("#EXTM3U\n# 2026-12-23\n"), "2026-12-23\n") != 0 || live_day("#EXTM3U\n#EXTINF")[0] || live_day(NULL)[0]) result = test_failed(__LINE__);
     char *turkish = live_utf8(strdup("\xde" "ehir \xfd\xf0"), 8);
     if (!turkish || strcmp(turkish, "Şehir ığ") != 0) result = test_failed(__LINE__);
     free(turkish);

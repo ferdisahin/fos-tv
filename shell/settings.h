@@ -19,24 +19,26 @@ enum {
     SET_SAVER, SET_SAVER_LOOK, SET_THEME, SET_BACKDROP, SET_PERFORMANCE, SET_NAME, SET_ZONE, SET_CLOCK, SET_RESUME, SET_CLEAR_HISTORY, SET_CAST, SET_PHONE,
     SET_CLEAR_PICTURES, SET_RESET, SET_SLEEP, SET_POWEROFF, SET_RESTART, SET_SECRET, SET_PAIRING, SET_LANGUAGE, SET_SETUP, SET_SETUP_NEXT,
     SET_PROFILE, SET_PROFILE_ADD, SET_PROFILE_NAME, SET_PROFILE_REMOVE, SET_PIN, SET_KIDS_PLACE,
-    SET_LIVE_SEARCH, SET_LIVE_CHANNEL, SET_LIVE_VIEW, SET_LIVE_LISTS, SET_LIVE_SOURCE, SET_LIVE_FILE, SET_LIVE_ADDRESS, SET_LIVE_GUIDE,
+    SET_LIVE_SEARCH, SET_LIVE_CHANNEL, SET_LIVE_VIEW, SET_LIVE_LISTS, SET_LIVE_SOURCE, SET_LIVE_FILE, SET_LIVE_ADDRESS, SET_LIVE_GUIDE, SET_LIVE_HOME,
     SET_FILM_SEARCH, SET_FILM_NAME, SET_SHARE_ADDRESS, SET_SHARE_FOLDER, SET_SHARE_USER, SET_SHARE_PASSWORD, SET_SHARE, SET_SHARE_FORM, SET_WEB, SET_SOUNDS, SET_NEWS, SET_INTRO, SET_SURROUND, SET_MATCH,
     SET_APP_INSTALL, SET_APP_OPEN, SET_APP_ON, SET_APP_FIELD, SET_APP_REMOVE, SET_APP_SEARCH, SET_TILE_MENU, SET_TILE_REMOVE, SET_SUBTITLE_WAIT, SET_SUBTITLE_PICK,
     SET_HISTORY_LINK, SET_HISTORY_LEAVE, SET_WEB_MENU, SET_WEB_ADDRESS, SET_WEB_FIELD, SET_WEB_CHOICE, SET_WEB_CONFIRM, SET_WEB_CLEAR,
-    SET_USB, SET_DISPLAY, SET_DISPLAY_KEEP, SET_MARGIN, SET_UPDATE, SET_UPDATE_BACK
+    SET_USB, SET_DISPLAY, SET_DISPLAY_KEEP, SET_MARGIN, SET_UPDATE, SET_UPDATE_BACK,
+    SET_WEATHER, SET_WEATHER_PLACE, SET_WEATHER_UNIT, SET_WEATHER_NAME, SET_WEATHER_PICK, SET_ABOUT
 };
 
 static const char *preferences[] = {"Otomatik", "Hafif", "Standart"};
 #define SETTINGS_TAB_SYSTEM 7
-static const char *settings_tabs[SETTINGS_COUNT] = {"Ağ", "Bluetooth", "Ses", "Görüntü", "Genel", "Profiller", "Depolama", "Sistem", "Güç"};
+#define SETTINGS_TAB_ABOUT 9
+static const char *settings_tabs[SETTINGS_COUNT] = {"Ağ", "Bluetooth", "Ses", "Görüntü", "Genel", "Profiller", "Depolama", "Sistem", "Güç", "Hakkında"};
 static const Icon settings_icons[SETTINGS_COUNT] = {
-    ICON_WIFI, ICON_BLUETOOTH, ICON_SPEAKER, ICON_DISPLAY, ICON_GEAR, ICON_PERSON, ICON_DISK, ICON_CHIP, ICON_POWER
+    ICON_WIFI, ICON_BLUETOOTH, ICON_SPEAKER, ICON_DISPLAY, ICON_GEAR, ICON_PERSON, ICON_DISK, ICON_CHIP, ICON_POWER, ICON_INFO
 };
 
 static const char *settings_about[SETTINGS_COUNT] = {
     "Wi-Fi, kablolu ağ ve bağlantı bilgileri", "Kumanda, kulaklık, hoparlör ve klavye", "Ses düzeyi, ses çıkışı ve tuş sesleri",
     "Görüntü modu, ekran koruyucu ve arka plan", "Dil, saat, cihaz adı ve izleme", "Kim izliyor, çocuk kilidi ve PIN", "Boş alan ve ağ klasörleri", "Sürüm, güncelleme ve cihaz bilgileri",
-    "Uyku zamanlayıcısı, yeniden başlatma ve kapatma"
+    "Uyku zamanlayıcısı, yeniden başlatma ve kapatma", "Proje, kaynak kodu ve lisanslar"
 };
 
 static const int saver_minutes[] = {0, 3, 5, 10, 20, 30};
@@ -48,11 +50,11 @@ static const struct { const char *code; const char *name; } countries[] = {
     {"TR", "Türkiye"}, {"DE", "Almanya"}, {"AT", "Avusturya"}, {"AZ", "Azerbaycan"}, {"BE", "Belçika"}, {"FR", "Fransa"},
     {"NL", "Hollanda"}, {"GB", "Birleşik Krallık"}, {"CH", "İsviçre"}, {"US", "ABD"}, {"CN", "Çin"},
 };
-static const struct { const char *name; const char *rule; } zones[] = {
-    {"İstanbul", "<+03>-3"}, {"Lefkoşa", "EET-2EEST,M3.5.0/3,M10.5.0/4"}, {"Atina", "EET-2EEST,M3.5.0/3,M10.5.0/4"},
-    {"Berlin", "CET-1CEST,M3.5.0,M10.5.0/3"}, {"Paris", "CET-1CEST,M3.5.0,M10.5.0/3"}, {"Londra", "GMT0BST,M3.5.0/1,M10.5.0"},
-    {"Bakü", "<+04>-4"}, {"Dubai", "<+04>-4"}, {"Tokyo", "JST-9"}, {"New York", "EST5EDT,M3.2.0,M11.1.0"},
-    {"Los Angeles", "PST8PDT,M3.2.0,M11.1.0"}, {"UTC", "UTC0"}, {"Şanghay", "CST-8"},
+static const struct { const char *name; const char *rule; const char *country; } zones[] = {
+    {"İstanbul", "<+03>-3", "TR"}, {"Lefkoşa", "EET-2EEST,M3.5.0/3,M10.5.0/4", "CY"}, {"Atina", "EET-2EEST,M3.5.0/3,M10.5.0/4", "GR"},
+    {"Berlin", "CET-1CEST,M3.5.0,M10.5.0/3", "DE"}, {"Paris", "CET-1CEST,M3.5.0,M10.5.0/3", "FR"}, {"Londra", "GMT0BST,M3.5.0/1,M10.5.0", "GB"},
+    {"Bakü", "<+04>-4", "AZ"}, {"Dubai", "<+04>-4", "AE"}, {"Tokyo", "JST-9", "JP"}, {"New York", "EST5EDT,M3.2.0,M11.1.0", "US"},
+    {"Los Angeles", "PST8PDT,M3.2.0,M11.1.0", "US"}, {"UTC", "UTC0", ""}, {"Şanghay", "CST-8", "CN"},
 };
 #define COUNT_OF(list) ((int)(sizeof(list) / sizeof((list)[0])))
 
@@ -89,6 +91,15 @@ static void margin_apply(const Shell *shell);
 static bool device_sync(Shell *shell);
 static void device_activate(Shell *shell, const Item *item);
 static void device_accept(Shell *shell, const Dialog *done);
+static void build_weather(Shell *shell);
+static void build_about(Shell *shell);
+static bool draw_about_code(Shell *shell, float middle);
+static void weather_apply(Shell *shell);
+static bool weather_sync(Shell *shell);
+static void tv_home(Shell *shell);
+static void weather_activate(Shell *shell, const Item *item);
+static void weather_accept(Shell *shell, const Dialog *done);
+static void weather_typed(Shell *shell, const char *name);
 
 static void language_apply(Shell *shell, int language) {
     SDL_AtomicSet(&language_now, language);
@@ -114,6 +125,8 @@ static void options_load(Shell *shell) {
     options->cast = settings_number("cast_always", 1, 0, 1);
     options->phone = settings_number("phone", 1, 0, 1);
     options->news = settings_number("update_news", 1, 0, 1);
+    options->weather = settings_number("weather", WEATHER_HERE, WEATHER_OFF, WEATHER_CHOSEN);
+    options->fahrenheit = settings_number("weather_fahrenheit", 0, 0, 1);
     options->intro = settings_number("intro_skip", 1, 0, 1);
     options->surround = settings_number("surround", 0, 0, 1);
     options->match = settings_number("match_rate", 0, 0, 1);
@@ -344,6 +357,7 @@ static void build_general(Shell *shell) {
     item_add(shell, ITEM_ACTION, SET_NAME, ICON_TV, T("Cihaz Adı"), shell->options.name);
     item_add(shell, ITEM_ACTION, SET_PHONE, ICON_KEYBOARD, T("Telefonla Kumanda"), shell->options.phone ? NULL : T("Kapalı"));
     build_time(shell);
+    build_weather(shell);
     item_add(shell, ITEM_SECTION, 0, 0, T("İzleme"), NULL);
     item_add(shell, ITEM_TOGGLE, SET_RESUME, ICON_PLAY, T("Kaldığın Yerden Devam Et"), NULL)->on = shell->options.resume;
     item_add(shell, ITEM_TOGGLE, SET_INTRO, ICON_NEXT, T("Dizilerde İntroyu Atla"), NULL)->on = shell->options.intro;
@@ -471,7 +485,7 @@ static int side_width(const Shell *shell) {
 
 static void settings_build(Shell *shell) {
     static void (*const builders[SETTINGS_COUNT])(Shell *) = {
-        build_network, build_bluetooth, build_sound, build_display, build_general, build_profiles, build_storage, build_system, build_power
+        build_network, build_bluetooth, build_sound, build_display, build_general, build_profiles, build_storage, build_system, build_power, build_about
     };
     Item selected = {0};
     if (shell->item < shell->item_count) selected = shell->items[shell->item];
@@ -607,11 +621,12 @@ static void draw_settings(Shell *shell) {
     const float middle = 320, list = (float)side_left(shell);
     const int width = side_width(shell), tab = shell->settings_tab;
     text(shell, FONT_TITLE, shell->item_focus ? T(settings_tabs[tab]) : T("Ayarlar"), UI_WIDTH / 2.0f, 96, 0.5f, 0, theme.soft, 1);
-    art_shape(&shell->art, SPRITE_PANEL, middle - 140, 196, 280, 280, 64, plate_top, plate_bottom, 0, 1);
-    art_shape(&shell->art, SPRITE_RING, middle - 140, 196, 280, 280, 64, white, white, 0, 0.12f);
-    art_glyph_icon(&shell->art, settings_icons[tab], middle, 336, 150, 0, white, 1);
-    const char *about = T(settings_about[tab]);
-    text(shell, FONT_BODY, about, middle, 520, 0.5f, 500, theme.muted, 1);
+    if (!draw_about_code(shell, middle)) {
+        art_shape(&shell->art, SPRITE_PANEL, middle - 140, 196, 280, 280, 64, plate_top, plate_bottom, 0, 1);
+        art_shape(&shell->art, SPRITE_RING, middle - 140, 196, 280, 280, 64, white, white, 0, 0.12f);
+        art_glyph_icon(&shell->art, settings_icons[tab], middle, 336, 150, 0, white, 1);
+        text(shell, FONT_BODY, T(settings_about[tab]), middle, 520, 0.5f, 500, theme.muted, 1);
+    }
     if (shell->item_focus) {
         draw_items(shell);
         /* Rows leave softly at both ends. */
@@ -623,10 +638,15 @@ static void draw_settings(Shell *shell) {
     } else {
         float marker = shell->list_y.value;
         bool focused = shell->row > 0;
-        for (int i = 0; i < SETTINGS_COUNT; ++i) panel(shell, list, (float)(SETTINGS_TOP + SETTINGS_STEP * i), width, ITEM_H, 14, 0, 0, 0.62f);
+        /* One section more than the screen holds: the list moves up over the last steps. */
+        const float over = SETTINGS_TOP + SETTINGS_STEP * SETTINGS_COUNT + 24 - UI_HEIGHT, top = SETTINGS_TOP -
+            (focused ? over * SDL_clamp((marker - (SETTINGS_TOP + SETTINGS_STEP * (SETTINGS_COUNT - 4))) / (SETTINGS_STEP * 2.0f), 0.0f, 1.0f) : 0);
+        marker += top - SETTINGS_TOP;
+        SDL_RenderSetClipRect(shell->renderer, &(SDL_Rect){0, SETTINGS_TOP - 24, UI_WIDTH, UI_HEIGHT - SETTINGS_TOP + 24});
+        for (int i = 0; i < SETTINGS_COUNT; ++i) panel(shell, list, top + (float)(SETTINGS_STEP * i), width, ITEM_H, 14, 0, 0, 0.62f);
         if (focused) panel(shell, list, marker, width, ITEM_H, 14, 1, 0.015f, 1);
         for (int i = 0; i < SETTINGS_COUNT; ++i) {
-            float y = (float)(SETTINGS_TOP + SETTINGS_STEP * i);
+            float y = top + (float)(SETTINGS_STEP * i);
             bool covered = focused && fabsf(marker - y) < 27;
             text(shell, FONT_BODY, T(settings_tabs[i]), list + 22, y + ITEM_H / 2.0f, 0, 0, covered ? ink : theme.strong, 1);
             art_icon(&shell->art, ICON_CHEVRON, list + (float)width - 36, y + 20, 14, covered ? quiet_ink : theme.soft, 1);
@@ -636,6 +656,10 @@ static void draw_settings(Shell *shell) {
                 text(shell, FONT_SMALL, value, list + (float)width - 52, y + ITEM_H / 2.0f, 1, 0, covered ? quiet_ink : theme.amber, 1);
             }
         }
+        SDL_RenderSetClipRect(shell->renderer, NULL);
+        for (int i = 0; i < 10 && top < SETTINGS_TOP - 1; ++i) settings_cover(shell, SETTINGS_TOP - 24 + i * 3, 3, (1 - (float)i / 10) * fminf(1, (SETTINGS_TOP - top) / 20));
+        float below = top + SETTINGS_STEP * SETTINGS_COUNT - UI_HEIGHT;
+        for (int i = 0; i < 16 && below > 0; ++i) settings_cover(shell, UI_HEIGHT - 48 + i * 3, 3, (float)(i + 1) / 16 * fminf(1, below / 20));
     }
     if (shell->section_ease < 1) settings_cover(shell, NAV_BOTTOM, UI_HEIGHT - NAV_BOTTOM, 1 - shell->section_ease);
 }
@@ -660,6 +684,7 @@ static void draw_saver(Shell *shell) {
     float x = 200 + (float)(minute * 2654435761u >> 8 & 1023) / 1023 * 880, y = 140 + (float)(minute * 40503u >> 3 & 1023) / 1023 * 440;
     text(shell, FONT_HERO, clock, x, y, 0.5f, 0, (SDL_Color){150, 150, 158, 255}, 1);
     text(shell, FONT_BODY, shell->options.name, x, y + 48, 0.5f, 0, (SDL_Color){84, 84, 92, 255}, 1);
+    draw_weather_line(shell, x, y + 84, 0.5f, (SDL_Color){112, 112, 120, 255}, false, 1);
 }
 
 /* Dialogs */
@@ -795,7 +820,7 @@ static void dialog_close(Shell *shell) {
 }
 
 static void dialog_option(Dialog *dialog, const char *name) {
-    if (dialog->count < DIALOG_OPTIONS) snprintf(dialog->options[dialog->count++], sizeof(dialog->options[0]), "%s", name);
+    if (dialog->count < DIALOG_OPTIONS) snprintf(dialog->options[dialog->count++], sizeof(dialog->options[0]), "%.99s", name);
 }
 
 static void dialog_select(Dialog *dialog, int option) {
@@ -1040,7 +1065,8 @@ static void item_activate(Shell *shell, const Item *item) {
             dialog_confirm(shell, SET_RESTART, T("Cihaz yeniden başlatılsın mı?"), "", T("Yeniden Başlat"));
             break;
         default:
-            if (item->id >= SET_USB) device_activate(shell, item);
+            if (item->id >= SET_WEATHER) weather_activate(shell, item);
+            else if (item->id >= SET_USB) device_activate(shell, item);
             else if (item->id >= SET_APP_INSTALL) app_activate(shell, item);
             break;
     }
@@ -1048,7 +1074,7 @@ static void item_activate(Shell *shell, const Item *item) {
 
 static void settings_reset(Shell *shell) {
     static const char *names[] = {"performance", "volume", "screensaver", "saver_look", "theme", "backdrop", "clock12", "resume_row", "zone", "device_name", "audio_output",
-                                  "film_web", "key_sounds", "cast_always", "phone", "update_news", "intro_skip", "surround", "match_rate", "screen_margin", "display_mode", "sound_language", "subtitle_language", "subtitle_size", "home_order", "searches"};
+                                  "film_web", "key_sounds", "cast_always", "phone", "update_news", "weather", "weather_place", "weather_fahrenheit", "live_home", "intro_skip", "surround", "match_rate", "screen_margin", "display_mode", "sound_language", "subtitle_language", "subtitle_size", "home_order", "searches"};
     char path[PATH_MAX];
     phone_forget(shell);
     for (int i = 0; i < COUNT_OF(names); ++i)
@@ -1063,6 +1089,8 @@ static void settings_reset(Shell *shell) {
     shell->options.speaker[0] = '\0';
     SDL_AtomicSet(&shell->films.web, shell->options.web);
     updates_watch(&shell->updates, shell->options.news);
+    weather_apply(shell);
+    tv_home(shell);
     margin_apply(shell);
     shell->film.size = 1;
     shell->preference = PERFORMANCE_AUTO;
@@ -1145,6 +1173,7 @@ static void dialog_accept(Shell *shell) {
             options->zone = choice;
             option_save(shell, "zone", choice);
             zone_apply(choice);
+            tv_home(shell);
             break;
         case SET_CLEAR_HISTORY:
             if (choice != 1) break;
@@ -1177,7 +1206,8 @@ static void dialog_accept(Shell *shell) {
             shell->running = false;
             break;
         default:
-            if (done.id >= SET_USB) device_accept(shell, &done);
+            if (done.id >= SET_WEATHER) weather_accept(shell, &done);
+            else if (done.id >= SET_USB) device_accept(shell, &done);
             else if (done.id >= SET_APP_INSTALL) app_accept(shell, &done);
             else if (done.id >= SET_FILM_SEARCH) film_accept(shell, &done);
             else tv_accept(shell, &done);
@@ -1198,7 +1228,8 @@ static void keyboard_accept(Shell *shell) {
         uint64_t subject = dialog->subject;
         snprintf(typed, sizeof(typed), "%s", dialog->input);
         dialog_close(shell);
-        if (id >= SET_APP_INSTALL) app_typed(shell, id, typed, subject);
+        if (id == SET_WEATHER_NAME) weather_typed(shell, typed);
+        else if (id >= SET_APP_INSTALL) app_typed(shell, id, typed, subject);
         else if (id >= SET_FILM_SEARCH) film_typed(shell, id, typed, subject);
         else tv_typed(shell, id, typed);
         memset(typed, 0, sizeof(typed));
@@ -1410,6 +1441,7 @@ static bool services_sync(Shell *shell) {
     bool changed = apps_sync(shell);
     changed = device_sync(shell) || changed;
     changed = history_sync(shell) || changed;
+    changed = weather_sync(shell) || changed;
     int version = SDL_AtomicGet(&shell->wifi.version);
     if (version != shell->wifi_version) {
         static WifiView next;
