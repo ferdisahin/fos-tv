@@ -251,6 +251,7 @@ static void build_updates(Shell *shell) {
         [UPDATE_FETCHING] = "Güncelleme indiriliyor…", [UPDATE_INSTALLING] = "Kuruluyor. Cihazı kapatma, ekran birazdan yenilenir.",
         [UPDATE_UNREACHABLE] = "Güncelleme sunucusuna ulaşılamadı. İnternet bağlantısını kontrol et.",
         [UPDATE_DAMAGED] = "İndirilen dosya bozuk çıktı, kurulmadı. Yeniden dene.",
+        [UPDATE_UNSIGNED] = "Bu paketin FOS TV imzası doğrulanamadı, kurulmadı. Bu sürüm çalışmaya devam ediyor.",
         [UPDATE_FAILED] = "Güncelleme kurulamadı. Bu sürüm çalışmaya devam ediyor.",
     };
     char title[80], value[64] = "", before[24];

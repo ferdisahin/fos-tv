@@ -3,21 +3,36 @@
 
 /*
  * New versions of FOS TV, from the releases of the project on GitHub. A release carries a package for
- * fos-update, and GitHub lists its SHA-256. Nothing is looked up until the viewer asks.
+ * fos-update, and GitHub lists its SHA-256. A signature beside it names the version and that SHA-256, so
+ * that nobody without the private key can offer a package, not even through GitHub. Nothing is looked up
+ * until the viewer asks.
  */
 
 #define UPDATE_SOURCE "https://api.github.com/repos/ferdisahin/fos-tv/releases?per_page=10"
 #define UPDATE_FILES "https://github.com/ferdisahin/fos-tv/releases/download/"
 #define UPDATE_LIMIT (96u << 20)
 
+#ifdef FOS_HAVE_GSTREAMER
+#include <nettle/eddsa.h>
+#endif
+
+/* The public halves (Ed25519) of the key in use, and of a spare one for the day it is lost. */
+static const unsigned char update_keys[2][32] = {
+    {0xcb, 0x91, 0x3a, 0x75, 0x08, 0xb4, 0x1d, 0xd6, 0xa3, 0x0c, 0x62, 0x35, 0x5b, 0x60, 0x86, 0xc3,
+     0x95, 0x95, 0xc3, 0x10, 0x59, 0x7b, 0x24, 0x81, 0xf6, 0x26, 0xd3, 0x62, 0xa7, 0x65, 0xe0, 0x47},
+    {0x76, 0x65, 0xdd, 0x4b, 0xcd, 0x1a, 0x03, 0x04, 0x03, 0x79, 0x70, 0x13, 0xf7, 0x7d, 0x5d, 0x71,
+     0xd9, 0x52, 0x71, 0x50, 0x86, 0xfa, 0xb1, 0x51, 0xb2, 0xcf, 0x2e, 0x30, 0x20, 0xb1, 0x5e, 0x84},
+};
+
 typedef enum {
     UPDATE_IDLE, UPDATE_CHECKING, UPDATE_CURRENT, UPDATE_FOUND, UPDATE_IMAGE_ONLY, UPDATE_FETCHING, UPDATE_INSTALLING,
-    UPDATE_UNREACHABLE, UPDATE_DAMAGED, UPDATE_FAILED
+    UPDATE_UNREACHABLE, UPDATE_DAMAGED, UPDATE_UNSIGNED, UPDATE_FAILED
 } UpdateState;
 
 typedef struct {
     char version[24];
     char url[512]; /* Empty when the release has no package. */
+    char signature[512];
     char digest[65];
     long size;
 } UpdateOffer;
@@ -65,18 +80,20 @@ static bool update_read(const char *data, long current, const char *files, Updat
     long newest = current;
     for (const char *release = json_first(data); release; release = json_next(release)) {
         UpdateOffer offer = {0};
-        char tag[32], wanted[80], name[120], digest[80];
+        char tag[32], wanted[80], proof[80], name[120], digest[80];
         const char *draft = json_member(release, "draft");
         if ((draft && strncmp(draft, "true", 4) == 0) || !json_text(json_member(release, "tag_name"), tag, sizeof(tag))) continue;
         long number = update_number(tag);
         if (number <= newest) continue;
         snprintf(offer.version, sizeof(offer.version), "%.23s", tag[0] == 'v' ? tag + 1 : tag);
         snprintf(wanted, sizeof(wanted), "fos-tv-%s-update.tar", offer.version);
+        snprintf(proof, sizeof(proof), "fos-tv-%s-update.sig", offer.version);
         for (const char *asset = json_first(json_member(release, "assets")); asset; asset = json_next(asset)) {
             char url[sizeof(offer.url)];
-            if (!json_text(json_member(asset, "name"), name, sizeof(name)) || strcmp(name, wanted) != 0 ||
-                !json_text(json_member(asset, "browser_download_url"), url, sizeof(url)) || strncmp(url, files, strlen(files)) != 0 ||
-                !json_text(json_member(asset, "digest"), digest, sizeof(digest)) || strncmp(digest, "sha256:", 7) != 0 ||
+            if (!json_text(json_member(asset, "name"), name, sizeof(name)) ||
+                !json_text(json_member(asset, "browser_download_url"), url, sizeof(url)) || strncmp(url, files, strlen(files)) != 0) continue;
+            if (strcmp(name, proof) == 0) strcpy(offer.signature, url);
+            if (strcmp(name, wanted) != 0 || !json_text(json_member(asset, "digest"), digest, sizeof(digest)) || strncmp(digest, "sha256:", 7) != 0 ||
                 strlen(digest + 7) != 64 || strspn(digest + 7, "0123456789abcdef") != 64) continue;
             long size = (long)json_number(json_member(asset, "size"));
             if (size <= 0 || size > (long)UPDATE_LIMIT) continue;
@@ -107,6 +124,28 @@ static bool update_digest(const char *data, size_t length, const char *expected)
     (void)data; (void)length; (void)expected;
     return false;
 #endif
+}
+
+/* Whether one of our keys has signed this version with this digest. The signature is 128 hexadecimal digits. */
+static bool update_signed(const char *signature, size_t length, const char *version, const char *digest) {
+#ifdef FOS_HAVE_GSTREAMER
+    unsigned char raw[ED25519_SIGNATURE_SIZE];
+    char message[128];
+    while (length && (signature[length - 1] == '\n' || signature[length - 1] == '\r')) --length;
+    if (length != sizeof(raw) * 2) return false;
+    for (size_t i = 0; i < length; ++i) {
+        int digit = g_ascii_xdigit_value(signature[i]);
+        if (digit < 0) return false;
+        raw[i / 2] = (unsigned char)(i % 2 ? raw[i / 2] << 4 | digit : digit);
+    }
+    int size = snprintf(message, sizeof(message), "fos-tv update %s %s\n", version, digest);
+    if (size < 0 || size >= (int)sizeof(message)) return false;
+    for (size_t i = 0; i < sizeof(update_keys) / sizeof(update_keys[0]); ++i)
+        if (ed25519_sha512_verify(update_keys[i], (size_t)size, (const uint8_t *)message, raw)) return true;
+#else
+    (void)signature; (void)length; (void)version; (void)digest;
+#endif
+    return false;
 }
 
 static bool update_store(const char *path, const char *data, size_t length) {
@@ -185,6 +224,11 @@ static UpdateState update_install(Updates *updates) {
     UpdateOffer offer = updates->offer;
     SDL_UnlockMutex(updates->mutex);
     if (!offer.url[0]) return UPDATE_FAILED;
+    if (!offer.signature[0]) return UPDATE_UNSIGNED;
+    Download proof = request_send("GET", offer.signature, NULL, NULL, 1024, 20);
+    bool reached = proof.status == 200, genuine = reached && update_signed(proof.data, proof.length, offer.version, offer.digest);
+    free(proof.data);
+    if (!genuine) return reached ? UPDATE_UNSIGNED : UPDATE_UNREACHABLE;
     SDL_AtomicSet(&updates->received, 0);
     request_received = &updates->received;
     Download file = request_send("GET", offer.url, NULL, NULL, UPDATE_LIMIT, 1800);

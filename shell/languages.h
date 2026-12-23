@@ -258,6 +258,7 @@ static const char *const words[][LANGUAGE_COUNT] = {
     {"Kuruluyor. Cihazı kapatma, ekran birazdan yenilenir.", "Installing. Do not switch off, the screen returns shortly.", "Wird installiert. Nicht ausschalten, das Bild kommt gleich zurück.", "正在安装。请勿关机，屏幕即将恢复。"},
     {"Güncelleme sunucusuna ulaşılamadı. İnternet bağlantısını kontrol et.", "The update server was not reached. Check your internet connection.", "Update-Server nicht erreichbar. Prüfe die Internetverbindung.", "无法访问更新服务器。请检查网络连接。"},
     {"İndirilen dosya bozuk çıktı, kurulmadı. Yeniden dene.", "The download was damaged and not installed. Try again.", "Der Download war beschädigt und wurde nicht installiert. Versuche es erneut.", "下载的文件已损坏，未安装。请重试。"},
+    {"Bu paketin FOS TV imzası doğrulanamadı, kurulmadı. Bu sürüm çalışmaya devam ediyor.", "The FOS TV signature of this package could not be verified, so it was not installed. This version keeps running.", "Die FOS-TV-Signatur dieses Pakets war nicht prüfbar, es wurde nicht installiert. Diese Version läuft weiter.", "无法验证此更新包的 FOS TV 签名，未安装。当前版本继续运行。"},
     {"Güncelleme kurulamadı. Bu sürüm çalışmaya devam ediyor.", "The update could not be installed. This version keeps running.", "Update konnte nicht installiert werden. Diese Version läuft weiter.", "无法安装更新。当前版本继续运行。"},
     {"Güncelleme", "Update", "Update", "更新"},
     {"FOS TV %s Sürümünü Kur", "Install FOS TV %s", "FOS TV %s installieren", "安装 FOS TV %s"},

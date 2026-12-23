@@ -332,6 +332,19 @@ static GstPadProbeReturn player_colours(GstPad *pad, GstPadProbeInfo *info, gpoi
     return GST_PAD_PROBE_OK;
 }
 
+#ifdef FOS_HAVE_GSTREAMER
+/*
+ * After a seek the first pictures of many films lean on ones that were never read. The decoder would show
+ * them as grey or coloured blocks, so it has to wait for the first whole one.
+ */
+static void player_whole_pictures(GstElement *pipeline, GstElement *element, gpointer data) {
+    (void)pipeline; (void)data;
+    GstElementFactory *factory = gst_element_get_factory(element);
+    if (factory && g_str_has_prefix(GST_OBJECT_NAME(factory), "avdec_") && g_object_class_find_property(G_OBJECT_GET_CLASS(element), "output-corrupt"))
+        g_object_set(element, "output-corrupt", FALSE, NULL);
+}
+#endif
+
 static bool player_decoder_policy(bool software_only) {
     const char *names[] = {"v4l2h264dec", "v4l2slh264dec", "v4l2slh265dec", "v4l2h265dec"};
     bool found = false;
@@ -528,6 +541,7 @@ static bool player_start_mode(Player *player, const char *path, const char *titl
                          GUINT_TO_POINTER(player_stream_bitrate));
     } else if (player_sound_only) gst_util_set_object_arg(G_OBJECT(player->pipeline), "flags", "soft-volume+audio");
     else {
+        g_signal_connect(player->pipeline, "element-setup", G_CALLBACK(player_whole_pictures), NULL);
         /*
          * Subtitles arrive as text and are drawn by the interface. The stream is always read,
          * because adding it to a file that plays stops the picture. Pictures are ignored.

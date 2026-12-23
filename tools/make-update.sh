@@ -1,6 +1,7 @@
 #!/bin/sh
 # Pack runtime files as the update that devices install from the settings.
-# Attach the result to the GitHub release v<version>. Devices from 0.9.4 on find it there.
+# Attach the result to the GitHub release v<version>, with the signature that sign-update.sh makes.
+# Devices from 0.9.4 on find it there, and from 0.9.8 on they want the signature.
 set -eu
 if [ "$#" -lt 4 ]; then
     echo 'Usage: make-update.sh version staging-directory output-directory usr/bin/fos-shell [other-path ...]' >&2

@@ -63,6 +63,8 @@ Add `fos.recovery=1` to `cmdline.txt` to open the local recovery menu. The exper
 
 The same runtime has booted on a physical Raspberry Pi 4 with HDMI and a USB keyboard. An existing development device can receive checksum-verified runtime updates over SSH, with recovery of interrupted updates. The data partition stores settings, the last synchronized clock and local media. Removable USB media is mounted read-only.
 
+From version 0.9.8 on, updates from the settings are installed only with a valid Ed25519 signature. `tools/make-update.sh` packs the update and `tools/sign-update.sh` writes the signature, which goes into the release beside the package. The public keys, one in use and one spare, are in `shell/update.h`. The private keys stay outside the repository. A build of your own needs your own keys there.
+
 With an explicitly provisioned administrator key, use the tools in the repository to connect a Mac, update runtime files, and provision Wi-Fi without storing a passphrase on the Mac command line.
 
 Physical USB insertion/removal, HDMI audio, CEC key reception and Wi-Fi association still need end-to-end verification. Rebuild the generic image from the updated runtime before distributing it.

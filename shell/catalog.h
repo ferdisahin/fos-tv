@@ -32,9 +32,9 @@
 /* A small frame for cards, a poster, and a large frame for the top of the home page. */
 enum { PICTURE_FRAME, PICTURE_POSTER, PICTURE_SCENE, PICTURE_FACE, PICTURE_KINDS };
 static const struct { int width, height; const char *mark, *option, *directory; } picture_kinds[PICTURE_KINDS] = {
-    {PICTURE_W, PICTURE_H, "FOSPIC2", "--picture", "pictures"},
+    {PICTURE_W, PICTURE_H, "FOSPIC3", "--picture", "pictures"},
     {POSTER_PICTURE_W, POSTER_PICTURE_H, "FOSPOS1", "--poster", "posters"},
-    {SCENE_W, SCENE_H, "FOSBIG1", "--scene", "scenes"},
+    {SCENE_W, SCENE_H, "FOSBIG2", "--scene", "scenes"},
     {FACE_SIZE, FACE_SIZE, "FOSFAC1", "--face", "faces"},
 };
 
@@ -428,6 +428,7 @@ static int picture_main(const char *source, const char *target, int kind) {
     g_object_set(sink, "sync", FALSE, "max-buffers", 1, NULL);
     /* Video only: flag 1 keeps audio and subtitles unselected. */
     g_object_set(pipeline, "uri", uri, "video-sink", sink, "flags", 1, NULL);
+    g_signal_connect(pipeline, "element-setup", G_CALLBACK(player_whole_pictures), NULL);
     const GstClockTime patience = 8 * GST_SECOND;
     gst_element_set_state(pipeline, GST_STATE_PAUSED);
     if (gst_element_get_state(pipeline, NULL, NULL, patience) != GST_STATE_CHANGE_SUCCESS) return 1;
