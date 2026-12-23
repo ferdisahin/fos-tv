@@ -531,7 +531,8 @@ static void draw_nav(Shell *shell) {
         else snprintf(value, sizeof(value), T("Ses %%%d"), shell->volume);
         x -= text(shell, FONT_SMALL, value, x, 42, 1, 0, soft, 1) + 14;
     }
-    if (shell->last_system_check && !shell->system.interface_name[0])
+    /* Wi-Fi needs some seconds after the start, which is nothing to warn of. */
+    if (shell->last_system_check && !shell->system.interface_name[0] && (shell->system.uptime_s < 0 || shell->system.uptime_s > 40))
         text(shell, FONT_SMALL, T("Ağ yok"), x, 42, 1, 0, amber, 1);
 }
 

@@ -206,6 +206,7 @@ static int shares_main(void) {
     char mounted_name[SHARE_LIMIT][64] = {{0}};
     char status_path[PATH_MAX], base[PATH_MAX], previous[SHARE_LIMIT * 4 + 40] = "";
     int missed[SHARE_LIMIT] = {0};
+    Uint64 begun = SDL_GetTicks64();
     pid_t parent = getppid();
     prctl(PR_SET_PDEATHSIG, SIGTERM);
     if (!shares_status_path(status_path, sizeof(status_path)) || !share_target(base, sizeof(base), "")) return 1;
@@ -215,7 +216,7 @@ static int shares_main(void) {
         struct stat before = {0}, after = {0};
         if (shares_path(path, sizeof(path))) stat(path, &before);
         int count = shares_load(shares);
-        bool changed = false;
+        bool changed = false, soon = false;
         snprintf(status, sizeof(status), "%lld.%ld\n", (long long)before.st_mtim.tv_sec, before.st_mtim.tv_nsec);
         mkdir(base, 0755);
         /* Let go of folders that were removed or changed. */
@@ -253,7 +254,7 @@ static int shares_main(void) {
                 state = share_mount(&shares[i], target, address);
                 if (state == SHARE_READY) changed = true;
                 else rmdir(target);
-            }
+            } else soon = true;
             if (state == SHARE_READY) {
                 mounted[i] = share_hash(&shares[i]);
                 snprintf(mounted_name[i], sizeof(mounted_name[i]), "%s", shares[i].name);
@@ -266,8 +267,12 @@ static int shares_main(void) {
         strcpy(previous, status);
         if (changed) shares_announce();
         if (!count) return 0;
-        /* Look again soon after a change of the list, otherwise every ten seconds. */
-        for (int i = 0; i < 20 && getppid() == parent; ++i) {
+        /*
+         * Look again soon after a change of the list, otherwise every ten seconds. In the first minute the
+         * network may still be on its way, so a computer that does not answer is tried twice a second.
+         */
+        soon = soon && SDL_GetTicks64() - begun < 60000;
+        for (int i = 0; i < (soon ? 1 : 20) && getppid() == parent; ++i) {
             usleep(500000);
             if (stat(path, &after) != 0 || after.st_mtim.tv_sec != before.st_mtim.tv_sec || after.st_mtim.tv_nsec != before.st_mtim.tv_nsec) break;
         }

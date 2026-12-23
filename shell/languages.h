@@ -81,6 +81,7 @@ static const char *const words[][LANGUAGE_COUNT] = {
     {"Videoların burada toplanacak.", "Your videos will be collected here.", "Hier werden deine Videos gesammelt.", "您的视频将汇集在这里。"},
     {"Filmlerin", "Your Films", "Deine Filme", "我的电影"},
     {"USB belleğini tak, filmlerin burada görünsün", "Plug in a USB drive to see your films here", "Schließe einen USB-Stick an, um deine Filme zu sehen", "插入U盘，您的电影将显示在这里"},
+    {"Klasör bağlanıyor, film birazdan başlayacak.", "Connecting the folder, the film will start in a moment.", "Der Ordner wird verbunden, der Film beginnt gleich.", "正在连接文件夹，影片即将开始。"},
     {"Medya taranıyor", "Looking for media", "Medien werden gesucht", "正在扫描媒体"},
     {"Eklediğin videolar küçük resimleriyle otomatik olarak listelenir.", "Videos you add are listed automatically with a picture.", "Neue Videos erscheinen automatisch mit einem Vorschaubild.", "您添加的视频会自动显示并附带缩略图。"},
     {"Kaldığın yerden devam et", "Continue watching", "Weiterschauen", "继续观看"},

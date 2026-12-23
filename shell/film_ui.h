@@ -275,6 +275,30 @@ static void film_layout(Shell *shell) {
     }
 }
 
+static bool film_play(Shell *shell, int file, bool restart);
+
+/* The folders on the network are there: try the missing pictures again, and start the film that was chosen meanwhile. */
+static void films_arrived(Shell *shell) {
+    FilmUi *film = &shell->film;
+    int arrived = SDL_AtomicGet(&shell->films.arrived);
+    if (arrived == film->arrived) return;
+    film->arrived = arrived;
+    for (int i = 0; i < FILM_SLOTS; ++i) {
+        PictureSlot *slot = &film->slots[i];
+        if (slot->used && slot->done && !slot->surface) slot->done = false, slot->asked = 0;
+    }
+    uint64_t key = film->expected;
+    film->expected = 0;
+    /* Whoever went on to something else does not want it any more. */
+    if (!key || !film->data || shell->player.active || shell->dialog.kind || shell->last_input > film->expected_at + 700) return;
+    for (int i = 0; i < film->data->file_count; ++i)
+        if (film->data->files[i].key == key) {
+            shell->notice[0] = '\0';
+            film_play(shell, i, film->expected_restart);
+            return;
+        }
+}
+
 /* Take over a new archive and new pictures. Returns true if anything changed. */
 static bool films_sync(Shell *shell) {
     FilmUi *film = &shell->film;
@@ -300,7 +324,10 @@ static bool films_sync(Shell *shell) {
     shell->films.repainted_count = 0;
     SDL_CondBroadcast(shell->films.condition);
     SDL_UnlockMutex(shell->films.mutex);
-    if (!archive) return true;
+    if (!archive) {
+        films_arrived(shell);
+        return true;
+    }
 
     /* Keep the focus on the same film when the wall changes. */
     uint64_t focused = 0;
@@ -345,6 +372,7 @@ static bool films_sync(Shell *shell) {
                 break;
             }
     }
+    films_arrived(shell);
     return true;
 }
 
@@ -746,6 +774,15 @@ static bool film_play(Shell *shell, int file, bool restart) {
     else snprintf(title, sizeof(title), "%.250s", work->name);
     text_trim(title);
     snprintf(path, sizeof(path), "%s", item->path);
+    if (SDL_AtomicGet(&shell->films.waiting) && access(path, F_OK) != 0) {
+        /* It starts by itself when the folder is there, see films_sync. */
+        shell->film.expected = item->key;
+        shell->film.expected_restart = restart;
+        shell->film.expected_at = SDL_GetTicks64();
+        notice(shell, T("Klasör bağlanıyor, film birazdan başlayacak."));
+        return true;
+    }
+    shell->film.expected = 0;
     playback_start(shell, path, title, true, item->key);
     if (restart) shell->resume_at = 0;
     return true;

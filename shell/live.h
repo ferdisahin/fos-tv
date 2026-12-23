@@ -833,6 +833,15 @@ static void live_pause(Live *live, int seconds, int reload) {
     SDL_UnlockMutex(live->mutex);
 }
 
+/* Load again what is missing or old, without waiting for the hour. */
+static void live_wake(Live *live) {
+    if (!live->mutex) return;
+    SDL_LockMutex(live->mutex);
+    SDL_AtomicAdd(&live->reload, 1);
+    SDL_CondBroadcast(live->condition);
+    SDL_UnlockMutex(live->mutex);
+}
+
 static int live_thread(void *context) {
     Live *live = context;
     SDL_SetThreadPriority(SDL_THREAD_PRIORITY_LOW);

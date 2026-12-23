@@ -131,6 +131,10 @@ typedef struct {
     PictureSlot slots[FILM_SLOTS];
     Uint64 order;
     /* Details */
+    uint64_t expected; /* The file to play when its folder is connected, or 0. */
+    Uint64 expected_at;
+    bool expected_restart;
+    int arrived;
     uint64_t open;
     int work;
     int season;
@@ -1723,6 +1727,7 @@ int main(int argc, char **argv) {
             int wait = now < clock_at ? (int)(clock_at - now) : 0;
             /* The catalogue thread reports through a counter, which costs nothing to check. */
             int step = SDL_AtomicGet(&shell.films.working) ? 100 : 1000;
+            if (SDL_AtomicGet(&shell.films.version) != shell.film.version) step = 1;
             if (shell.animating) step = shell.last_frame_ms < 15.0 ? 16 - (int)shell.last_frame_ms : 1;
             if (step > 100 && (shell.page == PAGE_TV || backdrop_waits(&shell))) step = 100;
             if (step > 150 && (shell.page == PAGE_SETTINGS || shell.page == PAGE_APPS || shell.page == PAGE_APP || shell.setup || shell.notice[0] || listening(&shell))) step = 150;
@@ -1869,12 +1874,18 @@ int main(int argc, char **argv) {
             settings_save_number("volume", shell.volume);
             shell.volume_dirty = false;
         }
-        if (now - shell.last_system_check >= 5000) {
-            bool previous = shell.lite, online = shell.system.interface_name[0] != '\0';
+        if (now - shell.last_system_check >= (shell.system.interface_name[0] ? 5000 : 1000)) {
+            bool previous = shell.lite, online = shell.system.interface_name[0] != '\0', warned = shell.system.uptime_s > 40;
             system_read(&shell.system);
             shell.last_system_check = now;
             apply_profile(&shell);
-            if (previous != shell.lite || online != (shell.system.interface_name[0] != '\0')) redraw = true;
+            bool connected = shell.system.interface_name[0] != '\0';
+            if (previous != shell.lite || online != connected || (!connected && warned != (shell.system.uptime_s > 40))) redraw = true;
+            if (connected && !online) {
+                /* What failed without a network is worth another try now. */
+                SDL_AtomicAdd(&shell.films.online, 1);
+                live_wake(&shell.live);
+            }
         }
         if (shell.running && (redraw || (shell.animating && !shell.player.active))) draw(&shell, NULL);
         if (shell.running && mirror_due(&shell)) mirror_draw(&shell);

@@ -14,6 +14,7 @@
 
 #define ARCHIVE_FILES 8000
 #define ARCHIVE_EPISODES 1200
+#define ARCHIVE_PATIENCE 60000 /* How long the start waits for folders on the network, in ms. */
 #define ARCHIVE_WEB_PAUSE 1500
 #define ARCHIVE_WEB_AGE (7 * 86400)
 #define PICTURE_QUEUE 24
@@ -135,6 +136,9 @@ typedef struct {
     SDL_atomic_t version;
     SDL_atomic_t working;
     SDL_atomic_t rescan;
+    SDL_atomic_t online;  /* Counts how often the network came back. */
+    SDL_atomic_t waiting; /* Some files are only remembered, their folder is not connected yet. */
+    SDL_atomic_t arrived; /* Counts how often such folders came or were given up. */
     int web_status; /* Of the last lookup, for the log. */
     int web_refused; /* Lookups refused in a row. */
     Uint64 web_next;
@@ -329,6 +333,31 @@ static void scan_free(Scan *scan) {
     memset(scan, 0, sizeof(*scan));
 }
 
+static bool scan_add(Scan *scan, const char *path, long long modified, uint64_t key) {
+    if (scan->count == scan->capacity) {
+        int capacity = scan->capacity ? scan->capacity * 2 : 128;
+        ScanFile *grown = realloc(scan->files, sizeof(*grown) * (size_t)capacity);
+        if (!grown) return false;
+        scan->files = grown;
+        scan->capacity = capacity;
+    }
+    ScanFile *file = &scan->files[scan->count];
+    memset(file, 0, sizeof(*file));
+    file->path = strdup(path);
+    if (!file->path) return false;
+    file->modified = modified;
+    file->key = key;
+    name_from_path(path, scan->root, &file->name);
+    char folded[200], identity[240];
+    text_fold(file->name.name, folded, sizeof(folded));
+    if (file->name.episode) snprintf(identity, sizeof(identity), "series/%s", folded);
+    else if (file->name.release) snprintf(identity, sizeof(identity), "film/%s/%d", folded, file->name.year);
+    else snprintf(identity, sizeof(identity), "video/%016llx", (unsigned long long)file->key);
+    file->work = live_hash(identity);
+    ++scan->count;
+    return true;
+}
+
 static void scan_walk(Films *films, Scan *scan, const char *path, int depth) {
     DIR *directory = opendir(path);
     struct dirent *entry;
@@ -347,27 +376,7 @@ static void scan_walk(Films *films, Scan *scan, const char *path, int depth) {
             continue;
         }
         if (!S_ISREG(status.st_mode) || !video || strncasecmp(entry->d_name, "sample", 6) == 0) continue;
-        if (scan->count == scan->capacity) {
-            int capacity = scan->capacity ? scan->capacity * 2 : 128;
-            ScanFile *grown = realloc(scan->files, sizeof(*grown) * (size_t)capacity);
-            if (!grown) break;
-            scan->files = grown;
-            scan->capacity = capacity;
-        }
-        ScanFile *file = &scan->files[scan->count];
-        memset(file, 0, sizeof(*file));
-        file->path = strdup(child);
-        if (!file->path) break;
-        file->modified = (long long)status.st_mtime;
-        file->key = catalog_key(child, (unsigned long long)status.st_size);
-        name_from_path(child, scan->root, &file->name);
-        char folded[200], identity[240];
-        text_fold(file->name.name, folded, sizeof(folded));
-        if (file->name.episode) snprintf(identity, sizeof(identity), "series/%s", folded);
-        else if (file->name.release) snprintf(identity, sizeof(identity), "film/%s/%d", folded, file->name.year);
-        else snprintf(identity, sizeof(identity), "video/%016llx", (unsigned long long)file->key);
-        file->work = live_hash(identity);
-        ++scan->count;
+        if (!scan_add(scan, child, (long long)status.st_mtime, catalog_key(child, (unsigned long long)status.st_size))) break;
     }
     closedir(directory);
 }
@@ -378,6 +387,80 @@ static int scan_compare(const void *left, const void *right) {
     if (a->name.season != b->name.season) return a->name.season - b->name.season;
     if (a->name.episode != b->name.episode) return a->name.episode - b->name.episode;
     return strcasecmp(a->path, b->path);
+}
+
+/*
+ * The files of the last scan, one "time<TAB>key<TAB>path" line each. The next start shows them at once,
+ * while the folders on the network are still being connected.
+ */
+static bool scan_memory(char *path, size_t size) {
+    char directory[PATH_MAX - 16];
+    return live_cache(directory, sizeof(directory), "library") && snprintf(path, size, "%s/files", directory) < (int)size;
+}
+
+static void scan_remember(const Scan *scan) {
+    char path[PATH_MAX];
+    size_t size = 1, used = 0;
+    for (int i = 0; i < scan->count; ++i) size += strlen(scan->files[i].path) + 48;
+    char *text = malloc(size);
+    for (int i = 0; text && i < scan->count; ++i)
+        used += (size_t)snprintf(text + used, size - used, "%lld\t%016llx\t%s\n", scan->files[i].modified, (unsigned long long)scan->files[i].key, scan->files[i].path);
+    if (text && scan_memory(path, sizeof(path))) live_write(path, text, used);
+    free(text);
+}
+
+static void scan_recall(Scan *scan) {
+    char path[PATH_MAX];
+    size_t length, base = strlen(scan->root);
+    char *text = scan_memory(path, sizeof(path)) ? live_read(path, 16 << 20, &length) : NULL;
+    for (char *line = text, *next; line && *line && scan->count < ARCHIVE_FILES; line = next) {
+        next = line + strcspn(line, "\n");
+        if (*next) *next++ = '\0';
+        char *end;
+        long long modified = strtoll(line, &end, 10);
+        if (*end != '\t') continue;
+        unsigned long long key = strtoull(end + 1, &end, 16);
+        if (*end != '\t') continue;
+        ++end;
+        if (strncmp(end, scan->root, base) != 0 || end[base] != '/' || strstr(end, "/../")) continue;
+        if (!scan_add(scan, end, modified, key)) break;
+    }
+    free(text);
+    if (scan->count) qsort(scan->files, (size_t)scan->count, sizeof(*scan->files), scan_compare);
+}
+
+/* True when the network folder or USB drive of a file is not there yet: "<root>/<kind>/<name>" is missing or empty. */
+static bool scan_place_missing(const char *root, const char *path) {
+    static const char *kinds[] = {LIBRARY_SHARES "/", "USB/"};
+    char place[PATH_MAX];
+    const char *inside = path + strlen(root) + 1, *end = NULL;
+    for (int i = 0; i < 2; ++i) if (strncmp(inside, kinds[i], strlen(kinds[i])) == 0) end = strchr(inside + strlen(kinds[i]), '/');
+    if (!end || end - path >= (long)sizeof(place)) return false;
+    snprintf(place, sizeof(place), "%.*s", (int)(end - path), path);
+    DIR *directory = opendir(place);
+    if (!directory) return true;
+    bool empty = true;
+    for (struct dirent *entry; empty && (entry = readdir(directory));) empty = strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0;
+    closedir(directory);
+    return empty;
+}
+
+/* Adds the remembered files whose place is not there yet. Returns how many there are. */
+static int scan_expect(Scan *scan, const Scan *memory) {
+    int added = 0;
+    char last[PATH_MAX] = "";
+    bool missing = false;
+    for (int i = 0; i < memory->count && scan->count < ARCHIVE_FILES; ++i) {
+        const ScanFile *file = &memory->files[i];
+        /* Files of one folder have the same answer. */
+        size_t folder = (size_t)(strrchr(file->path, '/') - file->path);
+        if (strncmp(last, file->path, folder) != 0 || last[folder]) {
+            missing = scan_place_missing(scan->root, file->path);
+            snprintf(last, sizeof(last), "%.*s", (int)folder, file->path);
+        }
+        if (missing && scan_add(scan, file->path, file->modified, file->key)) ++added;
+    }
+    return added;
 }
 
 static Archive *archive_build(const Scan *scan) {
@@ -943,14 +1026,17 @@ static void films_wait(Films *films, int milliseconds) {
 
 static int archive_thread(void *context) {
     Films *films = context;
-    Scan scan = {0};
+    Scan scan = {0}, memory = {0};
     Archive *own = NULL;
     unsigned long generation = 0;
     uint64_t signature = 0;
-    int rescan = -1, next = 0, news = 0, web = -1, language = -1, tmdb = 0;
+    int rescan = -1, next = 0, news = 0, web = -1, language = -1, tmdb = 0, online_count = 0;
     Uint64 scanned_at = 0, published_at = 0, offline_until = 0;
     char shares[PATH_MAX + 16];
+    Uint64 begun = SDL_GetTicks64();
     SDL_SetThreadPriority(SDL_THREAD_PRIORITY_LOW);
+    library_root(memory.root, sizeof(memory.root));
+    scan_recall(&memory);
     while (!SDL_AtomicGet(&films->stopping)) {
         if (SDL_AtomicGet(&films->paused)) {
             films_wait(films, 1000);
@@ -963,17 +1049,23 @@ static int archive_thread(void *context) {
         library_root(scan.root, sizeof(scan.root));
         snprintf(shares, sizeof(shares), "%s/%s", scan.root, LIBRARY_SHARES);
         if (access(shares, F_OK) == 0) age = 600000;
-        bool forced = rescan != SDL_AtomicGet(&films->rescan);
-        if (forced || current != generation || now - scanned_at > age) {
+        bool forced = rescan != SDL_AtomicGet(&films->rescan), given_up = memory.count && now - begun > ARCHIVE_PATIENCE;
+        if (forced || given_up || current != generation || now - scanned_at > age) {
             rescan = SDL_AtomicGet(&films->rescan);
             generation = current;
             scan_free(&scan);
             library_root(scan.root, sizeof(scan.root));
             scan_walk(films, &scan, scan.root, 0);
+            if (given_up) scan_free(&memory);
+            int expected = scan_expect(&scan, &memory);
+            bool waited = SDL_AtomicGet(&films->waiting);
+            SDL_AtomicSet(&films->waiting, expected > 0);
+            if (!expected) scan_free(&memory);
             if (scan.count) qsort(scan.files, (size_t)scan.count, sizeof(*scan.files), scan_compare);
             uint64_t found = 1469598103934665603ull + (uint64_t)scan.count;
             for (int i = 0; i < scan.count; ++i) found = (found ^ scan.files[i].key ^ (uint64_t)scan.files[i].modified) * 1099511628211ull;
             scanned_at = SDL_GetTicks64();
+            if (!expected && !SDL_AtomicGet(&films->stopping) && (!own || waited || found != signature)) scan_remember(&scan);
             if (!own || forced || found != signature) {
                 signature = found;
                 archive_free(own);
@@ -982,6 +1074,14 @@ static int archive_thread(void *context) {
                 published_at = SDL_GetTicks64();
                 next = news = 0;
             }
+            if (waited && !expected) {
+                SDL_AtomicAdd(&films->arrived, 1);
+                SDL_AtomicAdd(&films->version, 1);
+            }
+        }
+        if (online_count != SDL_AtomicGet(&films->online)) {
+            online_count = SDL_AtomicGet(&films->online);
+            if (offline_until) offline_until = 1; /* Over. */
         }
         if (web != SDL_AtomicGet(&films->web) || language != SDL_AtomicGet(&language_now) || tmdb != SDL_AtomicGet(&films->app_on)) {
             tmdb = SDL_AtomicGet(&films->app_on);
@@ -992,7 +1092,7 @@ static int archive_thread(void *context) {
         }
         /* Look up one work at a time, and show the results in small groups. */
         bool busy = false;
-        while (own && next < own->work_count && !busy && !SDL_AtomicGet(&films->stopping)) {
+        while (own && !SDL_AtomicGet(&films->waiting) && next < own->work_count && !busy && !SDL_AtomicGet(&films->stopping)) {
             const Work *work = &own->works[next];
             bool online = web && SDL_GetTicks64() >= offline_until;
             if (info_wanted(work, online, tmdb)) {
@@ -1066,6 +1166,7 @@ static int archive_thread(void *context) {
     }
     archive_free(own);
     scan_free(&scan);
+    scan_free(&memory);
     return 0;
 }
 

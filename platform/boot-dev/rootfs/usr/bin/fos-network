@@ -7,17 +7,20 @@ log=/run/fos/network.log
 settings=/var/lib/fos/settings
 profile=$settings/wpa_supplicant.conf
 control=/run/fos/wpa
+channels=$settings/wifi_channels
 cable_dhcp=
 wifi_dhcp=
 wpa=
 network=
 misses=0
+# Look often until the first address is there, which shortens the start by seconds.
+hurry() { [ "$(cut -d. -f1 /proc/uptime)" -lt 45 ] && ! grep -q '^FOS_NETWORK_READY ' "$log" 2>/dev/null; }
 
 running() { [ -n "$1" ] && kill -0 "$1" 2>/dev/null; }
 
 lease() {
     printf 'FOS_NETWORK_INTERFACE %s\n' "$1" >> "$log"
-    udhcpc -f -i "$1" -s /usr/bin/fos-udhcpc -x "hostname:fos-tv" >> "$log" 2>&1 &
+    udhcpc -f -T 1 -t 6 -A 4 -i "$1" -s /usr/bin/fos-udhcpc -x "hostname:fos-tv" >> "$log" 2>&1 &
 }
 
 release() {
@@ -58,13 +61,28 @@ prepare_profile() {
     if [ ! -s "$profile" ]; then
         printf 'ctrl_interface=%s\nupdate_config=1\ncountry=TR\n' "$control" > "$profile.new"
         mv -f "$profile.new" "$profile"
-    elif ! grep -q '^update_config=1' "$profile"; then
+    elif ! grep -q '^update_config=1' "$profile" || grep -q '^initial_freq_list=' "$profile"; then
         {
             printf 'update_config=1\n'
-            sed '/^[[:space:]]*update_config[[:space:]]*=/d' "$profile"
+            sed '/^[[:space:]]*update_config[[:space:]]*=/d; /^initial_freq_list=/d' "$profile"
         } > "$profile.new"
         mv -f "$profile.new" "$profile"
     fi
+}
+
+# The channels of the last connections, newest first. The first search looks there only, which takes a moment
+# instead of six seconds. If the network is not there, wpa_supplicant searches everywhere.
+note_channel() {
+    channel=$(printf '%s\n' "$1" | sed -n 's/^freq=\([0-9][0-9]*\)$/\1/p')
+    [ -n "$channel" ] || return 0
+    known=$(cat "$channels" 2>/dev/null || true)
+    case "$known" in "$channel"|"$channel "*) return 0 ;; esac
+    set -- $channel
+    for old in $known; do
+        case "$old" in *[!0-9]*) continue ;; esac
+        [ "$old" = "$channel" ] || [ "$#" -ge 4 ] || set -- "$@" "$old"
+    done
+    printf '%s\n' "$*" > "$channels.new" && mv -f "$channels.new" "$channels"
 }
 
 check_wifi() {
@@ -81,7 +99,11 @@ check_wifi() {
         mkdir -p "$control"
         rm -f "$control/wlan0"
         ip link set wlan0 up 2>/dev/null || true
-        wpa_supplicant -i wlan0 -c "$profile" >> /run/fos/wifi.log 2>&1 &
+        first=$(cat "$channels" 2>/dev/null || true)
+        case "$first" in *[!0-9\ ]*) first= ;; esac
+        printf '%s' "${first:+initial_freq_list=$first
+}" > /run/fos/wifi-start.conf
+        wpa_supplicant -t -i wlan0 -c "$profile" -I /run/fos/wifi-start.conf >> /run/fos/wifi.log 2>&1 &
         wpa=$!
         return 0
     fi
@@ -89,6 +111,7 @@ check_wifi() {
     joined=$(printf '%s\n' "$status" | sed -n 's/^ssid=//p')
     case "$status" in *wpa_state=COMPLETED*) misses=0 ;; *) misses=$((misses + 1)); joined= ;; esac
     if [ -n "$joined" ]; then
+        note_channel "$status"
         if [ "$joined" != "$network" ] || ! running "$wifi_dhcp"; then
             release wlan0 "$wifi_dhcp"
             network=$joined
@@ -122,6 +145,6 @@ if wifi_enabled; then /sbin/modprobe brcmfmac 2>/dev/null || true; fi
 while :; do
     check_cable
     check_wifi
-    sleep 2 &
+    if hurry; then sleep 0.3 & else sleep 2 & fi
     wait $! || true
 done
