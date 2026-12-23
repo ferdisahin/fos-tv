@@ -851,7 +851,7 @@ static void tile_move_end(Shell *shell, bool keep) {
 static void tile_move(Shell *shell, int from, int to) {
     StoreUi *store = &shell->store;
     SDL_FPoint shift[TILE_LIMIT];
-    float left = 1 - art_ease(shell->focus_changed, 170.0f);
+    float left = 1 - art_ease(store->shift_changed, 170.0f);
     for (int i = 0; i < store->tile_count; ++i) {
         int target = i == from ? to : i > from && i <= to ? i - 1 : i < from && i >= to ? i + 1 : i;
         tile_key(&store->tiles[i], store->order[target]);
@@ -861,6 +861,7 @@ static void tile_move(Shell *shell, int from, int to) {
     store->order_count = store->tile_count;
     tiles_collect(shell);
     memcpy(store->shift, shift, (size_t)store->tile_count * sizeof(shift[0]));
+    store->shift_changed = SDL_GetTicks64();
     tile_focus(shell, to);
 }
 

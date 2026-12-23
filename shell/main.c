@@ -11,7 +11,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
-#define FOS_VERSION "0.9.6"
+#define FOS_VERSION "0.9.7"
 
 #include "languages.h"
 #include "system.h"
@@ -377,6 +377,8 @@ typedef struct {
     char before[TILE_LIMIT][APP_ID + 1]; /* The order when that began. */
     int before_count;
     SDL_FPoint shift[TILE_LIMIT]; /* Tiles glide from here to their place. */
+    Uint64 shift_changed;
+    float shift_ease;
     int held; /* Enter on a tile: 1 while it may become a long press, 2 when it was one. */
     Uint64 held_at;
     const AppFacts *cards[2 * APP_LIMIT];

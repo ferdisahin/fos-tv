@@ -109,6 +109,13 @@ static bool apps_test(Shell *shell) {
     for (int i = 0; i < 4; ++i) handle_key(shell, SDLK_RIGHT);
     handle_key(shell, SDLK_RETURN);
     APP_TEST(!store->moving[0] && settings_text("home_order", value, sizeof(value)));
+    /* The tiles glide once. Moving the focus afterwards does not repeat it. */
+    motion_step(shell, false);
+    APP_TEST(store->shift[5].x != 0 && store->shift_ease < 1);
+    SDL_Delay(180);
+    handle_key(shell, SDLK_UP);
+    motion_step(shell, false);
+    APP_TEST(shell->focus_ease < 1 && store->shift_ease >= 1);
     store->ordered = false;
     tiles_collect(shell);
     APP_TEST(tile_find(store, "demo") == 6 && store->tiles[4].page == PAGE_APPS);

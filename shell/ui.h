@@ -23,7 +23,7 @@
 #define PLATE_H 104
 #define FOLDER_H 84
 #define FILE_TOP 214
-#define HERO_BUTTONS 274
+#define HERO_BUTTONS 300
 #define ACTION_H 48
 #define HERO_TURN_MS 520.0f
 #define HERO_SCENE_MS 700.0f
@@ -354,11 +354,13 @@ static void motion_step(Shell *shell, bool jump) {
     }
     shell->focus_ease = jump ? 1.0f : art_ease(shell->focus_changed, 170.0f);
     shell->page_ease = jump ? 1.0f : art_ease(shell->page_changed, 220.0f);
+    /* A clock of its own: later moves of the focus must not repeat how the tiles changed places. */
+    shell->store.shift_ease = jump ? 1.0f : art_ease(shell->store.shift_changed, 170.0f);
     FilmUi *film = &shell->film;
     film->slide_ease = jump ? 1.0f : fminf(1, (float)(now - film->slide_changed) / HERO_TURN_MS);
     film->back_ease = jump ? 1.0f : fminf(1, (float)(now - film->back_changed) / HERO_SCENE_MS);
     film->lead_ease = jump ? 1.0f : fminf(1, 0.15f + (float)(now - film->lead_changed) / 260.0f);
-    shell->animating = moving || film->lead_ease < 1 || shell->focus_ease < 1 || shell->page_ease < 1 || film->slide_ease < 1 || film->back_ease < 1;
+    shell->animating = moving || film->lead_ease < 1 || shell->focus_ease < 1 || shell->page_ease < 1 || shell->store.shift_ease < 1 || film->slide_ease < 1 || film->back_ease < 1;
 }
 
 static float focus_of(const Shell *shell, int row, int column) {
@@ -373,10 +375,18 @@ static float row_focus(const Shell *shell, int row) {
     return shell->old_row == row ? 1 - shell->focus_ease : 0;
 }
 
-/* The home page belongs to the picture. The bar with the pages and the words about the film come with the focus. */
+/*
+ * How far the focus is above the apps of the home page, on the film or in the bar of pages. Both show there
+ * together, so going from one to the other moves nothing but the focus.
+ */
+static bool row_above(const Shell *shell, int row) {
+    return row == 0 || (row > 0 && row < shell->row_count && shell->rows[row].kind == ROW_HERO);
+}
+
 static float hero_words(const Shell *shell) {
-    for (int r = 1; r < shell->row_count; ++r) if (shell->rows[r].kind == ROW_HERO) return row_focus(shell, r);
-    return 0;
+    bool before = row_above(shell, shell->old_row);
+    if (row_above(shell, shell->row)) return before ? 1 : shell->focus_ease;
+    return before ? 1 - shell->focus_ease : 0;
 }
 
 /* Shared pieces */
@@ -410,10 +420,17 @@ static float action(Shell *shell, Icon icon, const char *name, float x, float y,
         return ACTION_H;
     }
     int width = (int)text_width(shell, FONT_HEAD, name) + 84;
-    /* The first one stays bright while the focus is elsewhere on the page. */
-    bool rests = !column && shell->row != row;
+    /* The first one of a film page stays bright while the focus is elsewhere. On the home page the bar above is as bright. */
+    bool rests = !column && shell->row != row && shell->page != PAGE_HOME;
     if (rests) art_shape(&shell->art, SPRITE_PANEL, x, y, width, ACTION_H, ACTION_H / 2, bright_top, bright_bottom, 0, 0.92f * alpha);
-    else panel(shell, x, y, width, ACTION_H, ACTION_H / 2, focus, 0.03f, alpha);
+    else {
+        static const SDL_Color dark = {20, 20, 26, 120};
+        if (focus < 1) {
+            art_shape(&shell->art, SPRITE_PANEL, x, y, width, ACTION_H, ACTION_H / 2, dark, dark, 0, alpha * (1 - focus));
+            art_shape(&shell->art, SPRITE_RING, x, y, width, ACTION_H, ACTION_H / 2, white, white, 0, 0.45f * alpha * (1 - focus));
+        }
+        if (focus > 0) panel(shell, x, y, width, ACTION_H, ACTION_H / 2, focus, 0.03f, alpha * focus);
+    }
     SDL_Color color = rests || focus > 0.5f ? ink : white;
     art_icon(&shell->art, icon, x + 25, y + 13, 22, color, alpha);
     text(shell, FONT_HEAD, name, x + 57, y + ACTION_H / 2.0f, 0, 0, color, alpha);
@@ -530,7 +547,7 @@ static void draw_nav(Shell *shell) {
     Art *art = &shell->art;
     float x = PAGE_X, width;
     char value[48];
-    float focus = row_focus(shell, 0), alpha = shell->page == PAGE_HOME ? focus : 1;
+    float focus = row_focus(shell, 0), alpha = shell->page == PAGE_HOME ? hero_words(shell) : 1;
     if (alpha < 1) draw_corner(shell, (1 - alpha) * (1 - shell->scroll.value / 70));
     if (alpha <= 0.01f) return;
     clock_text(shell, value, sizeof(value));
@@ -688,7 +705,7 @@ static void draw_scenic(Shell *shell) {
                     const StoreUi *store = &shell->store;
                     bool moving = store->moving[0], own = r == shell->row && i == shell->columns[r];
                     SDL_FPoint shift = store->shift[row->first + i];
-                    float left = 1 - shell->focus_ease, x = PAGE_X + TILE_STEP * (float)i + shift.x * left, top = y + shift.y * left;
+                    float left = 1 - store->shift_ease, x = PAGE_X + TILE_STEP * (float)i + shift.x * left, top = y + shift.y * left;
                     draw_tile(shell, &store->tiles[row->first + i], x, top, moving ? own : focus_of(shell, r, i), moving && !own ? 0.5f : 1, false);
                     if (!moving || !own) continue;
                     /* Arrows show where the tile can go. */

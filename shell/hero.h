@@ -192,7 +192,7 @@ static void hero_layer(Shell *shell, uint64_t key, int top, float dim, float alp
 /* The background of the home page and of the wall of films. */
 static void hero_backdrop(Shell *shell, int top, float alpha) {
     const FilmUi *film = &shell->film;
-    float dim = shell->dim.value, words = shell->page == PAGE_HOME ? fmaxf(hero_words(shell), row_focus(shell, 0)) : 1;
+    float dim = shell->dim.value, words = shell->page == PAGE_HOME ? hero_words(shell) : 1;
     if (film->back_ease >= 1 || alpha < 1) hero_layer(shell, film->back_key, top, dim, alpha);
     else {
         hero_layer(shell, film->back_old, top, dim, 1);
@@ -240,7 +240,7 @@ static void hero_slide(Shell *shell, int index, float left, float top, float alp
     else film_details(shell, index, facts, left + 2, top + 154, HERO_TEXT_W, white, alpha);
     if (words <= 0.01f) return;
     if (resume) film_details(shell, index, facts, left + 2, top + 186, HERO_TEXT_W, white, words);
-    paragraph(shell, FONT_BODY, work->overview, left + 2, top + (resume ? 220 : 192), HERO_TEXT_W, resume ? 1 : 2, summary_color, words);
+    paragraph(shell, FONT_BODY, work->overview, left + 2, top + (resume ? 220 : 192), HERO_TEXT_W, 2, summary_color, words);
 }
 
 static void draw_slides(Shell *shell, int row, float alpha) {
