@@ -16,3 +16,9 @@ CONFIG_SND_SOC=y
 # Shared network folders (SMB)
 CONFIG_CIFS=m
 CONFIG_NLS_UTF8=m
+
+# DVD, Blu-ray and audio CD in USB drives
+CONFIG_BLK_DEV_SR=m
+CONFIG_ISO9660_FS=m
+CONFIG_JOLIET=y
+CONFIG_UDF_FS=m

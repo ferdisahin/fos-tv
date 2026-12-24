@@ -179,9 +179,9 @@ static void tiles_collect(Shell *shell) {
         if (i == store->installed.count) for (int j = 0; j < COUNT_OF(own); ++j) store->tiles[store->tile_count++] = own[j];
         if (i == 2 * store->installed.count) break;
         const AppFacts *app = &store->installed.items[i % store->installed.count];
-        if (!(app->abilities & (APP_BROWSE | APP_SCREEN | APP_CAST)) != (i >= store->installed.count) || !app_enabled(app->id)) continue;
+        if (!(app->abilities & (APP_BROWSE | APP_SCREEN | APP_CAST | APP_DISC)) != (i >= store->installed.count) || !app_enabled(app->id)) continue;
         Tile *tile = &store->tiles[store->tile_count++];
-        *tile = (Tile){"", "", app->icon, app->top, app->bottom, app->abilities & (APP_BROWSE | APP_SCREEN | APP_CAST) ? PAGE_APP : PAGE_APPS, app->logo};
+        *tile = (Tile){"", "", app->icon, app->top, app->bottom, app->abilities & (APP_BROWSE | APP_SCREEN | APP_CAST | APP_DISC) ? PAGE_APP : PAGE_APPS, app->logo};
         strcpy(tile->id, app->id);
         SDL_strlcpy(tile->name, app->name, sizeof(tile->name));
     }
@@ -283,7 +283,7 @@ static void build_app(Shell *shell) {
     }
     if (app) {
         bool on = app_enabled(app->id);
-        if ((app->abilities & (APP_BROWSE | APP_SCREEN | APP_CAST)) && on) item_add(shell, ITEM_ACTION, SET_APP_OPEN, ICON_PLAY, T("Aç"), NULL);
+        if ((app->abilities & (APP_BROWSE | APP_SCREEN | APP_CAST | APP_DISC)) && on) item_add(shell, ITEM_ACTION, SET_APP_OPEN, ICON_PLAY, T("Aç"), NULL);
         item_add(shell, ITEM_TOGGLE, SET_APP_ON, ICON_CHECK, T("Etkin"), NULL)->on = on;
         if ((app->abilities & APP_HISTORY) && on) history_items(shell, app);
         if (app->field_count) item_add(shell, ITEM_SECTION, 0, 0, T("Ayarlar"), NULL);
@@ -392,6 +392,7 @@ static void app_remove(Shell *shell, const char *id) {
     if (strcmp(shell->listen.app, id) == 0) listen_stop(shell);
     if (strcmp(shell->web.app, id) == 0) web_close(shell);
     if (strcmp(shell->cast.app, id) == 0) cast_end(shell);
+    if (strcmp(disc_feed_app, id) == 0) disc_end(shell);
     apps_remove(&shell->apps, id);
     DIR *settings = settings_directory(directory, sizeof(directory), false) ? opendir(directory) : NULL;
     while (settings && (entry = readdir(settings))) if (strncmp(entry->d_name, prefix, strlen(prefix)) == 0) setting_forget(entry->d_name);
@@ -693,6 +694,10 @@ static void app_run_open(Shell *shell, const char *id) {
     }
     if (app->abilities & APP_CAST) {
         cast_open(shell, app->id);
+        return;
+    }
+    if (app->abilities & APP_DISC) {
+        disc_open_app(shell);
         return;
     }
     app_leave(shell);

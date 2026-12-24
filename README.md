@@ -8,12 +8,13 @@ FOS TV is an experimental Linux TV operating system, starting with the Raspberry
 
 ## Where things stand
 
-The project is at version **0.9.15**, an early development milestone. The independent BusyBox-based system now boots on a Raspberry Pi 4 from microSD, with a native launcher and local media playback. The interface is available in Turkish, English, German and Chinese.
+The project is at version **0.9.16**, an early development milestone. The independent BusyBox-based system now boots on a Raspberry Pi 4 from microSD, with a native launcher and local media playback. The interface is available in Turkish, English, German and Chinese.
 
 Here is what I have running on the Pi so far.
 
 - A home screen that belongs to the picture: a film fills the screen, the apps sit on one glass shelf, and the page bar only appears when the focus goes up to it. Rows of posters follow below.
-- Apps from a store. They are separate programs that run without rights, and can be switched off, updated or removed. There are six so far: Browser, FOS Cast, Radio, TMDB, OpenSubtitles and Trakt.
+- Apps from a store. They are separate programs that run without rights, and can be switched off, updated or removed. There are seven so far: Browser, FOS Cast, Player, Radio, TMDB, OpenSubtitles and Trakt.
+- DVDs, Blu-ray discs, audio CDs and disc images with the [Player](https://github.com/ferdisahin/fos-app-player) app. When a disc is inserted, FOS asks whether to play or copy it. Copies are MKV files without compressing anything again, FLAC files or an image of the whole disc, on the device, a USB drive or a network folder. Protected discs, which most films from a shop are, are recognised and refused: FOS does not remove any protection. Tested with discs made for the purpose as image files, not yet with a real drive.
 - A web browser for the remote control, as an app: films from web pages fill the screen with one key, and pop-up windows stay closed.
 - Internet radio and music that keep playing while you move through the menus.
 - A page for each film with its director, cast and similar titles from your library.
@@ -55,7 +56,7 @@ Here is what I have running on the Pi so far.
 - A film pauses while the TV drops the connection, for example when it changes its input, and continues after it.
 - Sounds for keys in the menus, which can be switched off.
 - A logo instead of text while the system starts. On the Pi here the home screen appears about 6 seconds after Linux starts, with the films of the last time, and Wi-Fi is ready after about 7.
-- Persistent volume, automatic network time synchronization, read-only USB media mounting and authenticated remote runtime updates.
+- Persistent volume, automatic network time synchronization, USB drives mounted read-only, except while a disc is copied to one, and authenticated remote runtime updates.
 
 The headless display uses a shared framebuffer. The renderer and the remote display server are separate processes, which means I can restart the shell after changing the code without closing the Mac's live connection.
 
@@ -268,7 +269,7 @@ The image contains no accounts with passwords, networks or keys. SSH and the rem
 
 From version 0.9.4 on, *Ayarlar > Sistem > Güncellemeleri Denetle* looks for a newer [release](https://github.com/ferdisahin/fos-tv/releases) and installs it. FOS looks at the list of releases once a day and tells you when there is a new one. It is only downloaded and installed when you say so, and *Yeni Sürümü Haber Ver* switches the daily look off. The download comes from GitHub over HTTPS and must match the SHA-256 that GitHub lists for it. From version 0.9.8 on, a device also wants the signature of the project beside the package (Ed25519), so that a stolen GitHub account is not enough to send out an update. Apps from the store are checked by their SHA-256 only. If the new version ends three times in a row soon after it starts, the last one returns by itself. *Önceki Sürüme Dön* does the same by hand. Settings and files are kept. Older versions need the image.
 
-For a release `v<version>`, attach the package that `tools/make-update.sh` makes from a staging directory. It must contain every runtime file that changed since 0.9.4. From 0.9.6 on these are `usr/bin/fos-shell`, `usr/bin/fos-storage`, `usr/lib/fos/streaming/fos-grow`, `usr/lib/fos/streaming/fos-splash`, `usr/bin/fos-session`, `usr/bin/fos-network`, `usr/lib/fos/bluetooth/bluetoothd.conf`, `etc/init.d/rcS`, `usr/bin/fos-remote-server` and `usr/lib/fos/streaming/gstreamer/libgsticydemux.so`. Sign it with `tools/sign-update.sh` and attach the `.sig` file too. Keep the private key out of the repository.
+For a release `v<version>`, attach the package that `tools/make-update.sh` makes from a staging directory. It must contain every runtime file that changed since 0.9.4. From 0.9.6 on these are `usr/bin/fos-shell`, `usr/bin/fos-storage`, `usr/lib/fos/streaming/fos-grow`, `usr/lib/fos/streaming/fos-splash`, `usr/bin/fos-session`, `usr/bin/fos-network`, `usr/lib/fos/bluetooth/bluetoothd.conf`, `etc/init.d/rcS`, `usr/bin/fos-remote-server` and `usr/lib/fos/streaming/gstreamer/libgsticydemux.so`, and from 0.9.16 on also `usr/bin/fos-usb-media` and `usr/lib/fos/streaming/gstreamer/libgstdeinterlace.so`. Sign it with `tools/sign-update.sh` and attach the `.sig` file too. Keep the private key out of the repository.
 
 ## Build an image
 
@@ -280,13 +281,14 @@ For the source-built image, use the [Buildroot](https://buildroot.org/) 2026.02.
 ./platform/buildroot/build.sh /path/to/buildroot-2026.02.3 /path/to/output
 ```
 
-The resulting image is `/path/to/output/images/sdcard.img`. A separate media-enabled defconfig is available as the third argument to the build script.
+The resulting image is `/path/to/output/images/sdcard.img`. A separate media-enabled defconfig is available as the third argument to the build script. It includes the Player app, whose source is expected in `fos-app-player` beside this folder. The package `fos-dvdread` builds libdvdread without libdvdcss, because the libdvdread of Buildroot always brings it along.
 
 ## Next on the list
 
 - Check HDR colours and live TV by eye on a physical TV.
 - Measure complete cold-boot time from power-on and validate physical HDMI audio and CEC key reception.
 - Try Bluetooth speakers and more remotes. One real remote works; the pairing page of the first start has only been tested against a simulated service.
+- Try the Player app with a real DVD and Blu-ray drive.
 - Verify USB drives by hand on the Pi. Mounting and removal have only been tested with a disk image.
 - Then add more apps, a music library and control from a phone.
 - Refine storage, recovery and application isolation.
@@ -295,6 +297,6 @@ The resulting image is `/path/to/output/images/sdcard.img`. A separate media-ena
 
 FOS TV is under the [MIT licence](LICENSE): anyone may use, change and share it, also in their own products, as long as the copyright notice with the name *Ferdi Sahin* and the licence text stay with it. A link to this repository is welcome.
 
-This covers the code of this repository. The fonts (OFL), the films in the pictures, the logos of other services, the data that FOS shows and the open-source programs in the image keep their own licences and owners; `COMPONENTS.txt` of each release lists the programs. The apps have repositories of their own, and FOS Cast is under the GPL.
+This covers the code of this repository. The fonts (OFL), the films in the pictures, the logos of other services, the data that FOS shows and the open-source programs in the image keep their own licences and owners; `COMPONENTS.txt` of each release lists the programs. The apps have repositories of their own, and FOS Cast and Player are under the GPL.
 
 FOS is still in development. The focus right now is getting the fundamentals right on the Pi before expanding to more hardware.

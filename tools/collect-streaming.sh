@@ -10,7 +10,7 @@ target=$1/usr/lib/fos/streaming
 present=${2:-/dev/null}
 libraries=/usr/lib/aarch64-linux-gnu
 mkdir -p "$target/gstreamer" "$target/gio" "$1/etc/ssl/certs"
-for name in soup hls subparse jpeg png; do cp -L "$libraries/gstreamer-1.0/libgst$name.so" "$target/gstreamer/"; done
+for name in soup hls subparse jpeg png deinterlace; do cp -L "$libraries/gstreamer-1.0/libgst$name.so" "$target/gstreamer/"; done
 cp -L "$libraries/gio/modules/libgiognutls.so" "$target/gio/"
 cp -L /etc/ssl/certs/ca-certificates.crt "$1/etc/ssl/certs/"
 # libsoup is loaded by the plugin at run time, so ldd does not list it.

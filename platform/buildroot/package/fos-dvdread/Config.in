@@ -1,0 +1,8 @@
+config BR2_PACKAGE_FOS_DVDREAD
+	bool "fos-dvdread"
+	depends on BR2_TOOLCHAIN_HAS_THREADS
+	help
+	  libdvdread as a static library, without libdvdcss. The libdvdread
+	  of Buildroot always comes together with libdvdcss, which removes
+	  the protection of DVDs. FOS TV does not do that, so do not
+	  select that package.

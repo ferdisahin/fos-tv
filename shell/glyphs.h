@@ -65,6 +65,13 @@ static int glyph_layers(int icon, float x, float y, GlyphLayer *layer) {
             LAYER(d, 1, 0.96f);
             break;
         }
+        case ICON_DISC: {
+            float away = hypotf(x, y);
+            LAYER(fmaxf(away - 23, 4 - away), 0.62f, 0.42f);
+            LAYER(fminf(sd_arc((x - y) * 0.7071f, (x + y) * 0.7071f, 15.5f, 0.42f), sd_arc((y - x) * 0.7071f, (x + y) * 0.7071f, 15.5f, 0.42f)) - 1.9f, 1, 0.96f);
+            LAYER(fmaxf(away - 8.5f, 4 - away), 1, 0.9f);
+            break;
+        }
         case ICON_PERSON:
             LAYER(fmaxf(hypotf(x * 0.86f, y - 22) - 18, y - 21), 0.72f, 0.5f);
             LAYER(sd_circle(x, y + 9, 10.5f), 1, 0.9f);

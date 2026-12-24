@@ -121,7 +121,7 @@ static void build_usb(Shell *shell) {
         item->key = live_hash(drive->name);
         if (strcmp(drive->name, shell->usb_leaving) == 0) snprintf(item->value, sizeof(item->value), "%s", T("Çıkarılıyor…"));
     }
-    item_add(shell, ITEM_NOTE, 0, 0, shell->usb_count ? T("Çıkarmak istediğin belleği seç. Yalnızca okunur, içindekiler değişmez.") : T("Takılı USB bellek yok."), NULL);
+    item_add(shell, ITEM_NOTE, 0, 0, shell->usb_count ? T("Çıkarmak istediğin belleği seç. Yalnızca disk kopyalarken yazılır.") : T("Takılı USB bellek yok."), NULL);
 }
 
 /* The mode of the TV */
@@ -382,7 +382,9 @@ static void device_accept(Shell *shell, const Dialog *done) {
     char current[16];
     switch (done->id) {
         case SET_USB:
-            if (done->selected == 0 && !usb_eject(shell, done->values[0])) notice(shell, T("USB bellek çıkarılamadı."));
+            if (done->selected == 0 && shell->disc.job.child > 0 && shell->disc.order.place == PLACE_USB && strcmp(shell->disc.order.name, done->values[0]) == 0)
+                notice(shell, T("Bu belleğe kopyalama sürüyor."));
+            else if (done->selected == 0 && !usb_eject(shell, done->values[0])) notice(shell, T("USB bellek çıkarılamadı."));
             break;
         case SET_DISPLAY:
             if (!settings_text("display_mode", current, sizeof(current))) strcpy(current, "auto");

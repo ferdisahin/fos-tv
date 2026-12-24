@@ -1,0 +1,13 @@
+config BR2_PACKAGE_FOS_PLAYER
+	bool "fos-player"
+	depends on BR2_PACKAGE_FOS_SHELL_MEDIA
+	depends on BR2_TOOLCHAIN_HAS_THREADS
+	depends on !BR2_STATIC_LIBS
+	select BR2_PACKAGE_FFMPEG
+	select BR2_PACKAGE_LIBBLURAY
+	select BR2_PACKAGE_LIBCDIO
+	select BR2_PACKAGE_FOS_DVDREAD
+	help
+	  The Player app for DVD, Blu-ray, audio CD and disc images.
+	  Its source is expected beside the fos-tv folder, or where
+	  FOS_PLAYER_PATH says.

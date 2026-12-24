@@ -1,1 +1,3 @@
 source "$BR2_EXTERNAL_FOS_PATH/package/fos-shell/Config.in"
+source "$BR2_EXTERNAL_FOS_PATH/package/fos-dvdread/Config.in"
+source "$BR2_EXTERNAL_FOS_PATH/package/fos-player/Config.in"

@@ -1,5 +1,6 @@
 #!/bin/sh
-# Removable USB media is mounted read-only and never formatted.
+# Removable USB media is mounted read-only and never formatted. A drive can be written to only while the interface
+# copies a disc to it. The files of a disc in a USB drive are shown when the interface asks for them.
 set -eu
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin
 export LD_LIBRARY_PATH=/usr/lib/aarch64-linux-gnu:/usr/lib
@@ -40,7 +41,10 @@ state=/run/fos/usb
 generation=/run/fos/media-generation
 log=/run/fos/usb.log
 [ ! -L "$media" ] || exit 1
-mkdir -p "$media" "$state/eject" "$state/labels"
+mkdir -p "$media" "$state/eject" "$state/labels" "$state/write" "$state/disc"
+rm -f "$state/write/"* "$state/disc/"*
+# There is nothing that loads drivers when a drive is plugged in later.
+for module in sr_mod udf isofs; do modprobe "$module" 2>/dev/null || true; done
 chmod 755 "$media"
 chown 0:0 "$media"
 counter=0
@@ -58,6 +62,63 @@ mounted() {
     awk -v target="$1" '$5 == target {found=1} END {exit !found}' "$mountinfo"
 }
 
+writable() {
+    awk -v target="$1" '$5 == target {rw = $6 ~ /^rw(,|$)/} END {exit !rw}' "$mountinfo"
+}
+
+# Make a drive ready to be written to, or read-only again.
+turn() {
+    name=$1 way=$2 target=$media/$1 options=nosuid,nodev,noexec
+    if [ "$way" = ro ]; then
+        sync -f "$target" 2>/dev/null || sync
+        mount -o "remount,ro,$options" "$target" 2>/dev/null || return 1
+        printf 'FOS_USB_READONLY %s\n' "$name" >> "$log"
+        notify
+        return 0
+    fi
+    type=$(awk -v target="$target" '$5 == target {for (i = 7; i < NF; ++i) if ($i == "-") type = $(i + 1)} END {print type}' "$mountinfo")
+    if [ "$type" = ext4 ]; then
+        # It was mounted without its journal, so it has to be mounted anew.
+        umount "$target" 2>/dev/null || return 1
+        if ! mount -t ext4 -o "rw,$options" "/dev/$name" "$target" 2>/dev/null; then
+            # An app with a system of its own can still hold the old mount. Then write without the journal.
+            mount -t ext4 -o "ro,$options,noload" "/dev/$name" "$target" || return 1
+            mount -o "remount,rw,$options" "$target" 2>/dev/null || return 1
+        fi
+    else
+        mount -o "remount,rw,$options" "$target" 2>/dev/null || return 1
+    fi
+    printf 'FOS_USB_WRITABLE %s\n' "$name" >> "$log"
+}
+
+# The files of a disc. The interface takes its request back when the disc changes.
+disc() {
+    name=$1 target=$media/$1
+    parameter=$sysfs/class/block/$name/events_poll_msecs
+    [ ! -w "$parameter" ] || [ "$(cat "$parameter")" = 2000 ] || echo 2000 > "$parameter" 2>/dev/null || true
+    if [ -e "$state/disc/$name" ]; then
+        ! mounted "$target" || return 0
+        [ ! -e "$state/disc/$name.failed" ] || return 0
+        mkdir -p "$target"
+        /usr/bin/fos-blkid -p -o value -s LABEL "/dev/$name" > "$state/labels/$name" 2>/dev/null || true
+        for type in udf iso9660; do
+            mount -t "$type" -o ro,nosuid,nodev,noexec "/dev/$name" "$target" 2>/dev/null || continue
+            printf 'FOS_DISC_MOUNTED %s %s\n' "$name" "$type" >> "$log"
+            notify
+            return 0
+        done
+        rmdir "$target" 2>/dev/null || true
+        touch "$state/disc/$name.failed"
+    else
+        rm -f "$state/disc/$name.failed"
+        mounted "$target" || return 0
+        umount "$target" 2>/dev/null || umount -l "$target" || return 0
+        rmdir "$target" 2>/dev/null || true
+        rm -f "$state/labels/$name"
+        notify
+    fi
+}
+
 disk_of() {
     node=$(readlink -f "$sysfs/class/block/$1")
     [ ! -r "$node/partition" ] || node=$(dirname "$node")
@@ -70,7 +131,7 @@ eject() {
     drive=$(disk_of "$1")
     for name in $candidates; do
         [ "$(disk_of "$name")" = "$drive" ] || continue
-        touch "$state/$name"
+        case "$name" in sr*) rm -f "$state/disc/$name" ;; *) touch "$state/$name" ;; esac
         target=$media/$name
         if mounted "$target"; then
             umount "$target" 2>/dev/null || { sleep 1; umount "$target" 2>/dev/null; } || umount -l "$target" || { rm -f "$state/$name"; continue; }
@@ -112,7 +173,15 @@ while :; do
         target=$media/$name
         device=/dev/$name
         [ -b "$device" ] && [ ! -L "$target" ] || continue
-        mounted "$target" && continue
+        case "$name" in sr*) disc "$name"; continue ;; esac
+        if mounted "$target"; then
+            if [ -e "$state/write/$name" ]; then
+                writable "$target" || turn "$name" rw || true
+            elif writable "$target"; then
+                turn "$name" ro || true
+            fi
+            continue
+        fi
         [ ! -e "$state/$name" ] || continue
         type=$(/usr/bin/fos-blkid -p -o value -s TYPE "$device" 2>/dev/null || true)
         options=ro,nosuid,nodev,noexec

@@ -39,7 +39,7 @@ typedef enum {
     ICON_HEAT, ICON_BOLT, ICON_FILE, ICON_LEAF, ICON_WIFI, ICON_WIFI_FAIR, ICON_WIFI_WEAK, ICON_BLUETOOTH,
     ICON_SPEAKER, ICON_LOCK, ICON_CHECK, ICON_KEYBOARD, ICON_MOON, ICON_STAR, ICON_SEARCH, ICON_LIST,
     ICON_RADIO, ICON_PAUSE, ICON_NEXT, ICON_PREVIOUS, ICON_STORE, ICON_DOWNLOAD, ICON_TRASH, ICON_BACK, ICON_CAST, ICON_PHOTO, ICON_PERSON, ICON_KIDS,
-    ICON_SUN, ICON_CLOUD, ICON_SUN_CLOUD, ICON_MOON_CLOUD, ICON_RAIN, ICON_SNOW, ICON_STORM, ICON_FOG
+    ICON_SUN, ICON_CLOUD, ICON_SUN_CLOUD, ICON_MOON_CLOUD, ICON_RAIN, ICON_SNOW, ICON_STORM, ICON_FOG, ICON_DISC
 } Icon;
 
 typedef enum { SPRITE_PANEL, SPRITE_RING, SPRITE_GLOW, SPRITE_ICON, SPRITE_GLYPH } SpriteKind;
@@ -150,6 +150,10 @@ static float sd_icon(int icon, float x, float y) {
             for (int i = 0; i < 2; ++i) d = fminf(d, px >= 0 && py >= 0 ? fabsf(hypotf(px, py) - 7 - 6 * (float)i) : fminf(hypotf(px - 7 - 6 * (float)i, py), hypotf(px, py - 7 - 6 * (float)i)));
             return fminf(d - s, sd_circle(px, py, 2));
         }
+        case ICON_DISC:
+            d = fminf(fabsf(r - 20), fabsf(r - 5.5f));
+            /* The light on it runs from one corner to the other. */
+            return fminf(d, fminf(sd_arc((x - y) * 0.7071f, (x + y) * 0.7071f, 12.8f, 0.4f), sd_arc((y - x) * 0.7071f, (x + y) * 0.7071f, 12.8f, 0.4f))) - s;
         case ICON_PHOTO:
             /* Mountains under the sun, in a frame. */
             d = fminf(fabsf(sd_box(x, y, 20, 16, 4)), PATH(x, y, -19, 9, -8, -2, 3, 9, 9, 3, 19, 12));

@@ -34,6 +34,7 @@ typedef struct {
 typedef struct {
     int canvas_width;
     int canvas_height;
+    float stretch; /* How much wider than high a dot is, or 0. */
     int count;
     struct {
         SDL_Surface *surface;

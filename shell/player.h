@@ -20,6 +20,11 @@
 #endif
 #include "screen_video.h"
 #include "picture_subtitles.h"
+#include "disc_subtitles.h"
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #define PLAYER_TRACKS 16
 #define PLAYER_CUES 768
@@ -28,8 +33,8 @@
 typedef struct {
     char language[12];
     char title[64];
-    bool usable; /* Subtitles of DVDs cannot be shown. */
-    bool pictures; /* Subtitles of Blu-ray discs. */
+    bool usable;
+    bool pictures; /* Subtitles of discs. */
     const void *stream;
 } PlayerTrack;
 
@@ -39,6 +44,22 @@ typedef struct {
     double end;
     char text[512];
 } PlayerCue;
+
+/*
+ * A title of a disc. An app reads the disc and sends the title as one stream from any moment on, so to go to
+ * another place it is started again there. The path of a title is "disc:film|sound:NUMBER:MILLISECONDS:FILE".
+ */
+#define PLAYER_DISC "disc:"
+#define PLAYER_DISC_WAIT 350 /* Several steps in a row are one jump. */
+
+typedef struct {
+    pid_t child;
+    int stream;
+    int notes;
+} PlayerFeed;
+
+static bool (*player_feed_open)(const char *path, double from, PlayerFeed *feed);
+static double player_feed_from; /* Where the next start begins. */
 
 typedef struct {
     bool active;
@@ -88,6 +109,15 @@ typedef struct {
     PlayerCue cues[PLAYER_CUES];
     int cue_next;
     PictureStore pictures;
+    bool fed;        /* A title of a disc. */
+    PlayerFeed feed;
+    char feed_note[64];
+    double base;     /* The moment of the title at which the stream began. */
+    double feed_target;
+    Uint64 feed_due;
+    int sound_wanted; /* From the start before a jump. */
+    bool sound_only;
+    bool smooth;     /* Pictures of two halves are put together. */
     int volume;
     bool muted;
     Uint64 last_query;
@@ -132,6 +162,22 @@ static bool player_sound_only;
 /* Let the TV run at the pace of the film. */
 static bool player_match;
 
+static void player_feed_close(PlayerFeed *feed) {
+    if (feed->child > 0) {
+        kill(feed->child, SIGKILL);
+        while (waitpid(feed->child, NULL, 0) < 0 && errno == EINTR);
+        close(feed->stream);
+        close(feed->notes);
+    }
+    memset(feed, 0, sizeof(*feed));
+}
+
+/* The length of a title in seconds, or 0. */
+static double player_feed_length(const char *path) {
+    long long length = 0;
+    return sscanf(path, PLAYER_DISC "%*[a-z]:%*d:%lld:", &length) == 1 && length > 0 ? (double)length / 1000 : 0;
+}
+
 static void player_stop(Player *player) {
 #ifdef FOS_HAVE_GSTREAMER
     if (player->frames > 0)
@@ -148,6 +194,7 @@ static void player_stop(Player *player) {
     if (player->pipeline) gst_object_unref(player->pipeline);
     picture_clear(&player->pictures);
 #endif
+    player_feed_close(&player->feed);
     if (player->texture) SDL_DestroyTexture(player->texture);
     memset(player, 0, sizeof(*player));
 }
@@ -414,15 +461,51 @@ static void player_error(Player *player, const char *error) {
  */
 static GMutex player_cue_lock;
 
+/* The colours of the subtitles of a DVD come with an event before the first one. */
+static bool player_disc_colours(GstPad *pad, uint32_t colours[16]) {
+    bool found = false;
+    for (guint i = 0; !found; ++i) {
+        GstEvent *event = gst_pad_get_sticky_event(pad, GST_EVENT_CUSTOM_DOWNSTREAM_STICKY, i);
+        if (!event) break;
+        const GstStructure *facts = gst_event_get_structure(event);
+        const char *kind = facts ? gst_structure_get_string(facts, "event") : NULL;
+        found = kind && strcmp(kind, "dvd-spu-clut-change") == 0;
+        for (int c = 0; found && c < 16; ++c) {
+            char name[12];
+            int value = 0;
+            snprintf(name, sizeof(name), "clut%02d", c);
+            gst_structure_get_int(facts, name, &value);
+            colours[c] = (uint32_t)value;
+        }
+        gst_event_unref(event);
+    }
+    return found;
+}
+
+/* Keep it as the two pictures of a Blu-ray disc: one that shows, and one that hides it. */
+static void player_disc_cue(Player *player, GstPad *pad, double start, const uint8_t *data, size_t size) {
+    uint32_t colours[16];
+    SpuFacts facts;
+    size_t length = 0;
+    for (int i = 0; i < 16; ++i) colours[i] = i % 4 == 1 ? 0xeb8080 : 0x108080; /* White on black. */
+    player_disc_colours(pad, colours);
+    uint8_t *packet = spu_convert(data, size, colours, &length, &facts), nothing[16];
+    if (!packet) return;
+    picture_add(&player->pictures, pad, start + facts.start, packet, length);
+    if (facts.stop > facts.start) picture_add(&player->pictures, pad, start + facts.stop, nothing, spu_nothing(nothing));
+    free(packet);
+}
+
 static GstPadProbeReturn player_cue_arrived(GstPad *pad, GstPadProbeInfo *probe, gpointer data) {
     Player *player = data;
     GstBuffer *buffer = GST_PAD_PROBE_INFO_BUFFER(probe);
     GstCaps *caps = gst_pad_get_current_caps(pad);
     bool plain = caps && gst_structure_has_name(gst_caps_get_structure(caps, 0), "text/x-raw");
     bool pictures = caps && gst_structure_has_name(gst_caps_get_structure(caps, 0), "subpicture/x-pgs");
+    bool disc = caps && gst_structure_has_name(gst_caps_get_structure(caps, 0), "subpicture/x-dvd");
     if (caps) gst_caps_unref(caps);
     GstMapInfo map;
-    if ((!plain && !pictures) || !buffer || !GST_BUFFER_PTS_IS_VALID(buffer) || !gst_buffer_map(buffer, &map, GST_MAP_READ)) return GST_PAD_PROBE_OK;
+    if ((!plain && !pictures && !disc) || !buffer || !GST_BUFFER_PTS_IS_VALID(buffer) || !gst_buffer_map(buffer, &map, GST_MAP_READ)) return GST_PAD_PROBE_OK;
     GstClockTime start = GST_BUFFER_PTS(buffer);
     GstEvent *event = gst_pad_get_sticky_event(pad, GST_EVENT_SEGMENT, 0);
     if (event) {
@@ -433,8 +516,9 @@ static GstPadProbeReturn player_cue_arrived(GstPad *pad, GstPadProbeInfo *probe,
         gst_event_unref(event);
     }
     g_mutex_lock(&player_cue_lock);
-    if (pictures) {
-        picture_add(&player->pictures, pad, (double)start / GST_SECOND, map.data, map.size);
+    if (pictures || disc) {
+        if (disc) player_disc_cue(player, pad, (double)start / GST_SECOND, map.data, map.size);
+        else picture_add(&player->pictures, pad, (double)start / GST_SECOND, map.data, map.size);
         g_mutex_unlock(&player_cue_lock);
         gst_buffer_unmap(buffer, &map);
         return GST_PAD_PROBE_OK;
@@ -469,12 +553,23 @@ static void player_element_added(GstBin *bin, GstBin *parent, GstElement *elemen
 }
 #endif
 
+/* The next start puts pictures together that consist of two halves. */
+static bool player_halves;
+
 static bool player_start_mode(Player *player, const char *path, const char *title, bool silent,
                               int max_width, int max_height, bool software_only, int drm_fd, int connector_id);
 static void player_set_volume(Player *player, int volume, bool muted);
 static bool player_seek_to(Player *player, double target);
 
 #ifdef FOS_HAVE_GSTREAMER
+/* After a jump on a disc the same language goes on. */
+static void player_sound_again(GstElement *pipeline, gpointer data) {
+    const Player *player = data;
+    gint count = 0;
+    g_object_get(pipeline, "n-audio", &count, NULL);
+    if (player->sound_wanted > 0 && count > player->sound_wanted) g_object_set(pipeline, "current-audio", player->sound_wanted, NULL);
+}
+
 /*
  * The way of the sound to the speakers. A TV takes two channels, and it must be us who mix them: ALSA would
  * leave out the voices in the middle.
@@ -505,6 +600,7 @@ static bool player_start_plain(Player *player, bool software_only) {
     int volume = player->volume;
     bool muted = player->muted, wanted = player_surround;
     player_surround = false;
+    player_feed_from = player->base;
     bool started = player_start_mode(player, path, title, player->silent, player->max_width, player->max_height, software_only, player->drm_fd, player->connector_id);
     player_surround = wanted;
     player_set_volume(player, volume, muted);
@@ -521,6 +617,8 @@ static bool player_sound_element(GstElement *element) {
 
 static bool player_start_mode(Player *player, const char *path, const char *title, bool silent,
                               int max_width, int max_height, bool software_only, int drm_fd, int connector_id) {
+    double from = player_feed_from;
+    player_feed_from = 0;
     player_stop(player);
     player->active = true;
     player->volume = 100;
@@ -543,10 +641,21 @@ static bool player_start_mode(Player *player, const char *path, const char *titl
         return false;
     }
     player->network = strstr(path, "://") != NULL;
+    player->fed = strncmp(path, PLAYER_DISC, sizeof(PLAYER_DISC) - 1) == 0;
+    player->network = player->network && !player->fed;
     player->hardware_candidates = player_decoder_policy(software_only);
+    player->sound_only = player_sound_only;
+    if (player->fed) {
+        player->base = player->position = player->clock = from;
+        player->duration = player_feed_length(path);
+        if (!player_feed_open || !player_feed_open(path, from, &player->feed)) {
+            player_error(player, T("Disk okunamadı."));
+            return false;
+        }
+    }
 
     GError *uri_error = NULL;
-    char *uri = player->network ? g_strdup(path) : gst_filename_to_uri(path, &uri_error);
+    char *uri = player->fed ? g_strdup_printf("fd://%d", player->feed.stream) : player->network ? g_strdup(path) : gst_filename_to_uri(path, &uri_error);
     if (!uri) {
         player_error(player, uri_error ? uri_error->message : T("Dosya yolu açılamadı."));
         g_clear_error(&uri_error);
@@ -599,6 +708,7 @@ static bool player_start_mode(Player *player, const char *path, const char *titl
     } else if (player_sound_only) gst_util_set_object_arg(G_OBJECT(player->pipeline), "flags", "soft-volume+audio");
     else {
         g_signal_connect(player->pipeline, "element-setup", G_CALLBACK(player_whole_pictures), NULL);
+        if (player->fed) g_signal_connect(player->pipeline, "audio-changed", G_CALLBACK(player_sound_again), player);
         /*
          * Subtitles arrive as text and are drawn by the interface. The stream is always read,
          * because adding it to a file that plays stops the picture. Pictures are ignored.
@@ -612,6 +722,12 @@ static bool player_start_mode(Player *player, const char *path, const char *titl
         }
         gst_util_set_object_arg(G_OBJECT(player->pipeline), "flags",
                                 player->text_sink ? "soft-volume+audio+video+text" : "soft-volume+audio+video");
+        if (player_halves) {
+            /* DVDs and old recordings were made of half pictures. */
+            GstElement *filter = gst_element_factory_make("deinterlace", NULL);
+            if (filter) g_object_set(player->pipeline, "video-filter", filter, NULL);
+            player->smooth = true;
+        }
     }
 
     // A virtual display transports video only. A physical TV uses the system audio sink.
@@ -638,6 +754,7 @@ static bool player_start_mode(Player *player, const char *path, const char *titl
     if (started == GST_STATE_CHANGE_FAILURE) {
         if (player->direct) {
             fprintf(stderr, "FOS_VIDEO_FALLBACK kmssink state change failed\n");
+            player_feed_from = player->base;
             return player_start_mode(player, path, title, silent, max_width > 1920 ? 1920 : max_width,
                                      max_height > 1080 ? 1080 : max_height, software_only, -1, -1);
         }
@@ -692,7 +809,7 @@ static void player_track_read(Player *player, bool text, int index, PlayerTrack 
         GstCaps *caps = gst_pad_get_current_caps(pad);
         if (caps) {
             const char *kind = gst_structure_get_name(gst_caps_get_structure(caps, 0));
-            track->pictures = strcmp(kind, "subpicture/x-pgs") == 0;
+            track->pictures = strcmp(kind, "subpicture/x-pgs") == 0 || strcmp(kind, "subpicture/x-dvd") == 0;
             track->usable = track->pictures || strncmp(kind, "text/", 5) == 0 || strncmp(kind, "application/x-ass", 17) == 0 || strncmp(kind, "application/x-ssa", 17) == 0;
             gst_caps_unref(caps);
         }
@@ -720,6 +837,7 @@ static void player_tracks_read(Player *player) {
 static void player_cue(Player *player, double moment, char *value, size_t size) {
     value[0] = '\0';
     if (player->text < 0 || player->text >= player->text_count) return;
+    moment -= player->base;
 #ifdef FOS_HAVE_GSTREAMER
     const PlayerCue *found = NULL;
     g_mutex_lock(&player_cue_lock);
@@ -750,6 +868,11 @@ static bool player_cue_picture(Player *player, const char *value, PictureSubtitl
     for (int i = 0; i < PICTURE_PACKETS && !ok; ++i)
         if (player->pictures.packets[i].data && player->pictures.packets[i].order == order)
             ok = picture_decode(&player->pictures, &player->pictures.packets[i], picture);
+    /* A DVD is stretched to the shape of the film. */
+    if (ok && picture->canvas_height == 1) {
+        picture->canvas_height = player->height > 480 ? 576 : 480;
+        if (player->aspect > 0) picture->stretch = (float)(player->aspect * picture->canvas_height / picture->canvas_width);
+    }
     g_mutex_unlock(&player_cue_lock);
 #else
     (void)player;
@@ -760,8 +883,16 @@ static bool player_cue_picture(Player *player, const char *value, PictureSubtitl
 }
 
 static bool player_toggle(Player *player) {
+    if (player->feed_due) {
+        player->paused = !player->paused;
+        return true;
+    }
 #ifdef FOS_HAVE_GSTREAMER
     if (!player->pipeline || player->failed) return false;
+    if (player->finished && player->fed) {
+        player->paused = false;
+        return player_seek_to(player, 0);
+    }
     if (player->finished) {
         if (!gst_element_seek_simple(player->pipeline, GST_FORMAT_TIME,
                                      GST_SEEK_FLAG_FLUSH | GST_SEEK_FLAG_KEY_UNIT, 0)) return false;
@@ -786,6 +917,14 @@ static bool player_seek_to(Player *player, double target) {
     if (target < 0) target = 0;
     if (player->duration > 0 && target >= player->duration) target = player->duration - 0.05;
     if (target < 0) target = 0;
+    if (player->fed) {
+        if (player->finished) player->paused = false;
+        gst_element_set_state(player->pipeline, GST_STATE_PAUSED);
+        player->feed_target = player->position = player->clock = target;
+        player->feed_due = SDL_GetTicks64() + PLAYER_DISC_WAIT;
+        player->finished = false;
+        return true;
+    }
     /* The packet that would have hidden the last picture may never come. */
     g_mutex_lock(&player_cue_lock);
     picture_clear(&player->pictures);
@@ -976,7 +1115,7 @@ static bool player_sample(Player *player, SDL_Renderer *renderer, GstSample *sam
     const GstSegment *segment = gst_sample_get_segment(sample);
     if (segment && segment->format == GST_FORMAT_TIME && GST_BUFFER_PTS_IS_VALID(buffer)) {
         GstClockTime moment = gst_segment_to_stream_time(segment, GST_FORMAT_TIME, GST_BUFFER_PTS(buffer));
-        if (GST_CLOCK_TIME_IS_VALID(moment)) player->clock = (double)moment / GST_SECOND;
+        if (GST_CLOCK_TIME_IS_VALID(moment)) player->clock = player->base + (double)moment / GST_SECOND;
         /* Count the pictures that came too late to be shown. */
         double step = player->clock - player->last_moment;
         if (step > 0.004 && step < 1) {
@@ -991,10 +1130,64 @@ static bool player_sample(Player *player, SDL_Renderer *renderer, GstSample *sam
 }
 #endif
 
+#ifdef FOS_HAVE_GSTREAMER
+/* Start again at another place, or in another way, and leave everything else as it is. */
+static void player_again(Player *player, double from, bool smooth) {
+    Player old = {.width = player->width, .height = player->height, .pixel_format = player->pixel_format, .aspect = player->aspect, .texture = player->texture,
+                  .paused = player->paused, .volume = player->volume, .muted = player->muted, .silent = player->silent, .sound = player->sound, .text = player->text,
+                  .max_width = player->max_width, .max_height = player->max_height, .software_only = player->software_only, .drm_fd = player->drm_fd,
+                  .connector_id = player->connector_id, .sound_only = player->sound_only, .duration = player->duration, .tracks_known = player->tracks_known};
+    char path[PATH_MAX], title[256];
+    snprintf(path, sizeof(path), "%s", player->path);
+    snprintf(title, sizeof(title), "%s", player->title);
+    /* The last picture stays until there is a new one. */
+    player->texture = NULL;
+    player_feed_from = from;
+    player_sound_only = old.sound_only;
+    player_halves = smooth;
+    player_start_mode(player, path, title, old.silent, old.max_width, old.max_height, old.software_only, old.drm_fd, old.connector_id);
+    player_halves = player_sound_only = false;
+    player_set_volume(player, old.volume, old.muted);
+    if (!player->texture) {
+        player->texture = old.texture;
+        player->width = old.width;
+        player->height = old.height;
+        player->pixel_format = old.pixel_format;
+        player->aspect = old.aspect;
+    } else if (old.texture) SDL_DestroyTexture(old.texture);
+    if (old.tracks_known) {
+        player->sound_wanted = old.sound;
+        player->text = old.text;
+    }
+    player->duration = old.duration;
+    player->seeking = true;
+    player->seek_at = SDL_GetTicks64();
+    if (old.paused && !player->failed) {
+        gst_element_set_state(player->pipeline, GST_STATE_PAUSED);
+        player->paused = true;
+    }
+}
+
+/* What the app says while it sends: where the stream begins, and why it ends. */
+static bool player_feed_read(Player *player) {
+    size_t used = strlen(player->feed_note);
+    ssize_t count = player->feed.child > 0 && used + 1 < sizeof(player->feed_note) ? read(player->feed.notes, player->feed_note + used, sizeof(player->feed_note) - 1 - used) : 0;
+    if (count <= 0) return false;
+    player->feed_note[used + (size_t)count] = '\0';
+    double from;
+    if (sscanf(player->feed_note, "start %lf", &from) == 1 && strchr(player->feed_note, '\n')) player->base = from;
+    return true;
+}
+
+static bool player_feed_broken(const Player *player) {
+    return player->fed && (strstr(player->feed_note, "damaged") || strstr(player->feed_note, "protected"));
+}
+#endif
+
 /* Sleep until the next picture is due, so that it is shown at once. Returns false when there is nothing to wait for. */
 static bool player_wait(Player *player, int milliseconds) {
 #ifdef FOS_HAVE_GSTREAMER
-    if (!player->active || player->failed || player->paused || player->direct || player->buffering || !player->sink || !player->frames) return false;
+    if (!player->active || player->failed || player->feed_due || player->paused || player->direct || player->buffering || !player->sink || !player->frames) return false;
     if (player->arrived) return true;
     player->arrived = gst_app_sink_try_pull_sample(GST_APP_SINK(player->sink), (GstClockTime)milliseconds * GST_MSECOND);
     return player->arrived || !gst_app_sink_is_eos(GST_APP_SINK(player->sink));
@@ -1046,9 +1239,26 @@ static bool player_tag(const GstTagList *tags, const char *name, char *output, s
 }
 #endif
 
+#ifdef FOS_HAVE_GSTREAMER
+/* Whether a small picture consists of two halves. Large ones are left alone, because that is too much work. */
+static bool player_in_halves(GstSample *sample) {
+    GstVideoInfo info;
+    const GstCaps *caps = gst_sample_get_caps(sample);
+    if (!caps || gst_video_is_dma_drm_caps(caps) || !gst_video_info_from_caps(&info, caps) || GST_VIDEO_INFO_HEIGHT(&info) > 576 || !GST_VIDEO_INFO_IS_INTERLACED(&info)) return false;
+    GstElementFactory *factory = gst_element_factory_find("deinterlace");
+    if (factory) gst_object_unref(factory);
+    return factory != NULL;
+}
+#endif
+
 static bool player_poll(Player *player, SDL_Renderer *renderer) {
     if (!player->active || player->failed) return false;
 #ifdef FOS_HAVE_GSTREAMER
+    if (player->feed_due && SDL_GetTicks64() >= player->feed_due) {
+        player_again(player, player->feed_target, player->smooth);
+        return true;
+    }
+    if (player->fed) player_feed_read(player);
     bool changed = false, retry_copy = player->retry_copy, retry_software = false, retry_display = false, retry_plain = false;
     GstMessage *message;
     for (int i = 0; i < 32 && player->bus && (message = gst_bus_pop(player->bus)); ++i) {
@@ -1057,6 +1267,13 @@ static bool player_poll(Player *player, SDL_Renderer *renderer) {
                 GError *error = NULL;
                 gchar *details = NULL;
                 gst_message_parse_error(message, &error, &details);
+                if (player_feed_broken(player)) {
+                    player_error(player, T("Disk okunamadı."));
+                    changed = true;
+                    g_clear_error(&error);
+                    g_free(details);
+                    break;
+                }
                 player_refresh_decoder(player);
                 retry_display = player->direct && player->frames == 0;
                 if (player->surround && GST_IS_ELEMENT(GST_MESSAGE_SRC(message)) && player_sound_element(GST_ELEMENT(GST_MESSAGE_SRC(message)))) {
@@ -1120,6 +1337,12 @@ static bool player_poll(Player *player, SDL_Renderer *renderer) {
                 gst_bin_recalculate_latency(GST_BIN(player->pipeline));
                 break;
             case GST_MESSAGE_EOS:
+                if (player->feed_due) break;
+                if (player_feed_broken(player)) {
+                    player_error(player, T("Diskin bu bölümü okunamadı."));
+                    changed = true;
+                    break;
+                }
                 player->finished = true;
                 player->paused = true;
                 if (player->duration > 0) player->position = player->duration;
@@ -1145,6 +1368,7 @@ static bool player_poll(Player *player, SDL_Renderer *renderer) {
         bool software = player->software_only || retry_software;
         int volume = player->volume;
         bool muted = player->muted;
+        player_feed_from = player->base;
         player_plain = retry_copy;
         player_start_mode(player, path, title, silent, max_width, max_height, software, -1, -1);
         player_plain = false;
@@ -1156,13 +1380,18 @@ static bool player_poll(Player *player, SDL_Renderer *renderer) {
         player->hold_until = 0;
         if (!player->paused && !player->buffering) gst_element_set_state(player->pipeline, GST_STATE_PLAYING);
     }
-    if (!player->failed && player->sink && !player->direct) {
+    if (!player->failed && player->sink && !player->direct && !player->feed_due) {
         GstSample *sample = player->arrived ? player->arrived : player->paused && player->seeking ?
             gst_app_sink_try_pull_preroll(GST_APP_SINK(player->sink), 0) :
             gst_app_sink_try_pull_sample(GST_APP_SINK(player->sink), 0);
         player->arrived = NULL;
         if (sample) {
             if (!player->decoder[0]) player_refresh_decoder(player);
+            if (!player->frames && !player->smooth && !player->network && player_in_halves(sample)) {
+                gst_sample_unref(sample);
+                player_again(player, player->position, true);
+                return true;
+            }
             bool first = !player->frames || player->seeking, drawn = player_sample(player, renderer, sample);
             /* The interface stays as it is while a film runs in its own layer. */
             changed = changed || (drawn && (first || !player->layered));
@@ -1197,10 +1426,10 @@ static bool player_poll(Player *player, SDL_Renderer *renderer) {
         double previous_position = player->position, previous_duration = player->duration;
         /* Until the picture of the new place is there the pipeline may still tell the old one. */
         bool arriving = player->seeking && player->frames > 0 && !player->direct && now - player->seek_at < 1500;
-        if (!arriving && gst_element_query_position(player->pipeline, GST_FORMAT_TIME, &value) && value >= 0)
-            player->position = (double)value / GST_SECOND;
+        if (!arriving && !player->feed_due && gst_element_query_position(player->pipeline, GST_FORMAT_TIME, &value) && value >= 0)
+            player->position = player->base + (double)value / GST_SECOND;
         if (player->direct) player->clock = player->position;
-        if (gst_element_query_duration(player->pipeline, GST_FORMAT_TIME, &value) && value >= 0)
+        if (!player->fed && gst_element_query_duration(player->pipeline, GST_FORMAT_TIME, &value) && value >= 0)
             player->duration = (double)value / GST_SECOND;
         player->last_query = now;
         player->ticked = previous_position != player->position || previous_duration != player->duration;

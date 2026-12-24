@@ -152,7 +152,8 @@ static void share_option(char *options, size_t size, const char *name, const cha
     options[used] = '\0';
 }
 
-static ShareState share_mount(const Share *share, const char *target, const char *address) {
+/* Folders are read-only, except for a copy of a disc. */
+static ShareState share_mount(const Share *share, const char *target, const char *address, bool writable) {
     char device[400], share_only[200], options[1024];
     const char *port = getenv("FOS_SMB_PORT");
     snprintf(device, sizeof(device), "//%s/%s", share->host, share->folder);
@@ -166,7 +167,7 @@ static ShareState share_mount(const Share *share, const char *target, const char
     if (port && *port) share_option(options, sizeof(options), "port", port);
     share_option(options, sizeof(options), "user", share->user[0] ? share->user : "guest");
     share_option(options, sizeof(options), "pass", share->password);
-    int result = mount(device, target, "cifs", MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC | MS_NOATIME, options);
+    int result = mount(device, target, "cifs", (writable ? 0 : MS_RDONLY) | MS_NOSUID | MS_NODEV | MS_NOEXEC | MS_NOATIME, options);
     int error = errno;
     memset(options, 0, sizeof(options));
     if (result == 0) return SHARE_READY;
@@ -251,13 +252,13 @@ static int shares_main(void) {
                 changed = true;
             } else if (reached) {
                 mkdir(target, 0755);
-                state = share_mount(&shares[i], target, address);
+                state = share_mount(&shares[i], target, address, false);
                 if (state == SHARE_READY) changed = true;
                 else rmdir(target);
             } else soon = true;
             if (state == SHARE_READY) {
                 mounted[i] = share_hash(&shares[i]);
-                snprintf(mounted_name[i], sizeof(mounted_name[i]), "%s", shares[i].name);
+                SDL_strlcpy(mounted_name[i], shares[i].name, sizeof(mounted_name[i]));
             }
             size_t used = strlen(status);
             snprintf(status + used, sizeof(status) - used, "%d\n", (int)state);

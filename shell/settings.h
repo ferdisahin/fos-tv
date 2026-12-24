@@ -25,7 +25,8 @@ enum {
     SET_APP_INSTALL, SET_APP_OPEN, SET_APP_ON, SET_APP_FIELD, SET_APP_REMOVE, SET_APP_SEARCH, SET_TILE_MENU, SET_TILE_REMOVE, SET_SUBTITLE_WAIT, SET_SUBTITLE_PICK,
     SET_HISTORY_LINK, SET_HISTORY_LEAVE, SET_WEB_MENU, SET_WEB_ADDRESS, SET_WEB_FIELD, SET_WEB_CHOICE, SET_WEB_CONFIRM, SET_WEB_CLEAR,
     SET_USB, SET_DISPLAY, SET_DISPLAY_KEEP, SET_MARGIN, SET_UPDATE, SET_UPDATE_BACK,
-    SET_WEATHER, SET_WEATHER_PLACE, SET_WEATHER_UNIT, SET_WEATHER_NAME, SET_WEATHER_PICK, SET_ABOUT
+    SET_WEATHER, SET_WEATHER_PLACE, SET_WEATHER_UNIT, SET_WEATHER_NAME, SET_WEATHER_PICK, SET_ABOUT,
+    SET_DISC_KIND, SET_DISC_NAME, SET_DISC_PLACE, SET_DISC_CANCEL
 };
 
 static const char *preferences[] = {"Otomatik", "Hafif", "Standart"};
@@ -101,6 +102,8 @@ static void tv_home(Shell *shell);
 static void weather_activate(Shell *shell, const Item *item);
 static void weather_accept(Shell *shell, const Dialog *done);
 static void weather_typed(Shell *shell, const char *name);
+static void disc_accept(Shell *shell, const Dialog *done);
+static void disc_typed(Shell *shell, const char *name);
 
 static void language_apply(Shell *shell, int language) {
     SDL_AtomicSet(&language_now, language);
@@ -1206,6 +1209,9 @@ static void dialog_accept(Shell *shell) {
             shell->power_request = done.id == SET_POWEROFF ? FOS_EXIT_POWEROFF : FOS_EXIT_REBOOT;
             shell->running = false;
             break;
+        case SET_DISC_KIND:
+        case SET_DISC_PLACE:
+        case SET_DISC_CANCEL: disc_accept(shell, &done); break;
         default:
             if (done.id >= SET_WEATHER) weather_accept(shell, &done);
             else if (done.id >= SET_USB) device_accept(shell, &done);
@@ -1230,6 +1236,7 @@ static void keyboard_accept(Shell *shell) {
         snprintf(typed, sizeof(typed), "%s", dialog->input);
         dialog_close(shell);
         if (id == SET_WEATHER_NAME) weather_typed(shell, typed);
+        else if (id == SET_DISC_NAME) disc_typed(shell, typed);
         else if (id >= SET_APP_INSTALL) app_typed(shell, id, typed, subject);
         else if (id >= SET_FILM_SEARCH) film_typed(shell, id, typed, subject);
         else tv_typed(shell, id, typed);

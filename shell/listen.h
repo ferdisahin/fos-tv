@@ -91,6 +91,11 @@ static void listen_open(Shell *shell) {
     motion_start(shell);
 }
 
+/* The sound goes on behind another page. */
+static void listen_leave(Shell *shell) {
+    shell->listen.open = false;
+}
+
 /* Play one of the entries. The others follow. `app` is empty for files. */
 static void listen_start(Shell *shell, const char *app, const AppEntry *entries, int count, int index) {
     ListenUi *listen = &shell->listen;

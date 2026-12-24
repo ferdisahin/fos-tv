@@ -11,11 +11,11 @@ The program runs under a user of its own, without any rights, and with limits fo
 | Member | Meaning |
 | --- | --- |
 | `id` | Lower-case letters, digits and hyphens |
-| `version`, `format` | For example `1.0.0`, and `1` for the interface described here. `2` is for apps with the ability `cast`, which need FOS TV 0.9.10, and `3` for `history`, which needs 0.9.13 |
+| `version`, `format` | For example `1.0.0`, and `1` for the interface described here. `2` is for apps with the ability `cast`, which need FOS TV 0.9.10, `3` for `history`, which needs 0.9.13, and `4` for `disc`, which needs 0.9.16 |
 | `name`, `summary`, `notice` | A text, or an object with `tr`, `en`, `de` and `zh` |
-| `icon`, `colors` | `radio`, `film`, `music`, `tv`, `subtitles`, `server`, `globe`, `star`, `play` or `cast`, and two colours for the tile. Without a `logo`, FOS TV 0.9.9 and later show dull colours brighter |
+| `icon`, `colors` | `radio`, `film`, `music`, `tv`, `subtitles`, `server`, `globe`, `star`, `play`, `cast` or `disc`, and two colours for the tile. Without a `logo`, FOS TV 0.9.9 and later show dull colours brighter |
 | `logo` | Made by `make-app.py` from a `logo.png` beside `app.json` (up to 256 pixels, transparent). Without it the icon is shown |
-| `abilities` | `browse` (pages), `films` (details of films), `subtitles`, `check` (try the settings), `screen` (draws its own pictures, see below), `cast` (receives the screen of another device), `history` (records what was watched in an account) |
+| `abilities` | `browse` (pages), `films` (details of films), `subtitles`, `check` (try the settings), `screen` (draws its own pictures, see below), `cast` (receives the screen of another device), `history` (records what was watched in an account), `disc` (reads DVDs, Blu-ray discs and the like) |
 | `settings` | Up to four fields with `id`, `name`, `hint`, `secret`, `required` and `limit` |
 
 ## Questions
@@ -47,6 +47,23 @@ An app with the ability `history` connects an account of the viewer. FOS keeps t
 | `leave` | `account` | `{}`, after the access was ended |
 
 Any answer, also an error, can have a new `account`, which replaces the old one. `refused` means that the viewer has to connect again. `again` marks an item that was sent before without an answer, so the app has to look whether it had arrived. FOS sends up to five items at once and repeats what failed.
+
+## Apps that read discs
+
+An app with the ability `disc` is the engine behind the pages for discs, such as [Player](https://github.com/ferdisahin/fos-app-player). FOS watches the drives, asks what to do, plays, chooses names and folders, and shows the progress. The app reads the disc. Another app with the same commands can take its place, for other media or with other libraries.
+
+FOS starts it as a user without rights. Descriptor 3 is the disc or image, open for reading only, and descriptor 4 the file to write or a pipe for notes. The app never gets the path of the target.
+
+| Command | What it does |
+|---|---|
+| `probe PATH` | Prints JSON: `kind` (`dvd`, `bluray`, `audio`, `data` or `none`), `label`, `protected` (empty when it is not), `megabytes`, `mark` (tells discs apart), `series`, `main` and `titles` with `number`, `name`, `seconds`, `megabytes`, `chapters`, `chosen`, `width`, `height`, `sounds` and `subtitles` |
+| `play NUMBER MS PATH` | Writes the title from that moment on to the standard output as Matroska, and `start SECONDS` with the real start to descriptor 4 |
+| `copy NUMBER NAME PATH` | Writes the title into descriptor 4, a film as Matroska and a track of a CD as FLAC |
+| `image PATH` | Writes the whole disc into descriptor 4 |
+
+`PATH` is only needed for audio CDs. While it copies, the app prints `P 0.1234` for the progress, and at the end `OK` or `E` with `damaged`, `protected`, `full` or `failed`. FOS ends it with a signal when the viewer cancels, and removes the unfinished file itself.
+
+An app must report protected discs and must not remove the protection. FOS shows a message for them and offers neither playing nor copying.
 
 ## Apps that draw
 

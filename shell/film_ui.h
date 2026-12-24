@@ -941,13 +941,14 @@ static void subtitle_now(Shell *shell, char *value, size_t size) {
 /* Pictures are made for the whole screen. Only the controls move them. */
 static void draw_picture_subtitles(Shell *shell, bool raised) {
     FilmUi *film = &shell->film;
-    float scale = fminf((float)UI_WIDTH / (float)film->canvas.w, (float)UI_HEIGHT / (float)film->canvas.h), lift = 0;
-    float left = (UI_WIDTH - (float)film->canvas.w * scale) / 2, top = (UI_HEIGHT - (float)film->canvas.h * scale) / 2;
+    float wide = film->canvas_stretch > 0 ? film->canvas_stretch : 1, lift = 0;
+    float scale = fminf((float)UI_WIDTH / ((float)film->canvas.w * wide), (float)UI_HEIGHT / (float)film->canvas.h), across = scale * wide;
+    float left = (UI_WIDTH - (float)film->canvas.w * across) / 2, top = (UI_HEIGHT - (float)film->canvas.h * scale) / 2;
     for (int pass = 0; pass < 2; ++pass)
         for (int i = 0; i < SUBTITLE_LINES; ++i) {
             int width, height;
             if (!film->lines[i] || SDL_QueryTexture(film->lines[i], NULL, NULL, &width, &height) != 0) continue;
-            SDL_FRect area = {left + (float)film->spots[i].x * scale, top + (float)film->spots[i].y * scale, (float)width * scale, (float)height * scale};
+            SDL_FRect area = {left + (float)film->spots[i].x * across, top + (float)film->spots[i].y * scale, (float)width * across, (float)height * scale};
             if (!pass && raised && area.y > UI_HEIGHT / 2.0f) lift = fmaxf(lift, area.y + area.h - 580);
             if (pass) {
                 if (area.y > UI_HEIGHT / 2.0f) area.y -= lift;
@@ -968,6 +969,7 @@ static void draw_subtitles(Shell *shell, bool raised) {
             strcpy(film->shown, value);
             if (player_cue_picture(&shell->player, value, &picture)) {
                 film->canvas = (SDL_Rect){0, 0, picture.canvas_width, picture.canvas_height};
+                film->canvas_stretch = picture.stretch;
                 for (int i = 0; i < picture.count && i < SUBTITLE_LINES; ++i) {
                     film->lines[i] = SDL_CreateTextureFromSurface(shell->renderer, picture.parts[i].surface);
                     film->spots[i] = (SDL_Point){picture.parts[i].x, picture.parts[i].y};

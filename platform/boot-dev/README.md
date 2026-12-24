@@ -61,7 +61,7 @@ For first-time Wi-Fi or opt-in remote development, follow the instructions in `f
 
 Add `fos.recovery=1` to `cmdline.txt` to open the local recovery menu. The experimental `fos.kms_video=1` path tries direct KMS video presentation; physical HDMI testing is required before enabling it by default.
 
-The same runtime has booted on a physical Raspberry Pi 4 with HDMI and a USB keyboard. An existing development device can receive checksum-verified runtime updates over SSH, with recovery of interrupted updates. The data partition stores settings, the last synchronized clock and local media. Removable USB media is mounted read-only.
+The same runtime has booted on a physical Raspberry Pi 4 with HDMI and a USB keyboard. An existing development device can receive checksum-verified runtime updates over SSH, with recovery of interrupted updates. The data partition stores settings, the last synchronized clock and local media. Removable USB media is mounted read-only; `fos-usb-media` makes a drive writable while a disc is copied to it, and shows the files of data discs.
 
 From version 0.9.8 on, updates from the settings are installed only with a valid Ed25519 signature. `tools/make-update.sh` packs the update and `tools/sign-update.sh` writes the signature, which goes into the release beside the package. The public keys, one in use and one spare, are in `shell/update.h`. The private keys stay outside the repository. A build of your own needs your own keys there.
 
@@ -71,7 +71,7 @@ Physical USB insertion/removal, HDMI audio, CEC key reception and Wi-Fi associat
 
 ## Live TV and films
 
-Network streams need the GStreamer soup and HLS plugins, glib-networking for TLS and the certificate authorities. Subtitles and posters need the subparse, JPEG and PNG plugins. Install `gstreamer1.0-plugins-base`, `gstreamer1.0-plugins-good`, `gstreamer1.0-plugins-bad`, `glib-networking` and `ca-certificates` on the build system and `stage.py` includes them. `tools/collect-streaming.sh` collects the same files for an update of an existing device. They are placed in `/usr/lib/fos/streaming`, and `fos-session` adds that directory when it exists. An updater from before version 0.7 refuses these paths, so replace `usr/bin/fos-update` first.
+Network streams need the GStreamer soup and HLS plugins, glib-networking for TLS and the certificate authorities. Subtitles and posters need the subparse, JPEG and PNG plugins, and interlaced DVDs the deinterlace plugin. Install `gstreamer1.0-plugins-base`, `gstreamer1.0-plugins-good`, `gstreamer1.0-plugins-bad`, `glib-networking` and `ca-certificates` on the build system and `stage.py` includes them. `tools/collect-streaming.sh` collects the same files for an update of an existing device. They are placed in `/usr/lib/fos/streaming`, and `fos-session` adds that directory when it exists. An updater from before version 0.7 refuses these paths, so replace `usr/bin/fos-update` first.
 
 Shared network folders are mounted by the kernel's `cifs` module, so no mount helper is needed.
 

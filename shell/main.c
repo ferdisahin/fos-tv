@@ -11,7 +11,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
-#define FOS_VERSION "0.9.15"
+#define FOS_VERSION "0.9.16"
 
 #include "languages.h"
 #include "system.h"
@@ -35,6 +35,7 @@
 #include "app_ask.h"
 #include "apps.h"
 #include "shares.h"
+#include "disc.h"
 #include "app_screen.h"
 #include "qr.h"
 #include "phone.h"
@@ -175,6 +176,7 @@ typedef struct {
     SDL_Texture *lines[SUBTITLE_LINES];
     SDL_Point spots[SUBTITLE_LINES]; /* Of subtitles that are pictures. */
     SDL_Rect canvas;
+    float canvas_stretch;
     TTF_Font *subtitle_font;
     TTF_Font *subtitle_fallback;
     TTF_Font *subtitle_wide;
@@ -294,6 +296,43 @@ typedef struct {
     int peer_version, peer_failures;
     bool sent;            /* The app knows the address of the device. */
 } CastUi;
+
+/* Discs, see disc_ui.h. */
+#define DISC_SETTLED 20000 /* A disc that is there at the start does not open the page. */
+
+typedef enum { DISC_PAGE_ASK, DISC_PAGE_LIST, DISC_PAGE_COPY, DISC_PAGE_PICK, DISC_PAGE_JOB } DiscPage;
+
+typedef struct {
+    DiscPlace place;
+    char name[64], title[64];
+    long free; /* Megabytes, or below 0. */
+} DiscTarget;
+
+typedef struct {
+    bool open;
+    DiscPage page;
+    int button, row, scroll;
+    /* What is shown: the disc in the drive, or an image */
+    bool image, waiting;
+    int image_number;
+    char source[PATH_MAX];
+    DiscFacts facts;
+    /* The drive */
+    DiscWatch watch;
+    DriveState state;
+    char drive[PATH_MAX];
+    int version, discs;
+    Uint64 looked_at;
+    /* The copy */
+    int as, season, episode;
+    char name[120];
+    bool picked[DISC_TITLES];
+    DiscTarget places[1 + USB_LIMIT + SHARE_LIMIT];
+    int place_count, place;
+    DiscOrder order;
+    DiscJob job;
+    bool over; /* It has ended, and the page tells how. */
+} DiscUi;
 
 typedef enum { DIALOG_NONE, DIALOG_LIST, DIALOG_KEYBOARD, DIALOG_FORM, DIALOG_PIN } DialogKind;
 
@@ -669,6 +708,7 @@ typedef struct {
     PhotoUi photo;
     WebUi web;
     CastUi cast;
+    DiscUi disc;
     ListenUi listen;
     WhoUi who;
     Updates updates;
@@ -919,6 +959,9 @@ static void history_watched(Shell *shell, uint64_t key, double duration);
 static void cast_close(Shell *shell);
 static void cast_end(Shell *shell);
 static void draw_receiver(Shell *shell);
+static void disc_open_app(Shell *shell);
+static bool disc_open_image(Shell *shell, const char *path);
+static void disc_end(Shell *shell);
 static bool controls_visible(Shell *shell);
 static bool listening(const Shell *shell);
 static void listen_stop(Shell *shell);
@@ -935,6 +978,7 @@ static void playback_start(Shell *shell, const char *path, const char *title, bo
 #include "web_ui.h"
 #include "cast_ui.h"
 #include "apps_ui.h"
+#include "disc_ui.h"
 #include "photo_ui.h"
 #include "search_ui.h"
 #include "phone_ui.h"
@@ -953,9 +997,10 @@ static void draw_screen(Shell *shell) {
     else if (shell->cast.open) draw_receiver(shell);
     else if (shell->photo.open) draw_photo_page(shell);
     else if (shell->listen.open) draw_listen(shell);
+    else if (shell->disc.open) draw_disc(shell);
     else draw_page(shell);
     if (!shell->saver) {
-        if (!shell->who.open && !shell->player.active && !shell->setup && !shell->web.open && !shell->cast.width && !shell->photo.open) draw_edges(shell);
+        if (!shell->who.open && !shell->player.active && !shell->setup && !shell->web.open && !shell->cast.width && !shell->photo.open && !shell->disc.open) draw_edges(shell);
         if (shell->dialog.kind) draw_dialog(shell);
         if (cast_chip(shell) && !shell->who.open) draw_cast_chip(shell);
         draw_notice(shell);
@@ -1350,6 +1395,11 @@ static bool handle_library(Shell *shell, SDL_Keycode key) {
     LibraryEntry *item = &library->entries[library->selected];
     char photo[PATH_MAX];
     if (!item->directory && photo_file(item->name) && snprintf(photo, sizeof(photo), "%s/%s", library->path, item->name) < (int)sizeof(photo) && photo_open_path(shell, photo)) return true;
+    size_t length = strlen(item->name);
+    if (!item->directory && length > 4 && strcasecmp(item->name + length - 4, ".iso") == 0) {
+        char path[PATH_MAX];
+        return snprintf(path, sizeof(path), "%s/%s", library->path, item->name) < (int)sizeof(path) && disc_open_image(shell, path);
+    }
     bool video = library_matches(item->name, LIBRARY_VIDEO), audio = library_matches(item->name, LIBRARY_AUDIO);
     if (!shell->self_test && !library->detail && !item->directory && (video || audio)) {
         char path[PATH_MAX], title[256];
@@ -1414,6 +1464,7 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
         web_close(shell);
         cast_close(shell);
         photo_close(shell);
+        disc_close(shell);
         page_open(shell, PAGE_HOME, 1);
         return true;
     }
@@ -1454,6 +1505,10 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
         return true;
     }
 
+    if (shell->disc.open) {
+        if (key != SDLK_AC_SEARCH && key != SDLK_F13 && key != SDLK_F14 && key != SDLK_F15) return disc_key(shell, key);
+        disc_close(shell);
+    }
     if (shell->store.moving[0]) return tile_move_key(shell, key);
     /* Keys of remote controls for Google TV and the like. */
     if (key == SDLK_AC_SEARCH) {
@@ -1679,6 +1734,8 @@ static int init(Shell *shell, bool self_test, bool remote_mode) {
 static void cleanup(Shell *shell) {
     web_close(shell);
     cast_end(shell);
+    disc_end(shell);
+    disc_watch_stop(&shell->disc.watch);
     cec_stop(&shell->cec);
     remote_keys_stop(&shell->remote_keys);
     phone_stop(&shell->phone);
@@ -1783,6 +1840,7 @@ static bool language_test(void) {
 #include "device_test.h"
 #include "intro_test.h"
 #include "weather_test.h"
+#include "disc_test.h"
 
 static int core_test(Shell *shell) {
     char directory[] = "/tmp/fos-core-test-XXXXXX";
@@ -1865,7 +1923,7 @@ static int core_test(Shell *shell) {
     if (phone_test(shell)) result = test_failed(__LINE__);
     if (search_test(shell)) result = test_failed(__LINE__);
     if (photo_test(shell)) result = test_failed(__LINE__);
-    if (device_test() || intro_test() || weather_test()) result = test_failed(__LINE__);
+    if (device_test() || intro_test() || weather_test() || disc_test()) result = test_failed(__LINE__);
     /* Page order and focus: up to the bar, across to the settings, down into them. */
     if (shell->page != PAGE_HOME || shell->row != HOME_ROW) result = test_failed(__LINE__);
     handle_key(shell, SDLK_UP);
@@ -2102,6 +2160,8 @@ int main(int argc, char **argv) {
     if (argc == 2 && strcmp(argv[1], "--shares") == 0) return shares_main();
     if (argc == 4 && strcmp(argv[1], "--app") == 0) return app_main(argv[2], argv[3]);
     if (argc == 2 && argv[1][0] != '-' && getenv("FOS_DIRECT_LEASE")) return direct_lease(argv[1]);
+    if (argc > 3 && strcmp(argv[1], "--disc") == 0) return disc_main(argc - 2, argv + 2);
+    if (argc == 2 && strcmp(argv[1], "--disc-job") == 0) return disc_job_main();
     if (argc == 3 && strcmp(argv[1], "--screen") == 0) return screen_main(argv[2]);
     if (argc == 4 && strcmp(argv[1], "--logo") == 0) return logo_main(argv[2], argv[3]);
 
@@ -2156,6 +2216,8 @@ int main(int argc, char **argv) {
     if (!asker_start(&shell.asker)) fprintf(stderr, "FOS_ASK_UNAVAILABLE\n");
     if (!history_start(&shell.history)) fprintf(stderr, "FOS_HISTORY_UNAVAILABLE\n");
     apps_apply(&shell); /* The app for films is known before the first lookup. */
+    player_feed_open = disc_feed;
+    if (!disc_watch_start(&shell.disc.watch)) fprintf(stderr, "FOS_DISC_UNAVAILABLE\n");
     if (!apps_start(&shell.apps)) fprintf(stderr, "FOS_APPS_UNAVAILABLE\n");
     if (shell.store.heirs) apps_look(&shell.apps, false);
     if (!updates_start(&shell.updates, shell.options.news)) fprintf(stderr, "FOS_UPDATES_UNAVAILABLE\n");
@@ -2198,6 +2260,7 @@ int main(int argc, char **argv) {
             int step = SDL_AtomicGet(&shell.films.working) ? 100 : 1000;
             if (SDL_AtomicGet(&shell.films.version) != shell.film.version) step = 1;
             if (shell.cast.running && step > 200) step = 200; /* A device may want to connect. */
+            if ((shell.disc.open || shell.disc.job.child > 0) && step > 200) step = 200;
             if (shell.animating) step = shell.last_frame_ms < 15.0 ? 16 - (int)shell.last_frame_ms : 1;
             if (step > 100 && (shell.page == PAGE_TV || backdrop_waits(&shell))) step = 100;
             if (step > 150 && (shell.page == PAGE_SETTINGS || shell.page == PAGE_APPS || shell.page == PAGE_APP || shell.page == PAGE_SEARCH || shell.setup || shell.notice[0] || listening(&shell))) step = 150;
@@ -2244,6 +2307,7 @@ int main(int argc, char **argv) {
             if (phone_tick(&shell)) redraw = true;
             if (web_tick(&shell)) redraw = true;
             if (cast_tick(&shell)) redraw = true;
+            if (disc_tick(&shell)) redraw = true;
             if (!playing && listen_tick(&shell)) redraw = true;
             if (shell.notice[0] && SDL_GetTicks64() >= shell.notice_until) {
                 shell.notice[0] = '\0';
