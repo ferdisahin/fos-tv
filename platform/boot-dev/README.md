@@ -6,7 +6,7 @@ It is a temporary bridge to the source-built Buildroot system and is intended fo
 
 ## Prepare the runtime on the Pi
 
-Build the FOS shell with media support and the remote display server using the instructions in the [main README](../../README.md). On a Raspberry Pi OS Lite development system, install the matching Mesa, udev, Chrony and util-linux runtime packages. Collect the small init and SSH binaries separately.
+Build the FOS shell with media support and the remote display server using the instructions in the [development document](../../docs/development.md#build-and-run-the-shell). On a Raspberry Pi OS Lite development system, install the matching Mesa, udev, Chrony and util-linux runtime packages. Collect the small init and SSH binaries separately.
 
 ```sh
 mkdir -p /dev/shm/fos-boot-debs
