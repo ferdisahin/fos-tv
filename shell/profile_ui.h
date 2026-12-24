@@ -126,9 +126,11 @@ static void profile_switch(Shell *shell, int at) {
     listen_stop(shell);
     shell->listen.open = false;
     web_close(shell);
+    games_close(shell);
     cast_close(shell);
     photo_close(shell);
     app_leave(shell);
+    music_forget(&shell->music);
     profile_use(shell, at);
     if (!shell->self_test) settings_save_number("profile", settings_profile);
     profile_read(shell);
@@ -355,7 +357,7 @@ static int kids_places(const Shell *shell, Tile *tiles) {
     for (int i = 0; i < COUNT_OF(own); ++i) tiles[count++] = own[i];
     for (int i = 0; i < shell->store.installed.count; ++i) {
         const AppFacts *app = &shell->store.installed.items[i];
-        if (!(app->abilities & (APP_BROWSE | APP_SCREEN | APP_CAST)) || !app_enabled(app->id)) continue;
+        if (!(app->abilities & (APP_BROWSE | APP_SCREEN | APP_CAST | APP_GAMES)) || !app_enabled(app->id)) continue;
         Tile *tile = &tiles[count++];
         *tile = (Tile){.icon = app->icon, .page = PAGE_APP};
         SDL_strlcpy(tile->id, app->id, sizeof(tile->id));

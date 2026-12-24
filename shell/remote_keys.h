@@ -57,7 +57,12 @@ static int remote_device_open(int number) {
     if (fd < 0) return -1;
     bool useful = false;
     ioctl(fd, EVIOCGNAME(sizeof(name) - 1), name);
-    if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keys)), keys) >= 0)
+    bool known = ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keys)), keys) >= 0;
+    /* Controllers for games have their own way in too, see pads.h. */
+#define HAS(code) (keys[(code) / 8] >> (code) % 8 & 1)
+    if (HAS(BTN_SOUTH) && HAS(BTN_EAST) && !HAS(KEY_ENTER) && !HAS(KEY_UP)) known = false;
+#undef HAS
+    if (known)
         for (int code = 0; code <= KEY_MAX; ++code)
             if (keys[code / 8] & 1 << code % 8 && remote_key(code) != SDLK_UNKNOWN) useful = true;
     /* The remote of the TV has its own way in, see cec_input.h. */

@@ -104,6 +104,7 @@ static void remote_publish(RemoteDisplay *remote) {
 static SDL_Keycode remote_keysym(uint32_t key) {
     if (key >= 0x30 && key <= 0x39) return SDLK_0 + (SDL_Keycode)(key - 0x30);
     switch (key) {
+        case 0xff50: return SDLK_AC_HOME;
         case 0xff51: return SDLK_LEFT;
         case 0xff52: return SDLK_UP;
         case 0xff53: return SDLK_RIGHT;

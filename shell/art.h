@@ -39,7 +39,8 @@ typedef enum {
     ICON_HEAT, ICON_BOLT, ICON_FILE, ICON_LEAF, ICON_WIFI, ICON_WIFI_FAIR, ICON_WIFI_WEAK, ICON_BLUETOOTH,
     ICON_SPEAKER, ICON_LOCK, ICON_CHECK, ICON_KEYBOARD, ICON_MOON, ICON_STAR, ICON_SEARCH, ICON_LIST,
     ICON_RADIO, ICON_PAUSE, ICON_NEXT, ICON_PREVIOUS, ICON_STORE, ICON_DOWNLOAD, ICON_TRASH, ICON_BACK, ICON_CAST, ICON_PHOTO, ICON_PERSON, ICON_KIDS,
-    ICON_SUN, ICON_CLOUD, ICON_SUN_CLOUD, ICON_MOON_CLOUD, ICON_RAIN, ICON_SNOW, ICON_STORM, ICON_FOG, ICON_DISC
+    ICON_SUN, ICON_CLOUD, ICON_SUN_CLOUD, ICON_MOON_CLOUD, ICON_RAIN, ICON_SNOW, ICON_STORM, ICON_FOG, ICON_DISC, ICON_SHUFFLE, ICON_LYRICS,
+    ICON_HEART, ICON_REPEAT, ICON_REPEAT_ONE, ICON_PLUS, ICON_GAMEPAD
 } Icon;
 
 typedef enum { SPRITE_PANEL, SPRITE_RING, SPRITE_GLOW, SPRITE_ICON, SPRITE_GLYPH } SpriteKind;
@@ -154,6 +155,10 @@ static float sd_icon(int icon, float x, float y) {
             d = fminf(fabsf(r - 20), fabsf(r - 5.5f));
             /* The light on it runs from one corner to the other. */
             return fminf(d, fminf(sd_arc((x - y) * 0.7071f, (x + y) * 0.7071f, 12.8f, 0.4f), sd_arc((y - x) * 0.7071f, (x + y) * 0.7071f, 12.8f, 0.4f))) - s;
+        case ICON_GAMEPAD:
+            d = fminf(fabsf(sd_box(x, y, 21, 12.5f, 12)), PATH(x, y, -14, 0, -5, 0));
+            d = fminf(d, PATH(x, y, -9.5f, -4.5f, -9.5f, 4.5f));
+            return fminf(d, fminf(sd_circle(x - 7, y - 3, 0.9f), sd_circle(x - 13, y + 3, 0.9f))) - s;
         case ICON_PHOTO:
             /* Mountains under the sun, in a frame. */
             d = fminf(fabsf(sd_box(x, y, 20, 16, 4)), PATH(x, y, -19, 9, -8, -2, 3, 9, 9, 3, 19, 12));
@@ -185,6 +190,29 @@ static float sd_icon(int icon, float x, float y) {
             if (power) return fminf(d, sd_line(x, y, 0, -20, 0, -3)) - s;
             return fminf(d, PATH(x, y, 17, -16, 17, -5, 6, -5)) - s;
         }
+        case ICON_LYRICS: /* Words that are said. */
+            d = fminf(fmaxf(fabsf(sd_box(x, y + 3, 19, 14, 5)) - s, -fmaxf(fabsf(x + 6) - 5, 8 - y)), PATH(x, y, -11, 11, -11, 19, -1, 11) - s);
+            return fminf(d, fminf(sd_line(x, y, -9, -2, 9, -2), sd_line(x, y, -9, 4 - 0.5f, 3, 4 - 0.5f)) - s);
+        case ICON_HEART: {
+            float px = fabsf(x) / 34, py = (18.5f - y) / 34;
+            if (px + py > 1) return (hypotf(px - 0.25f, py - 0.75f) - 0.35355f) * 34;
+            float along = 0.5f * fmaxf(px + py, 0);
+            return fminf(hypotf(px, py - 1), hypotf(px - along, py - along)) * (px > py ? 34 : -34);
+        }
+        case ICON_REPEAT:
+        case ICON_REPEAT_ONE:
+            /* Around, and on from the start. */
+            d = fminf(PATH(x, y, -19, 1, -19, -5, -14, -11, 17, -11), PATH(x, y, 12, -17, 18, -11, 12, -5));
+            d = fminf(d, fminf(PATH(x, y, 19, -1, 19, 5, 14, 11, -17, 11), PATH(x, y, -12, 17, -18, 11, -12, 5)));
+            if (icon == ICON_REPEAT_ONE) d = fminf(d, PATH(x, y, -2.5f, -3, 0.5f, -4.5f, 0.5f, 4.5f));
+            return d - s;
+        case ICON_PLUS:
+            return fminf(sd_line(x, y, -14, 0, 14, 0), sd_line(x, y, 0, -14, 0, 14)) - s - 0.4f;
+        case ICON_SHUFFLE:
+            /* Two ways that cross, the lower one behind the other. */
+            d = fminf(PATH(x, y, -19, 11, -11, 11, 9, -11, 18, -11), PATH(x, y, 13, -16, 18, -11, 13, -6));
+            d = fminf(d, fminf(PATH(x, y, -19, -11, -11, -11, -5, -4.4f), PATH(x, y, 3, 4.4f, 9, 11, 18, 11)));
+            return fminf(d, PATH(x, y, 13, 6, 18, 11, 13, 16)) - s;
         case ICON_GLOBE:
             d = fminf(fabsf(r - 19), fminf(sd_line(x, y, -18, -6, 18, -6), sd_line(x, y, -18, 7, 18, 7)));
             return fminf(d, fmaxf(fabsf(hypotf(x * 2.1f, y) - 19) / 1.5f, r - 20)) - s;

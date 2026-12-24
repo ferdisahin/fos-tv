@@ -69,13 +69,14 @@ static PictureSlot *film_picture(Shell *shell, uint64_t key, int kind, const cha
 
 static SDL_Texture *film_texture(Shell *shell, PictureSlot *slot, int w, int h, int radius, bool shaded) {
     if (!slot || !slot->surface) return NULL;
-    int at = slot->cards[0] && (slot->widths[0] != w || slot->shaded[0] != shaded) ? 1 : 0;
-    if (slot->cards[at] && (slot->widths[at] != w || slot->shaded[at] != shaded)) {
+    int at = slot->cards[0] && (slot->widths[0] != w || slot->radii[0] != radius || slot->shaded[0] != shaded) ? 1 : 0;
+    if (slot->cards[at] && (slot->widths[at] != w || slot->radii[at] != radius || slot->shaded[at] != shaded)) {
         SDL_DestroyTexture(slot->cards[at]);
         slot->cards[at] = NULL;
     }
     if (!slot->cards[at]) slot->cards[at] = art_picture(&shell->art, slot->surface, w, h, radius, shaded);
     slot->widths[at] = w;
+    slot->radii[at] = radius;
     slot->shaded[at] = shaded;
     return slot->cards[at];
 }
@@ -341,6 +342,17 @@ static bool films_sync(Shell *shell) {
     shell->films.ready = NULL;
     Gallery *gallery = shell->films.photos;
     shell->films.photos = NULL;
+    MusicData *music = NULL;
+    MusicAnswer answer = MUSIC_NO_ANSWER;
+    Lyrics *lyrics = NULL;
+    if (shell->films.music) {
+        music = shell->films.music->ready;
+        answer = shell->films.music->answer;
+        shell->films.music->ready = NULL;
+        lyrics = shell->films.music->lyrics;
+        shell->films.music->lyrics = NULL;
+        shell->films.music->answer = MUSIC_NO_ANSWER;
+    }
     for (int i = 0; i < shell->films.result_count; ++i) {
         PictureResult *result = &shell->films.results[i];
         PictureSlot *slot = NULL;
@@ -362,6 +374,9 @@ static bool films_sync(Shell *shell) {
     SDL_CondBroadcast(shell->films.condition);
     SDL_UnlockMutex(shell->films.mutex);
     if (gallery) photos_take(shell, gallery);
+    if (music) music_take(shell, music);
+    if (answer) music_answered(shell, answer);
+    if (lyrics) lyrics_arrived(shell, lyrics);
     if (!archive) {
         films_arrived(shell);
         return true;

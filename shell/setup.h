@@ -51,7 +51,7 @@ static void setup_items(Shell *shell) {
         item_add(shell, ITEM_ACTION, SET_SETUP_NEXT, ICON_PLAY, T("FOS TV'yi Kullanmaya Başla"), NULL);
         item_add(shell, ITEM_ACTION, SET_NAME, ICON_TV, T("Cihaz Adı"), shell->options.name);
         if (shell->shares.count < SHARE_LIMIT) item_add(shell, ITEM_ACTION, SET_SHARE_ADDRESS, ICON_FOLDER, T("Ağ Klasörü Ekle"), NULL);
-        item_add(shell, ITEM_TOGGLE, SET_WEB, ICON_FILM, T("Film Bilgilerini İnternetten Al"), NULL)->on = shell->options.web;
+        item_add(shell, ITEM_TOGGLE, SET_WEB, ICON_FILM, T("Film ve Müzik Bilgilerini İnternetten Al"), NULL)->on = shell->options.web;
         item_add(shell, ITEM_NOTE, 0, 0, T("Film ve dizi adları Vikipedi ve TVmaze sitelerinde aranır."), NULL);
     }
 }

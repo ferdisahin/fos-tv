@@ -72,6 +72,14 @@ static int glyph_layers(int icon, float x, float y, GlyphLayer *layer) {
             LAYER(fmaxf(away - 8.5f, 4 - away), 1, 0.9f);
             break;
         }
+        case ICON_GAMEPAD: {
+            /* Two grips behind the body, then the cross and the buttons. */
+            LAYER(fminf(sd_line(x, y, -14, -2, -18, 12), sd_line(x, y, 14, -2, 18, 12)) - 6.5f, 0.66f, 0.44f);
+            LAYER(sd_box(x, y + 2, 23, 13, 12), 0.62f, 0.5f);
+            float cross = fminf(sd_box(x + 10, y + 2, 6.6f, 2.3f, 1.2f), sd_box(x + 10, y + 2, 2.3f, 6.6f, 1.2f));
+            LAYER(fminf(cross, fminf(sd_circle(x - 6.5f, y - 1, 3.1f), sd_circle(x - 13.5f, y + 5, 3.1f))), 1, 0.95f);
+            break;
+        }
         case ICON_PERSON:
             LAYER(fmaxf(hypotf(x * 0.86f, y - 22) - 18, y - 21), 0.72f, 0.5f);
             LAYER(sd_circle(x, y + 9, 10.5f), 1, 0.9f);
@@ -85,14 +93,19 @@ static int glyph_layers(int icon, float x, float y, GlyphLayer *layer) {
             LAYER(fmaxf(POLYGON(x, y, -7, 2, 10, 19, -24, 19) - 1.5f, frame), 1, 0.94f);
             break;
         }
-        case ICON_NOTE:
-            d = fminf(hypotf((x + 12.6f) * 0.9f + (y - 13.5f) * 0.22f, (y - 13.5f) * 1.12f) - 6.6f,
-                      hypotf((x - 9.8f) * 0.9f + (y - 8.3f) * 0.22f, (y - 8.3f) * 1.12f) - 6.6f);
-            LAYER(d, 1, 0.8f);
-            d = POLYGON(x, y, -9, -13.5f, 16.8f, -19.6f, 16.8f, -11.4f, -9, -5.3f) - 0.9f;
-            d = fminf(d, fminf(sd_box(x + 8, y - 0.5f, 1.8f, 13.5f, 1), sd_box(x - 15.9f, y + 5, 1.8f, 13.8f, 1)));
+        case ICON_NOTE: {
+            /* One shape: stems that end inside the heads must not shine through them. */
+            const float cosine = 0.9397f, sine = 0.342f;
+            d = 1e6f;
+            for (int i = 0; i < 2; ++i) {
+                float px = x - (i ? 10.7f : -13.6f), py = y - (i ? 11.2f : 16.2f), along = (px * cosine - py * sine) / 7.6f, across = (px * sine + py * cosine) / 5.7f;
+                d = fminf(d, (hypotf(along, across) - 1) * 5.7f);
+            }
+            d = fminf(d, POLYGON(x, y, -9.6f, -13.4f, 17.2f, -19.4f, 17.2f, -11.2f, -9.6f, -5.2f) - 0.9f);
+            d = fminf(d, fminf(POLYGON(x, y, -9.6f, -13.4f, -7, -13.4f, -7, 15.4f, -9.6f, 15.4f), POLYGON(x, y, 14.6f, -18.8f, 17.2f, -18.8f, 17.2f, 10.4f, 14.6f, 10.4f)) - 0.9f);
             LAYER(d, 1, 0.9f);
             break;
+        }
         case ICON_FOLDER:
             LAYER(fminf(sd_box(x, y + 1, 20.5f, 14, 4), sd_box(x + 10.5f, y + 13.5f, 10, 5.5f, 3.5f)), 0.72f, 0.5f);
             LAYER(sd_box(x, y - 5, 22, 13, 4.5f), 0.98f, 0.82f);

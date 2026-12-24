@@ -24,6 +24,7 @@
 #define POSTER_PICTURE_W 276
 #define POSTER_PICTURE_H 414
 #define FACE_SIZE 284
+#define COVER_SIZE 480
 #define SCENE_W 1280
 #define SCENE_H 720
 #define THUMB_W 420
@@ -34,12 +35,13 @@
 #define PICTURE_TIMEOUT_MS 20000
 
 /* A small frame for cards, a poster, and a large frame for the top of the home page. */
-enum { PICTURE_FRAME, PICTURE_POSTER, PICTURE_SCENE, PICTURE_FACE, PICTURE_THUMB, PICTURE_PHOTO, PICTURE_KINDS };
+enum { PICTURE_FRAME, PICTURE_POSTER, PICTURE_SCENE, PICTURE_FACE, PICTURE_COVER, PICTURE_THUMB, PICTURE_PHOTO, PICTURE_KINDS };
 static const struct { int width, height; const char *mark, *option, *directory; } picture_kinds[PICTURE_KINDS] = {
     {PICTURE_W, PICTURE_H, "FOSPIC3", "--picture", "pictures"},
     {POSTER_PICTURE_W, POSTER_PICTURE_H, "FOSPOS1", "--poster", "posters"},
     {SCENE_W, SCENE_H, "FOSBIG2", "--scene", "scenes"},
     {FACE_SIZE, FACE_SIZE, "FOSFAC1", "--face", "faces"},
+    {COVER_SIZE, COVER_SIZE, "FOSCOV1", "--cover", "covers"}, /* Of an album. */
     {THUMB_W, THUMB_H, "FOSTHU1", "--thumb", "thumbs"},
     {PHOTO_W, PHOTO_H, "FOSPHO1", "--photo", NULL}, /* The largest. It keeps the shape of the photo, and is not stored. */
 };

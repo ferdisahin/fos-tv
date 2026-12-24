@@ -91,6 +91,9 @@ static void draw_panel(Shell *shell);
 static void draw_next(Shell *shell);
 static void draw_intro(Shell *shell);
 static float item_scroll_target(const Shell *shell);
+static float music_scroll_target(const Shell *shell);
+static float lyrics_scroll_target(const Shell *shell);
+static bool listen_music(const Shell *shell);
 static void hero_collect(Shell *shell);
 static void hero_update(Shell *shell);
 static void hero_backdrop(Shell *shell, int top, float alpha);
@@ -247,7 +250,7 @@ static void add_row(Shell *shell, RowKind kind, int count, int y, int height, in
 }
 
 static bool is_library_page(int page) {
-    return page == PAGE_MUSIC || page == PAGE_FILES;
+    return page == PAGE_FILES;
 }
 
 static void layout(Shell *shell) {
@@ -276,7 +279,7 @@ static void layout(Shell *shell) {
         case PAGE_PHOTOS: photos_layout(shell); break;
         case PAGE_APPS: apps_layout(shell); break;
         case PAGE_APP: app_layout(shell); break;
-        case PAGE_MUSIC:
+        case PAGE_MUSIC: break; /* See music_layout. */
         case PAGE_FILES:
             add_row(shell, ROW_LIST, 1, FILE_TOP, 0, 0);
             break;
@@ -333,7 +336,7 @@ static void nav_place(Shell *shell, int index, float *x, float *width) {
 
 /* What is always dark: a film, the browser, the first setup and the page of a film. */
 static bool page_light(const Shell *shell) {
-    return shell->light && !shell->saver && !shell->who.open && !shell->player.active && !shell->setup && !shell->web.open && !shell->cast.width && !shell->photo.open &&
+    return shell->light && !shell->saver && !shell->who.open && !shell->player.active && !shell->setup && !shell->web.open && !shell->games.open && !shell->cast.width && !shell->photo.open && !(shell->listen.open && listen_music(shell)) &&
            !(shell->page == PAGE_FILMS && shell->film.open && !shell->listen.open);
 }
 
@@ -391,6 +394,7 @@ static void motion_step(Shell *shell, bool jump) {
     struct { Spring *spring; float target; float rest; } moves[] = {
         {&shell->nav_x, nav_x, 0.2f}, {&shell->nav_w, nav_w, 0.2f},
         {&shell->scroll, scroll_target(shell), 0.2f}, {&shell->dim, dim_target(shell), 0.004f},
+        {&shell->music.scroll, music_scroll_target(shell), 0.2f}, {&shell->music.words_scroll, lyrics_scroll_target(shell), 0.2f},
         {&shell->list_y, list_target(shell), 0.2f}, {&shell->item_scroll, item_scroll_target(shell), 0.2f},
         {&shell->tv.section_y, tv_section_target(shell), 0.2f},
         {&shell->continue_x, slide_target(shell, ROW_CONTINUE), 0.2f},
@@ -828,8 +832,8 @@ static void draw_scenic(Shell *shell) {
 
 static void draw_library(Shell *shell) {
     Library *library = &shell->library;
-    bool music = shell->page == PAGE_MUSIC, focused = shell->row > 0;
-    text(shell, FONT_HERO, music ? T("Müzik") : T("Dosyalar"), PAGE_X - 2, 132, 0, 0, theme.strong, 1);
+    bool focused = shell->row > 0;
+    text(shell, FONT_HERO, T("Dosyalar"), PAGE_X - 2, 132, 0, 0, theme.strong, 1);
     const char *inside = library->path + strlen(library->root);
     char place[PATH_MAX];
     size_t shares = strlen(LIBRARY_SHARES);
@@ -845,12 +849,12 @@ static void draw_library(Shell *shell) {
         snprintf(place, sizeof(place), "/USB/%s%.3900s", drive, inside + 5 + length);
         inside = place;
     }
-    text(shell, FONT_BODY, *inside == '/' ? inside + 1 : music ? T("Cihazındaki tüm parçalar") : T("Cihazındaki tüm dosyalar"),
+    text(shell, FONT_BODY, *inside == '/' ? inside + 1 : T("Cihazındaki tüm dosyalar"),
          PAGE_X + 3, 180, 0, 900, theme.soft, 1);
     if (library->failed || !library->count) {
         panel(shell, PAGE_X, FILE_TOP, PAGE_W, 120, 18, 0, 0, 1);
-        art_icon(&shell->art, music ? ICON_NOTE : ICON_FOLDER, PAGE_X + 32, FILE_TOP + 40, 40, theme.soft, 1);
-        text(shell, FONT_HEAD, library->failed ? T("Klasör okunamadı") : music ? T("Henüz müzik yok") : T("Bu klasör boş"),
+        art_icon(&shell->art, ICON_FOLDER, PAGE_X + 32, FILE_TOP + 40, 40, theme.soft, 1);
+        text(shell, FONT_HEAD, library->failed ? T("Klasör okunamadı") : T("Bu klasör boş"),
              PAGE_X + 100, FILE_TOP + 47, 0, 0, theme.strong, 1);
         text(shell, FONT_SMALL, T("USB bellek taktığında içindekiler burada görünür."), PAGE_X + 100, FILE_TOP + 75, 0, 0, theme.muted, 1);
         return;

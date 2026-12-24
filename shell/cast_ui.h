@@ -107,7 +107,7 @@ static void cast_close(Shell *shell) {
 }
 
 static bool cast_busy(const Shell *shell) {
-    return shell->player.active || shell->web.open || shell->setup;
+    return shell->player.active || shell->web.open || shell->games.running || shell->setup;
 }
 
 /* A code for a new device, while a film goes on. The film ends only when the device shows something. */
@@ -143,6 +143,7 @@ static bool cast_turn(Shell *shell) {
     if (!cast->open && !shell->setup && (shows || (waits && !cast_busy(shell)))) {
         if (shell->player.active) playback_stop(shell);
         web_close(shell);
+        games_close(shell);
         listen_stop(shell);
         if (shell->dialog.kind) dialog_close(shell);
         shell->saver = false;

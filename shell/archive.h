@@ -24,6 +24,7 @@
 #define SCENE_CACHE 36
 #define FACE_CACHE 300
 #define THUMB_CACHE 700
+#define COVER_CACHE 200
 
 typedef enum { WORK_FILM, WORK_SERIES, WORK_VIDEO } WorkKind;
 
@@ -145,6 +146,7 @@ typedef struct {
     int web_refused; /* Lookups refused in a row. */
     Uint64 web_next;
     SDL_atomic_t web;
+    SDL_atomic_t music_web, music_faces; /* The same for music, and whether photos of artists are wanted. */
     AppHandle app;           /* The app that knows films, such as TMDB. */
     SDL_atomic_t app_on;
     SDL_atomic_t app_refused; /* The service did not accept the key. */
@@ -157,6 +159,7 @@ typedef struct {
     int wanted_count;
     PictureResult results[PICTURE_QUEUE];
     int result_count;
+    struct Music *music; /* See music.h. */
 } Films;
 
 static const char *archive_keep(Archive *archive, const char *value) {
@@ -185,6 +188,8 @@ static void archive_free(Archive *archive) {
     free(archive->works);
     free(archive);
 }
+
+#include "music.h"
 
 /* Names corrected by the viewer, as "key<TAB>name (year)" lines beside the settings. */
 
@@ -330,12 +335,14 @@ typedef struct {
     int visited;
     char root[PATH_MAX];
     Gallery photos;
+    Gallery music; /* The files, with nothing in it but them. */
 } Scan;
 
 static void scan_free(Scan *scan) {
     for (int i = 0; i < scan->count; ++i) free(scan->files[i].path);
     free(scan->files);
     gallery_free(&scan->photos);
+    gallery_free(&scan->music);
     memset(scan, 0, sizeof(*scan));
 }
 
@@ -377,7 +384,8 @@ static void scan_walk(Films *films, Scan *scan, const char *path, int depth) {
         if (snprintf(child, sizeof(child), "%s/%s", path, entry->d_name) >= (int)sizeof(child) || strpbrk(entry->d_name, "\t\r\n")) continue;
         bool video = library_matches(entry->d_name, LIBRARY_VIDEO);
         bool photo = !video && photo_file(entry->d_name) && !photo_artwork(entry->d_name);
-        if (entry->d_type == DT_REG && !video && !photo) continue;
+        bool music = !video && !photo && music_file(entry->d_name);
+        if (entry->d_type == DT_REG && !video && !photo && !music) continue;
         if (lstat(child, &status) != 0) continue;
         if (S_ISDIR(status.st_mode)) {
             if (depth < 7 && !folder_ignored(entry->d_name)) scan_walk(films, scan, child, depth + 1);
@@ -385,6 +393,7 @@ static void scan_walk(Films *films, Scan *scan, const char *path, int depth) {
         }
         if (S_ISREG(status.st_mode) && photo && status.st_size >= PHOTO_SMALLEST)
             own_photos += gallery_add(&scan->photos, child, (long long)status.st_mtime, catalog_key(child, (unsigned long long)status.st_size));
+        if (S_ISREG(status.st_mode) && music) gallery_add(&scan->music, child, (long long)status.st_mtime, catalog_key(child, (unsigned long long)status.st_size));
         if (!S_ISREG(status.st_mode) || !video || strncasecmp(entry->d_name, "sample", 6) == 0) continue;
         if (!scan_add(scan, child, (long long)status.st_mtime, catalog_key(child, (unsigned long long)status.st_size))) break;
         ++own_files;
@@ -1074,7 +1083,7 @@ static int archive_thread(void *context) {
     Scan scan = {0}, memory = {0};
     Archive *own = NULL;
     unsigned long generation = 0;
-    uint64_t signature = 0, photos = 1;
+    uint64_t signature = 0, photos = 1, music = 1;
     int rescan = -1, next = 0, news = 0, web = -1, language = -1, tmdb = 0, online_count = 0;
     Uint64 scanned_at = 0, published_at = 0, offline_until = 0;
     char shares[PATH_MAX + 16];
@@ -1114,6 +1123,11 @@ static int archive_thread(void *context) {
             if (seen != photos && !SDL_AtomicGet(&films->stopping)) films_photos(films, &scan.photos);
             photos = seen;
             gallery_free(&scan.photos);
+            seen = (uint64_t)scan.music.count * 2;
+            for (int i = 0; i < scan.music.count; ++i) seen += (scan.music.photos[i].key ^ (uint64_t)scan.music.photos[i].modified) * 1099511628211ull * 2;
+            if (seen != music && !SDL_AtomicGet(&films->stopping)) music_offer(films, &scan.music);
+            music = seen;
+            gallery_free(&scan.music);
             scanned_at = SDL_GetTicks64();
             if (!expected && !SDL_AtomicGet(&films->stopping) && (!own || waited || found != signature)) scan_remember(&scan);
             if (!own || forced || found != signature) {
@@ -1257,9 +1271,12 @@ static const char *picture_passing(void) {
     return directory && *directory ? directory : "/tmp";
 }
 
+#include "lyrics.h"
+#include "music_lists.h"
+
 static int picture_thread(void *context) {
     Films *films = context;
-    static const int limits[PICTURE_KINDS] = {FRAME_CACHE, POSTER_CACHE, SCENE_CACHE, FACE_CACHE, THUMB_CACHE};
+    static const int limits[PICTURE_KINDS] = {FRAME_CACHE, POSTER_CACHE, SCENE_CACHE, FACE_CACHE, COVER_CACHE, THUMB_CACHE};
     /* The second of these threads only makes photos, of which a page wants many at once. */
     bool helper = SDL_AtomicAdd(&films->helper, 1) > 0;
     char directories[PICTURE_KINDS][PATH_MAX - 64];
@@ -1339,9 +1356,14 @@ static bool films_start(Films *films) {
     films->condition = SDL_CreateCond();
     if (!films->mutex || !films->condition) return false;
     SDL_AtomicSet(&films->working, 1);
+    films->music = calloc(1, sizeof(*films->music));
     films->threads[0] = SDL_CreateThread(archive_thread, "fos-archive", films);
     films->threads[1] = SDL_CreateThread(picture_thread, "fos-pictures", films);
     films->threads[2] = SDL_CreateThread(picture_thread, "fos-photos", films);
+    if (films->music) {
+        films->music->thread = SDL_CreateThread(music_thread, "fos-music", films);
+        films->music->singer = SDL_CreateThread(lyrics_thread, "fos-lyrics", films);
+    }
     return films->threads[0] && films->threads[1];
 }
 
@@ -1353,6 +1375,15 @@ static void films_stop(Films *films) {
         SDL_UnlockMutex(films->mutex);
     }
     for (int i = 0; i < 3; ++i) if (films->threads[i]) SDL_WaitThread(films->threads[i], NULL);
+    if (films->music) {
+        if (films->music->thread) SDL_WaitThread(films->music->thread, NULL);
+        if (films->music->singer) SDL_WaitThread(films->music->singer, NULL);
+        lyrics_free(films->music->lyrics);
+        music_free(films->music->ready);
+        gallery_free(films->music->files);
+        free(films->music->files);
+        free(films->music);
+    }
     for (int i = 0; i < films->result_count; ++i) SDL_FreeSurface(films->results[i].surface);
     archive_free(films->ready);
     gallery_free(films->photos);

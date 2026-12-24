@@ -21,6 +21,7 @@
 #include "remote_client.h"
 #include "cec_input.h"
 #include "remote_keys.h"
+#include "pads.h"
 #include "sounds.h"
 #include "art.h"
 #include "catalog.h"
@@ -37,6 +38,7 @@
 #include "shares.h"
 #include "disc.h"
 #include "app_screen.h"
+#include "games.h"
 #include "qr.h"
 #include "phone.h"
 #include "profiles.h"
@@ -52,7 +54,7 @@
 #define SETTINGS_STEP 60
 #define SETTINGS_TOP 150
 #define ITEM_LIMIT 96
-#define DIALOG_OPTIONS 16
+#define DIALOG_OPTIONS 40
 #define ROW_LIMIT 4100 /* Enough for all photos. */
 #define FILM_SLOTS 72
 #define HERO_SLIDES 6
@@ -104,7 +106,7 @@ typedef struct {
     SDL_Surface *surface;
     PictureHeader header;
     SDL_Texture *cards[2];
-    int widths[2];
+    int widths[2], radii[2];
     bool shaded[2];
     Uint64 used;
     Uint64 asked;
@@ -272,6 +274,49 @@ typedef struct {
     int held;
 } WebUi;
 
+/* The game center, see games_ui.h. */
+#define GAME_SHOTS 24
+#define GAMES_RECENT 24
+
+typedef struct {
+    char key[32];
+    SDL_Texture *wide, *tile;
+    Uint64 used;
+} GameShot;
+
+typedef struct {
+    bool open;
+    char app[32];
+    GameScan scan;
+    GameList list;
+    bool searched;
+    int filters[GAME_SYSTEMS + 1], filter_count, filter; /* Systems that have games, -1 for all. */
+    int *shown, shown_count;
+    int *order, order_count; /* For the first page: the last ones first. */
+    bool library; /* Otherwise the first page. */
+    int at, before, button; /* The tile on the first page. */
+    Uint64 changed, opened;
+    bool kept;
+    time_t played;
+    int row, column, scroll; /* In the library row 0 are the systems. On the first page 1 is the rail and 2 the buttons. */
+    struct { char key[32]; long seconds; } recent[GAMES_RECENT];
+    int recent_count;
+    GameShot shots[GAME_SHOTS];
+    Uint64 shot_order;
+    SDL_Texture *ramp_down, *ramp_side;
+    int pads, pads_version;
+    char pad[64];
+    /* The game that runs */
+    bool running, paused, failed;
+    AppScreen screen;
+    int game;
+    double aspect;
+    Uint64 started_at;
+    uint32_t keys, sent[PADS_PLAYERS]; /* Buttons that the remote control holds. */
+    Uint64 key_until[PAD_HOME + 1];
+    int stick[PADS_PLAYERS][4];
+} GamesUi;
+
 /* Pictures and music from phones, see cast_ui.h. */
 typedef enum { CAST_STARTING, CAST_READY, CAST_OFFLINE, CAST_FAILED } CastState;
 
@@ -408,6 +453,10 @@ typedef struct {
     int zone;
     char name[48];
     char speaker[24];
+    int lyrics; /* Shown beside the song that plays. */
+    int music_web; /* Look up music on the web. */
+    int faces;     /* Show photos of the artists. */
+    int repeat;    /* REPEAT_OFF, REPEAT_ALL or REPEAT_ONE. */
 } Options;
 
 typedef struct {
@@ -637,6 +686,59 @@ typedef struct {
     Uint64 changed, old_changed, wanted_at, drawn_at, label_until;
 } PhotoUi;
 
+enum { REPEAT_OFF, REPEAT_ALL, REPEAT_ONE };
+
+/* Music, see music_ui.h. The first ones are the pages of its menu. */
+typedef enum { MUSIC_HOME, MUSIC_ALBUMS, MUSIC_ARTISTS, MUSIC_SONGS, MUSIC_LISTS_PAGE, MUSIC_SEARCH, MUSIC_SETTINGS, MUSIC_ALBUM, MUSIC_ARTIST, MUSIC_LIST } MusicView;
+#define MUSIC_RECENT 12
+#define MUSIC_HITS 100
+
+typedef struct {
+    int kind, first, count, y, height;
+    const int *list;  /* What is at a place, or NULL when it is the place itself. */
+    const char *name;
+} MusicLine;
+
+typedef struct {
+    int view;
+    uint64_t key;     /* Of an album or a list. */
+    char name[160];   /* Of an artist. */
+    int line, column;
+} MusicPlace;
+
+typedef struct {
+    int line, length;
+    const char *text;
+    float y;
+} LyricsRow;
+
+typedef struct {
+    MusicData *data;
+    bool ready, known, asking;
+    MusicPlace places[4];
+    int depth;
+    int zone, side, button;
+    int album, artist; /* What is open. */
+    MusicLists lists;
+    char *picked;      /* The songs that go into a list, with a new line after each. */
+    MusicLine *lines;
+    int line_count, line_capacity;
+    Spring scroll;
+    uint64_t recent[MUSIC_RECENT];
+    int recent_count, recent_albums[8], recent_shown;
+    char search[60];
+    int found[8], found_count, hits[MUSIC_HITS], hit_count;
+    /* The words of what plays, see lyrics.h */
+    Lyrics *lyrics;
+    LyricsRow *rows;
+    int row_count, sung;
+    uint64_t song;      /* Whose words were asked for. */
+    Uint64 song_retry;
+    Spring words_scroll;
+    SDL_Texture *soft; /* The cover behind the page of what plays. */
+    uint64_t soft_key;
+} MusicUi;
+
 /* Who is watching, see profile_ui.h. */
 typedef struct {
     ProfileList all;
@@ -671,6 +773,7 @@ typedef struct {
     SDL_Renderer *renderer;
     RemoteDisplay remote;
     RemoteKeys remote_keys;
+    Pads controllers;
     CecInput cec;
     Sounds sounds;
     Phone phone;
@@ -706,9 +809,11 @@ typedef struct {
     StoreUi store;
     FindUi find;
     PhotoUi photo;
+    MusicUi music;
     WebUi web;
     CastUi cast;
     DiscUi disc;
+    GamesUi games;
     ListenUi listen;
     WhoUi who;
     Updates updates;
@@ -861,6 +966,8 @@ static void app_leave(Shell *shell);
 static void tile_move_end(Shell *shell, bool keep);
 
 static bool kids_page(const Shell *shell, int page);
+static void music_open(Shell *shell);
+static void music_forget(MusicUi *music);
 
 static void page_open(Shell *shell, int page, int row) {
     /* Whatever leads there, a child stays where it may be. */
@@ -889,7 +996,8 @@ static void page_open(Shell *shell, int page, int row) {
     }
     if (changed) shell->page_changed = SDL_GetTicks64();
     if (page == PAGE_SEARCH) find_shown(shell);
-    if (is_library_page(page)) library_open(&shell->library, page == PAGE_MUSIC ? LIBRARY_AUDIO : LIBRARY_ALL);
+    if (is_library_page(page)) library_open(&shell->library, LIBRARY_ALL);
+    if (page == PAGE_MUSIC) music_open(shell);
     if (page == PAGE_SETTINGS) settings_tab_open(shell, shell->settings_tab);
     layout(shell);
     shell->old_row = shell->row == 0 && row == 0 ? 0 : -1;
@@ -944,6 +1052,13 @@ static bool playback_silent(Shell *shell);
 static void playback_stop(Shell *shell);
 static void photo_arrived(Shell *shell, const PictureResult *result);
 static void photos_take(Shell *shell, Gallery *fresh);
+static void music_take(Shell *shell, MusicData *fresh);
+static void music_answered(Shell *shell, MusicAnswer answer);
+static SDL_Texture *photo_soft(Shell *shell, const SDL_Surface *surface);
+static void draw_music_player(Shell *shell);
+static void lyrics_arrived(Shell *shell, Lyrics *lyrics);
+static bool lyrics_tick(Shell *shell);
+static void lyrics_toggle(Shell *shell);
 static int direct_video_fd(Shell *shell);
 static int drm_connector_id(void);
 
@@ -954,6 +1069,8 @@ static bool handle_key(Shell *shell, SDL_Keycode key);
 static void draw_web(Shell *shell);
 static void web_open(Shell *shell, const char *app);
 static void web_close(Shell *shell);
+static void games_open(Shell *shell, const char *app);
+static void games_close(Shell *shell);
 static void cast_open(Shell *shell, const char *app);
 static void history_watched(Shell *shell, uint64_t key, double duration);
 static void cast_close(Shell *shell);
@@ -979,7 +1096,9 @@ static void playback_start(Shell *shell, const char *path, const char *title, bo
 #include "cast_ui.h"
 #include "apps_ui.h"
 #include "disc_ui.h"
+#include "games_ui.h"
 #include "photo_ui.h"
+#include "music_ui.h"
 #include "search_ui.h"
 #include "phone_ui.h"
 #include "about_ui.h"
@@ -995,12 +1114,14 @@ static void draw_screen(Shell *shell) {
     else if (shell->setup) draw_setup(shell);
     else if (shell->web.open) draw_web(shell);
     else if (shell->cast.open) draw_receiver(shell);
+    else if (shell->games.open) draw_games(shell);
     else if (shell->photo.open) draw_photo_page(shell);
     else if (shell->listen.open) draw_listen(shell);
     else if (shell->disc.open) draw_disc(shell);
+    else if (shell->page == PAGE_MUSIC) draw_music(shell);
     else draw_page(shell);
     if (!shell->saver) {
-        if (!shell->who.open && !shell->player.active && !shell->setup && !shell->web.open && !shell->cast.width && !shell->photo.open && !shell->disc.open) draw_edges(shell);
+        if (!shell->who.open && !shell->player.active && !shell->setup && !shell->web.open && !shell->games.open && !shell->cast.width && !shell->photo.open && !shell->disc.open) draw_edges(shell);
         if (shell->dialog.kind) draw_dialog(shell);
         if (cast_chip(shell) && !shell->who.open) draw_cast_chip(shell);
         draw_notice(shell);
@@ -1049,7 +1170,7 @@ static bool layer_due(Shell *shell) {
 static bool mirror_due(Shell *shell) {
     RemoteDisplay *remote = &shell->remote;
     /* Reading the picture back takes time, so leave more room for a film. */
-    return remote->pending && remote_watched(remote) && SDL_GetTicks64() - remote->copied_at >= (shell->player.active || (shell->web.open && shell->web.full) || shell->cast.width ? 200 : 66);
+    return remote->pending && remote_watched(remote) && SDL_GetTicks64() - remote->copied_at >= (shell->player.active || (shell->web.open && shell->web.full) || shell->games.running || shell->cast.width ? 200 : 66);
 }
 
 /* Draw the picture of the TV once more at the size of the remote display. */
@@ -1462,6 +1583,7 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
         if (shell->player.active) playback_stop(shell);
         shell->listen.open = false;
         web_close(shell);
+        games_close(shell);
         cast_close(shell);
         photo_close(shell);
         disc_close(shell);
@@ -1470,6 +1592,7 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
     }
     if (shell->web.open) return web_key(shell, key);
     if (shell->cast.open) return cast_key(shell, key);
+    if (shell->games.open) return games_key(shell, key);
     if (shell->photo.open && !shell->player.active && key != SDLK_AC_SEARCH && key != SDLK_F13 && key != SDLK_F14 && key != SDLK_F15) return photo_key(shell, key);
     if (!shell->player.active && listening(shell)) {
         if (shell->listen.open) return listen_key(shell, key);
@@ -1521,6 +1644,7 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
         page_open(shell, key == SDLK_F13 ? PAGE_TV : key == SDLK_F14 ? PAGE_SETTINGS : PAGE_APPS, 1);
         return true;
     }
+    if (shell->page == PAGE_MUSIC) return music_key(shell, key);
     if (shell->page == PAGE_SEARCH) {
         bool changed = false;
         if (find_key(shell, key, &changed)) return changed;
@@ -1598,11 +1722,13 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
 static bool hold_key(Shell *shell, SDL_Event *event) {
     StoreUi *store = &shell->store;
     bool down = event->type == SDL_KEYDOWN;
+    if (games_event(shell, event)) return true;
     if (shell->who.open) {
         store->held = 0;
         return !down || (event->key.repeat && is_enter(event->key.keysym.sym));
     }
     if (shell->web.open && is_enter(event->key.keysym.sym)) return web_hold(shell, event);
+    if (shell->games.open) return !down;
     if (!is_enter(event->key.keysym.sym)) {
         if (down) store->held = 0;
         return !down;
@@ -1725,6 +1851,7 @@ static int init(Shell *shell, bool self_test, bool remote_mode) {
         if (cec_device && *cec_device && !cec_start(&shell->cec, cec_device))
             fprintf(stderr, "FOS_CEC_UNAVAILABLE device=%s\n", cec_device);
         remote_keys_start(&shell->remote_keys);
+        if (!pads_start(&shell->controllers)) fprintf(stderr, "FOS_PADS_UNAVAILABLE\n");
         surround_prepare(); /* Before the first sound. */
         sounds_start(&shell->sounds, getenv("FOS_ALSA_DEVICE"));
     }
@@ -1733,6 +1860,8 @@ static int init(Shell *shell, bool self_test, bool remote_mode) {
 
 static void cleanup(Shell *shell) {
     web_close(shell);
+    games_close(shell);
+    pads_stop(&shell->controllers);
     cast_end(shell);
     disc_end(shell);
     disc_watch_stop(&shell->disc.watch);
@@ -1758,6 +1887,7 @@ static void cleanup(Shell *shell) {
     films_stop(&shell->films);
     film_free(shell);
     photo_free(&shell->photo);
+    music_unload(shell);
     gallery_free(shell->photo.data);
     free(shell->photo.data);
     find_words_free(&shell->find);
@@ -1837,6 +1967,8 @@ static bool language_test(void) {
 #include "profile_test.h"
 #include "history_test.h"
 #include "photo_test.h"
+#include "music_test.h"
+#include "games_test.h"
 #include "device_test.h"
 #include "intro_test.h"
 #include "weather_test.h"
@@ -1923,6 +2055,8 @@ static int core_test(Shell *shell) {
     if (phone_test(shell)) result = test_failed(__LINE__);
     if (search_test(shell)) result = test_failed(__LINE__);
     if (photo_test(shell)) result = test_failed(__LINE__);
+    if (music_test(shell)) result = test_failed(__LINE__);
+    if (games_test(shell)) result = test_failed(__LINE__);
     if (device_test() || intro_test() || weather_test() || disc_test()) result = test_failed(__LINE__);
     /* Page order and focus: up to the bar, across to the settings, down into them. */
     if (shell->page != PAGE_HOME || shell->row != HOME_ROW) result = test_failed(__LINE__);
@@ -2155,6 +2289,8 @@ int main(int argc, char **argv) {
     if (argc == 4 && strcmp(argv[1], "--backdrop") == 0) return poster_main(argv[2], argv[3], PICTURE_SCENE);
     if (argc == 4 && strcmp(argv[1], "--face") == 0) return poster_main(argv[2], argv[3], PICTURE_FACE);
     if (argc == 4 && strcmp(argv[1], "--thumb") == 0) return photo_main(argv[2], argv[3], PICTURE_THUMB);
+    if (argc == 4 && strcmp(argv[1], "--cover") == 0) return poster_main(argv[2], argv[3], PICTURE_COVER);
+    if (argc == 4 && strcmp(argv[1], "--tags") == 0) return music_main(argv[2], argv[3]);
     if (argc == 4 && strcmp(argv[1], "--photo") == 0) return photo_main(argv[2], argv[3], PICTURE_PHOTO);
     if (argc == 4 && strcmp(argv[1], "--intro") == 0) return intro_main(argv[2], argv[3]);
     if (argc == 2 && strcmp(argv[1], "--shares") == 0) return shares_main();
@@ -2206,7 +2342,7 @@ int main(int argc, char **argv) {
     }
 
     profile_read(&shell);
-    SDL_AtomicSet(&shell.films.web, shell.options.web);
+    web_apply(&shell);
     request_open();
     apps_repair();
     apps_installed(&shell.store.installed);
@@ -2259,6 +2395,7 @@ int main(int argc, char **argv) {
             /* The catalogue thread reports through a counter, which costs nothing to check. */
             int step = SDL_AtomicGet(&shell.films.working) ? 100 : 1000;
             if (SDL_AtomicGet(&shell.films.version) != shell.film.version) step = 1;
+            if (shell.games.open && step > 100) step = 100;
             if (shell.cast.running && step > 200) step = 200; /* A device may want to connect. */
             if ((shell.disc.open || shell.disc.job.child > 0) && step > 200) step = 200;
             if (shell.animating) step = shell.last_frame_ms < 15.0 ? 16 - (int)shell.last_frame_ms : 1;
@@ -2278,7 +2415,7 @@ int main(int argc, char **argv) {
                 received = SDL_PollEvent(&event) != 0 || ((shell.remote.enabled || shell.remote.mirror) && remote_wait(&shell.remote, &event, 0));
                 waited = !received && player_wait(&shell.player, wait > 15 ? wait : 15);
             }
-            const AppScreen *drawn = shell.web.open ? &shell.web.screen : shell.cast.open ? &shell.cast.screen : NULL;
+            const AppScreen *drawn = shell.web.open ? &shell.web.screen : shell.games.running ? &shell.games.screen : shell.cast.open ? &shell.cast.screen : NULL;
             if (drawn && !playing && drawn->file >= 0 && !shell.saver && wait > 0) {
                 /* The app sets the pace. */
                 received = SDL_PollEvent(&event) != 0 || ((shell.remote.enabled || shell.remote.mirror) && remote_wait(&shell.remote, &event, 0));
@@ -2306,9 +2443,12 @@ int main(int argc, char **argv) {
             if (photo_tick(&shell)) redraw = true;
             if (phone_tick(&shell)) redraw = true;
             if (web_tick(&shell)) redraw = true;
+            if (games_tick(&shell)) redraw = true;
             if (cast_tick(&shell)) redraw = true;
             if (disc_tick(&shell)) redraw = true;
             if (!playing && listen_tick(&shell)) redraw = true;
+            /* What plays draws all the time, and must not keep words and covers from arriving. */
+            if (!playing && listening(&shell) && films_sync(&shell)) redraw = true;
             if (shell.notice[0] && SDL_GetTicks64() >= shell.notice_until) {
                 shell.notice[0] = '\0';
                 redraw = true;

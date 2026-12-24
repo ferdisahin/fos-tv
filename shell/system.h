@@ -129,7 +129,7 @@ static int settings_profile;
 
 /* What every profile has for itself. All else belongs to the device. */
 static bool settings_personal(const char *name) {
-    static const char *const names[] = {"resume", "watched", "favorites", "searches", "home_order", "sound_language", "subtitle_language", "subtitle_size"};
+    static const char *const names[] = {"resume", "watched", "favorites", "searches", "music_recent", "music_lists", "games_recent", "home_order", "sound_language", "subtitle_language", "subtitle_size"};
     static const char *const kinds[] = {"favorites", "account", "queue"}; /* Of an app. */
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) if (strcmp(names[i], name) == 0) return true;
     const char *kind = strncmp(name, "app.", 4) == 0 ? strrchr(name + 4, '.') : NULL;

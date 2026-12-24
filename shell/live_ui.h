@@ -397,28 +397,31 @@ static void draw_tv(Shell *shell) {
 }
 
 /* Text over several lines. Returns the height that was used. */
+/* Where the next line of a text ends that is no wider than this. */
+static const char *line_end(Shell *shell, int font, const char *value, int width) {
+    char line[256];
+    int extent = 0, count = 0;
+    snprintf(line, sizeof(line), "%.255s", value);
+    TTF_MeasureUTF8(font_for(shell, font, value), line, (int)(width * shell->art.scale), &extent, &count);
+    const char *end = value, *space = NULL;
+    while (*end && count-- > 0) {
+        if (*end == ' ') space = end;
+        bool wide = (unsigned char)*end >= 0xe3 && (unsigned char)*end < 0xf0;
+        ++end;
+        while ((*end & 0xc0) == 0x80) ++end;
+        if (wide && strncmp(end, "，", 3) && strncmp(end, "。", 3) && strncmp(end, "、", 3)) space = end; /* Chinese has no spaces. */
+    }
+    return *end && *end != ' ' && space ? space : end;
+}
+
 static float paragraph(Shell *shell, int font, const char *value, float x, float y, int width, int lines, SDL_Color color, float alpha) {
-    TTF_Font *face = font_for(shell, font, value);
     float step = font_sizes[font] * 1.4f, top = y;
     while (*value && lines-- > 0) {
         char line[256];
-        int extent = 0, count = 0;
-        snprintf(line, sizeof(line), "%.255s", value);
-        TTF_MeasureUTF8(face, line, (int)(width * shell->art.scale), &extent, &count);
-        const char *end = value, *space = NULL;
-        while (*end && count-- > 0) {
-            if (*end == ' ') space = end;
-            bool wide = (unsigned char)*end >= 0xe3 && (unsigned char)*end < 0xf0;
-            ++end;
-            while ((*end & 0xc0) == 0x80) ++end;
-            if (wide && strncmp(end, "，", 3) && strncmp(end, "。", 3) && strncmp(end, "、", 3)) space = end; /* Chinese has no spaces. */
-        }
+        const char *end = line_end(shell, font, value, width);
         /* The last line keeps the rest and is shortened with an ellipsis. */
         if (*end && !lines) snprintf(line, sizeof(line), "%.255s", value);
-        else {
-            if (*end && space) end = space;
-            snprintf(line, sizeof(line), "%.*s", (int)(end - value), value);
-        }
+        else snprintf(line, sizeof(line), "%.*s", (int)(end - value), value);
         if (alpha > 0) text(shell, font, line, x, y, 0, width, color, alpha);
         value = end;
         while (*value == ' ') ++value;

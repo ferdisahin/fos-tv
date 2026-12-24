@@ -9,7 +9,7 @@ STRING = r'"((?:[^"\\\n]|\\.)*)"'
 TURKISH = re.compile("[çğıöşüÇĞİÖŞÜâ]")
 # Names in the data of other programs, and folders on the disk.
 KEEP = {"ÇçĞğİıÖöŞşÜüÂâÅåÄä", "FOS medya testi", "/Altyazı", " yapımı", "Test Yayını", "/Subs", "Ağ Klasörleri", "Dünya Kanalları", "Tüm Filmler",
-        "Dosyanın yanındaki bilgiler", "Kaynak: ", "Vikipedi", "Evğ \\\"1\\\\", "parolağğğ"}
+        "Dosyanın yanındaki bilgiler", "Kaynak: ", "Vikipedi", "Evğ \\\"1\\\\", "parolağğğ", "parça", "Parça", "İndirilenler"}
 
 
 def tokens(source):

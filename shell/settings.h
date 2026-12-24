@@ -26,7 +26,8 @@ enum {
     SET_HISTORY_LINK, SET_HISTORY_LEAVE, SET_WEB_MENU, SET_WEB_ADDRESS, SET_WEB_FIELD, SET_WEB_CHOICE, SET_WEB_CONFIRM, SET_WEB_CLEAR,
     SET_USB, SET_DISPLAY, SET_DISPLAY_KEEP, SET_MARGIN, SET_UPDATE, SET_UPDATE_BACK,
     SET_WEATHER, SET_WEATHER_PLACE, SET_WEATHER_UNIT, SET_WEATHER_NAME, SET_WEATHER_PICK, SET_ABOUT,
-    SET_DISC_KIND, SET_DISC_NAME, SET_DISC_PLACE, SET_DISC_CANCEL
+    SET_DISC_KIND, SET_DISC_NAME, SET_DISC_PLACE, SET_DISC_CANCEL, SET_GAME_START, SET_GAME_MENU,
+    SET_MUSIC_SEARCH, SET_MUSIC_NAME, SET_MUSIC_RECENT, SET_MUSIC_SONG, SET_MUSIC_ADD, SET_MUSIC_LIST, SET_MUSIC_LIST_NEW, SET_MUSIC_LIST_NAME, SET_MUSIC_LIST_REMOVE
 };
 
 static const char *preferences[] = {"Otomatik", "Hafif", "Standart"};
@@ -103,6 +104,7 @@ static void weather_activate(Shell *shell, const Item *item);
 static void weather_accept(Shell *shell, const Dialog *done);
 static void weather_typed(Shell *shell, const char *name);
 static void disc_accept(Shell *shell, const Dialog *done);
+static void games_accept(Shell *shell, const Dialog *done);
 static void disc_typed(Shell *shell, const char *name);
 
 static void language_apply(Shell *shell, int language) {
@@ -125,6 +127,10 @@ static void options_load(Shell *shell) {
     options->clock12 = settings_number("clock12", 0, 0, 1);
     options->resume = settings_number("resume_row", 1, 0, 1);
     options->web = settings_number("film_web", 1, 0, 1);
+    options->music_web = settings_number("music_web", options->web, 0, 1); /* Once it was the same setting. */
+    options->faces = settings_number("music_faces", 1, 0, 1);
+    options->repeat = settings_number("music_repeat", REPEAT_OFF, REPEAT_OFF, REPEAT_ONE);
+    options->lyrics = settings_number("music_lyrics", 1, 0, 1);
     options->sounds = settings_number("key_sounds", 1, 0, 1);
     options->cast = settings_number("cast_always", 1, 0, 1);
     options->phone = settings_number("phone", 1, 0, 1);
@@ -146,6 +152,13 @@ static void options_load(Shell *shell) {
 
 static void option_save(Shell *shell, const char *name, int value) {
     if (!settings_save_number(name, value)) notice(shell, T("Ayar kaydedilemedi."));
+}
+
+/* Tell the threads what they may look up. */
+static void web_apply(Shell *shell) {
+    SDL_AtomicSet(&shell->films.web, shell->options.web);
+    SDL_AtomicSet(&shell->films.music_web, shell->options.music_web);
+    SDL_AtomicSet(&shell->films.music_faces, shell->options.faces);
 }
 
 /* The chosen speaker while it is connected, or NULL for the television. */
@@ -405,7 +418,7 @@ static double pictures_visit_one(bool remove, const char *kind) {
 }
 
 static double pictures_visit(bool remove) {
-    return pictures_visit_one(remove, "pictures") + pictures_visit_one(remove, "posters") + pictures_visit_one(remove, "scenes") + pictures_visit_one(remove, "faces");
+    return pictures_visit_one(remove, "pictures") + pictures_visit_one(remove, "posters") + pictures_visit_one(remove, "scenes") + pictures_visit_one(remove, "faces") + pictures_visit_one(remove, "covers") + pictures_visit_one(remove, "lyrics");
 }
 
 static void storage_item(Shell *shell, Icon icon, const char *title, const char *path) {
@@ -1036,7 +1049,10 @@ static void item_activate(Shell *shell, const Item *item) {
         case SET_WEB:
             options->web = !options->web;
             option_save(shell, "film_web", options->web);
-            SDL_AtomicSet(&shell->films.web, options->web);
+            /* The setup asks for both at once. Later the music has a setting of its own, in its app. */
+            if (shell->setup) options->music_web = options->web;
+            option_save(shell, "music_web", options->music_web);
+            web_apply(shell);
             break;
         case SET_SHARE_ADDRESS: share_form_open(shell, NULL); break;
         case SET_SHARE:
@@ -1078,7 +1094,7 @@ static void item_activate(Shell *shell, const Item *item) {
 
 static void settings_reset(Shell *shell) {
     static const char *names[] = {"performance", "volume", "screensaver", "saver_look", "theme", "backdrop", "clock12", "resume_row", "zone", "device_name", "audio_output",
-                                  "film_web", "key_sounds", "cast_always", "phone", "update_news", "weather", "weather_place", "weather_fahrenheit", "live_home", "intro_skip", "surround", "match_rate", "screen_margin", "display_mode", "sound_language", "subtitle_language", "subtitle_size", "home_order", "searches"};
+                                  "film_web", "music_web", "music_faces", "music_repeat", "music_lyrics", "key_sounds", "cast_always", "phone", "update_news", "weather", "weather_place", "weather_fahrenheit", "live_home", "intro_skip", "surround", "match_rate", "screen_margin", "display_mode", "sound_language", "subtitle_language", "subtitle_size", "home_order", "searches"};
     char path[PATH_MAX];
     phone_forget(shell);
     for (int i = 0; i < COUNT_OF(names); ++i)
@@ -1091,7 +1107,7 @@ static void settings_reset(Shell *shell) {
     shell->store.ordered = shell->find.past_known = false;
     tiles_collect(shell);
     shell->options.speaker[0] = '\0';
-    SDL_AtomicSet(&shell->films.web, shell->options.web);
+    web_apply(shell);
     updates_watch(&shell->updates, shell->options.news);
     weather_apply(shell);
     tv_home(shell);
@@ -1110,6 +1126,8 @@ static void tv_accept(Shell *shell, const Dialog *done);
 static void tv_typed(Shell *shell, int id, const char *value);
 static void film_accept(Shell *shell, const Dialog *done);
 static void film_typed(Shell *shell, int id, const char *value, uint64_t subject);
+static void music_words(Shell *shell, int id, const char *value, uint64_t subject);
+static void music_accept(Shell *shell, const Dialog *done);
 
 /* Carry out the choice made in a list. */
 static void dialog_accept(Shell *shell) {
@@ -1212,6 +1230,13 @@ static void dialog_accept(Shell *shell) {
         case SET_DISC_KIND:
         case SET_DISC_PLACE:
         case SET_DISC_CANCEL: disc_accept(shell, &done); break;
+        case SET_GAME_START:
+        case SET_GAME_MENU: games_accept(shell, &done); break;
+        case SET_MUSIC_SONG:
+        case SET_MUSIC_ADD:
+        case SET_MUSIC_LIST:
+        case SET_MUSIC_LIST_REMOVE:
+        case SET_MUSIC_RECENT: music_accept(shell, &done); break;
         default:
             if (done.id >= SET_WEATHER) weather_accept(shell, &done);
             else if (done.id >= SET_USB) device_accept(shell, &done);
@@ -1237,6 +1262,7 @@ static void keyboard_accept(Shell *shell) {
         dialog_close(shell);
         if (id == SET_WEATHER_NAME) weather_typed(shell, typed);
         else if (id == SET_DISC_NAME) disc_typed(shell, typed);
+        else if (id >= SET_MUSIC_SEARCH) music_words(shell, id, typed, subject);
         else if (id >= SET_APP_INSTALL) app_typed(shell, id, typed, subject);
         else if (id >= SET_FILM_SEARCH) film_typed(shell, id, typed, subject);
         else tv_typed(shell, id, typed);

@@ -9,9 +9,11 @@
 #define LISTEN_PLATE_W 320
 #define LISTEN_PLATE_H 180
 
-typedef enum { LISTEN_PREVIOUS, LISTEN_TOGGLE, LISTEN_NEXT, LISTEN_FAVORITE } ListenButton;
+typedef enum { LISTEN_PREVIOUS, LISTEN_TOGGLE, LISTEN_NEXT, LISTEN_FAVORITE, LISTEN_ADD, LISTEN_REPEAT, LISTEN_LYRICS, LISTEN_BUTTONS } ListenButton;
 
 static bool playback_silent(Shell *shell);
+static bool listen_music(const Shell *shell);
+static void music_player_key(Shell *shell, int button);
 static bool app_favorite(const Shell *shell, const char *app, const AppEntry *entry);
 static void app_favorite_toggle(Shell *shell, const char *app, const AppEntry *entry);
 
@@ -134,12 +136,21 @@ static bool listen_tick(Shell *shell) {
         return true;
     }
     if (files && player->finished) {
-        /* The album ends after its last track. */
-        if (listen->at + 1 < listen->list.count) listen_play(shell, listen->at + 1);
+        /* The album ends after its last track, or starts again. What gave no sound is not tried for ever. */
+        int repeat = listen_music(shell) && listen->steady ? shell->options.repeat : REPEAT_OFF;
+        if (repeat == REPEAT_ONE) listen_play(shell, listen->at);
+        else if (repeat == REPEAT_ALL && listen->at + 1 == listen->list.count) listen_play(shell, 0);
+        else if (listen->at + 1 < listen->list.count) listen_play(shell, listen->at + 1);
         else listen_stop(shell);
         return true;
     }
-    if (files) return changed || (listen->open && player->ticked);
+    if (files && lyrics_tick(shell)) changed = true;
+    if (files) {
+        /* Once for each new position. */
+        bool ticked = player->ticked && (listen->open || shell->page == PAGE_MUSIC);
+        player->ticked = false;
+        return changed || ticked;
+    }
     bool stuck = !player->paused && now - listen->moved_at > (listen->steady ? 15000 : 25000);
     if ((player->failed || player->finished || stuck) && !player->paused) {
         if (listen->attempts >= 3) {
@@ -167,7 +178,9 @@ static void listen_toggle(Shell *shell) {
 
 static bool listen_key(Shell *shell, SDL_Keycode key) {
     ListenUi *listen = &shell->listen;
-    int buttons = listen->app[0] ? 4 : 3;
+    const bool music = listen_music(shell);
+    const int buttons = music ? LISTEN_BUTTONS : listen->app[0] ? 4 : 3;
+    if (listen->button >= buttons) listen->button = LISTEN_TOGGLE;
     if (key == SDLK_ESCAPE || key == SDLK_BACKSPACE) {
         listen->open = false;
         if (listen->player.paused || listen->player.failed) listen_stop(shell);
@@ -189,6 +202,7 @@ static bool listen_key(Shell *shell, SDL_Keycode key) {
     else if (key == SDLK_DOWN || key == SDLK_AUDIONEXT) listen_step(shell, 1);
     else if (key == SDLK_AUDIOPLAY || key == SDLK_PAUSE) listen_toggle(shell);
     else if (key == SDLK_AUDIOREWIND || key == SDLK_AUDIOFASTFORWARD) return !listen->app[0] && player_seek(&listen->player, key == SDLK_AUDIOREWIND ? -10 : 10);
+    else if (music && (key == SDLK_MENU || (is_enter(key) && listen->button >= LISTEN_FAVORITE))) music_player_key(shell, key == SDLK_MENU ? LISTEN_BUTTONS : listen->button);
     else if (key == SDLK_MENU && buttons == 4) app_favorite_toggle(shell, listen->app, &listen->list.entries[listen->at]);
     else if (!is_enter(key)) return false;
     else switch (listen->button) {
@@ -205,10 +219,17 @@ static void listen_song(const Shell *shell, char *value, size_t size) {
     const Player *player = &shell->listen.player;
     const char *title = shell->listen.list.count ? shell->listen.list.entries[shell->listen.at].title : "";
     value[0] = '\0';
+    if (listen_music(shell)) return;
     if (!player->song[0] || strcmp(player->song, title) == 0 || strcmp(player->song, "-") == 0) {
         if (player->artist[0] && !shell->listen.app[0]) snprintf(value, size, "%s", player->artist);
     } else if (player->artist[0] && strcmp(player->artist, title) != 0) snprintf(value, size, "%s  ·  %s", player->artist, player->song);
     else snprintf(value, size, "%s", player->song);
+}
+
+/* A track with names of its own, not just a file. */
+static bool listen_music(const Shell *shell) {
+    const ListenUi *listen = &shell->listen;
+    return listening(shell) && !listen->app[0] && listen->list.count && listen->list.entries[listen->at].detail[0];
 }
 
 static void draw_listen(Shell *shell) {
@@ -216,6 +237,11 @@ static void draw_listen(Shell *shell) {
     Player *player = &listen->player;
     const AppEntry *entry = &listen->list.entries[listen->at];
     const float middle = UI_WIDTH / 2.0f;
+    if (listen_music(shell)) {
+        draw_music_player(shell);
+        if (shell->page_ease < 1) art_quiet(&shell->art, 0, quiet_dim(shell), 1 - shell->page_ease);
+        return;
+    }
     art_quiet(&shell->art, 0, quiet_dim(shell), 1);
     float x = middle - LISTEN_PLATE_W / 2.0f, y = 116;
     if (listen->app[0]) {

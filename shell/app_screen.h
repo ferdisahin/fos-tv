@@ -390,6 +390,21 @@ static bool screen_send(AppScreen *screen, ScreenKind kind, int a, int b, int c,
     return send(screen->file, &packet, SCREEN_HEAD + length, MSG_NOSIGNAL | MSG_DONTWAIT) > 0;
 }
 
+/* Hand an open file to the app. */
+static bool screen_file(AppScreen *screen, const char *name, int file) {
+    ScreenPacket packet = {.kind = SCREEN_DO};
+    char control[CMSG_SPACE(sizeof(int))] = {0};
+    int length = snprintf(packet.text, sizeof(packet.text), "file %s", name);
+    struct iovec part = {&packet, SCREEN_HEAD + (size_t)length};
+    struct msghdr message = {.msg_iov = &part, .msg_iovlen = 1, .msg_control = control, .msg_controllen = sizeof(control)};
+    struct cmsghdr *header = CMSG_FIRSTHDR(&message);
+    header->cmsg_level = SOL_SOCKET;
+    header->cmsg_type = SCM_RIGHTS;
+    header->cmsg_len = CMSG_LEN(sizeof(int));
+    memcpy(CMSG_DATA(header), &file, sizeof(file));
+    return screen->file >= 0 && length < (int)sizeof(packet.text) && sendmsg(screen->file, &message, MSG_NOSIGNAL) > 0;
+}
+
 static void screen_do(AppScreen *screen, const char *word, const char *value) {
     char text[SCREEN_TEXT];
     snprintf(text, sizeof(text), "%s%s%s", word, value && *value ? " " : "", value ? value : "");
