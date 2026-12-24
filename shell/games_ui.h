@@ -45,7 +45,48 @@ static void game_shot_free(GameShot *shot) {
     memset(shot, 0, sizeof(*shot));
 }
 
-/* As a square with round corners for the rail, and as it is for the background. */
+/* A whole box in a square: beside it is what is left of its colours. */
+static SDL_Surface *game_box_square(SDL_Surface *box, SDL_Surface *blur) {
+    const int size = 344;
+    SDL_Surface *square = SDL_CreateRGBSurfaceWithFormat(0, size, size, 32, SDL_PIXELFORMAT_ARGB8888);
+    if (!square) return NULL;
+    double shape = (double)box->w / box->h;
+    /* Nearly square ones may lose a little at the edges. */
+    if (shape > 0.95 && shape < 1.05) {
+        int side = SDL_min(box->w, box->h);
+        SDL_SoftStretchLinear(box, &(SDL_Rect){(box->w - side) / 2, (box->h - side) / 2, side, side}, square, NULL);
+        return square;
+    }
+    SDL_SoftStretchLinear(blur, NULL, square, NULL);
+    int width = shape < 1 ? (int)(size * shape) : size, height = shape < 1 ? size : (int)(size / shape);
+    SDL_Rect place = {(size - width) / 2, (size - height) / 2, width, height};
+    SDL_SoftStretchLinear(box, NULL, square, &place);
+    return square;
+}
+
+/* The box in a few large spots, a little darker. Stretched, they are a soft light. */
+static SDL_Surface *game_box_blur(const SDL_Surface *box) {
+    enum { WIDE = 8, HIGH = 6 };
+    SDL_Surface *blur = SDL_CreateRGBSurfaceWithFormat(0, WIDE, HIGH, 32, SDL_PIXELFORMAT_ARGB8888);
+    for (int y = 0; blur && y < HIGH; ++y)
+        for (int x = 0; x < WIDE; ++x) {
+            unsigned long sum[3] = {0}, count = 0;
+            for (int py = y * box->h / HIGH; py < (y + 1) * box->h / HIGH; py += 2)
+                for (int px = x * box->w / WIDE; px < (x + 1) * box->w / WIDE; px += 2, ++count) {
+                    Uint32 color = ((const Uint32 *)((const Uint8 *)box->pixels + py * box->pitch))[px];
+                    for (int c = 0; c < 3; ++c) sum[c] += color >> (8 * c) & 255;
+                }
+            Uint32 color = 0xff000000;
+            for (int c = 0; c < 3 && count; ++c) color |= (Uint32)(sum[c] * 7 / count / 10) << (8 * c);
+            ((Uint32 *)((Uint8 *)blur->pixels + y * blur->pitch))[x] = color;
+        }
+    return blur;
+}
+
+/*
+ * The tile is the box, or else the last picture. The background is the last picture of the viewer, or else a scene
+ * of the game, or else the colours of its box.
+ */
 static const GameShot *game_shot(Shell *shell, const Game *game) {
     GamesUi *games = &shell->games;
     char path[PATH_MAX], root[PATH_MAX - 80];
@@ -65,13 +106,23 @@ static const GameShot *game_shot(Shell *shell, const Game *game) {
     /* The games of the app come with a picture. */
     if (!surface && !game->path && apps_root(root, sizeof(root)) && snprintf(path, sizeof(path), "%s/%s/%s.shot", root, games->app, game->key) < (int)sizeof(path))
         surface = game_shot_read(open(path, flags));
-    if (surface) {
-        shot->wide = SDL_CreateTextureFromSurface(shell->renderer, surface);
-        if (shot->wide) SDL_SetTextureScaleMode(shot->wide, SDL_ScaleModeLinear);
-        shot->tile = art_picture(&shell->art, surface, GAME_TILE, GAME_TILE, 20, false);
-        if (shot->tile) SDL_SetTextureScaleMode(shot->tile, SDL_ScaleModeLinear);
-        SDL_FreeSurface(surface);
-    }
+    SDL_Surface *box = game->path ? cover_load(&games->covers, game->key, COVER_BOX) : NULL;
+    SDL_Surface *blur = box ? game_box_blur(box) : NULL, *square = blur ? game_box_square(box, blur) : NULL;
+    SDL_Surface *scene = !surface && game->path ? cover_load(&games->covers, game->key, COVER_SCENE) : NULL;
+    SDL_Surface *wide = surface ? surface : scene ? scene : blur, *tile = square ? square : surface ? surface : scene;
+    shot->played = surface != NULL;
+    shot->boxed = box != NULL;
+    shot->scene = scene != NULL;
+    shot->soft = wide && wide == blur;
+    if (wide) shot->wide = SDL_CreateTextureFromSurface(shell->renderer, wide);
+    if (shot->wide) SDL_SetTextureScaleMode(shot->wide, SDL_ScaleModeLinear);
+    if (tile) shot->tile = art_picture(&shell->art, tile, GAME_TILE, GAME_TILE, 20, false);
+    if (shot->tile) SDL_SetTextureScaleMode(shot->tile, SDL_ScaleModeLinear);
+    SDL_FreeSurface(surface);
+    SDL_FreeSurface(scene);
+    SDL_FreeSurface(box);
+    SDL_FreeSurface(blur);
+    SDL_FreeSurface(square);
     return shot;
 }
 
@@ -122,11 +173,50 @@ static int games_rail(const GamesUi *games) {
 }
 
 static int games_tiles(const GamesUi *games) {
-    return games_rail(games) + (games->list.count > 2) + 1;
+    return games_rail(games) + (games->list.count > 2) + 2;
+}
+
+/* What the tiles after the games are for. */
+enum { GAME_EXTRA_LIBRARY, GAME_EXTRA_ADD, GAME_EXTRA_COVERS };
+
+static int games_extra(const GamesUi *games, int index) {
+    return index - games_tiles(games) + 3;
 }
 
 static const Game *games_tile(const GamesUi *games, int index) {
     return index >= 0 && index < games_rail(games) ? &games->list.games[games->order[index]] : NULL;
+}
+
+/* Looks up the games again, or stops with that. */
+static void games_covers(Shell *shell) {
+    GamesUi *games = &shell->games;
+    char root[PATH_MAX - 80], path[PATH_MAX];
+    covers_stop(&games->covers);
+    games->covers_version = 0;
+    if (shell->options.covers && !shell->self_test && apps_root(root, sizeof(root)) && snprintf(path, sizeof(path), "%s/%s/covers.txt", root, games->app) < (int)sizeof(path))
+        covers_start(&games->covers, path, &games->list);
+    for (int i = 0; i < GAME_SHOTS; ++i) game_shot_free(&games->shots[i]);
+}
+
+/* Forgets the tiles that have a new picture now. */
+static bool games_covers_came(GamesUi *games) {
+    GameCovers *covers = &games->covers;
+    if (!covers->thread) return false;
+    SDL_LockMutex(covers->mutex);
+    bool came = covers->version != games->covers_version;
+    games->covers_version = covers->version;
+    for (int i = 0; came && i < GAME_SHOTS; ++i) {
+        GameShot *shot = &games->shots[i];
+        if (!shot->key[0]) continue;
+        for (int k = 0; k < covers->count; ++k)
+            if (strcmp(covers->covers[k].key, shot->key) == 0) {
+                const int *state = covers->covers[k].state;
+                if ((state[COVER_BOX] == COVER_READY && !shot->boxed) || (state[COVER_SCENE] == COVER_READY && !shot->played && !shot->scene) || state[COVER_BOX] == COVER_KNOWN || (state[COVER_SCENE] == COVER_KNOWN && !shot->played)) game_shot_free(shot);
+                break;
+            }
+    }
+    SDL_UnlockMutex(covers->mutex);
+    return came;
 }
 
 /* What the page says about the chosen game. Read once, and not for every picture. */
@@ -264,6 +354,7 @@ static void games_close(Shell *shell) {
     if (shell->dialog.kind && (shell->dialog.id == SET_GAME_MENU || shell->dialog.id == SET_GAME_START)) dialog_close(shell);
     games_scan_stop(&games->scan);
     games_free(&games->list);
+    covers_stop(&games->covers);
     game_shots_free(games);
     free(games->shown);
     free(games->order);
@@ -399,10 +490,14 @@ static bool games_home_key(Shell *shell, SDL_Keycode key) {
     if (is_enter(key)) {
         if (game && games->row == 2 && last) game_afresh(shell, game);
         else if (game) game_play(shell, game);
-        else if (games->at == games_rail(games) && tiles > games_rail(games) + 1) {
+        else if (games_extra(games, games->at) == GAME_EXTRA_LIBRARY) {
             games->library = true;
             games->row = 1;
             games->column = games->scroll = 0;
+        } else if (games_extra(games, games->at) == GAME_EXTRA_COVERS) {
+            shell->options.covers = !shell->options.covers;
+            option_save(shell, "game_covers", shell->options.covers);
+            games_covers(shell);
         } else return false;
         return true;
     }
@@ -513,6 +608,7 @@ static bool games_tick(Shell *shell) {
     static char text[SCREEN_TEXT];
     bool changed = false;
     if (!games->open) return false;
+    SDL_AtomicSet(&games->covers.paused, games->running); /* The game has the device for itself. */
     if (!games->running) {
         int version = shell->controllers.mutex ? SDL_AtomicGet(&shell->controllers.version) : 0;
         if (version != games->pads_version) {
@@ -533,8 +629,10 @@ static bool games_tick(Shell *shell) {
             games->searched = true;
             games_collect(games, focus);
             games_look(shell);
+            games_covers(shell);
             changed = true;
         }
+        changed = games_covers_came(games) || changed;
         return changed;
     }
     bool live = game_live(shell);
@@ -606,7 +704,10 @@ static void draw_games_back(Shell *shell, int index, float alpha) {
     const SDL_FRect all = {0, 0, UI_WIDTH, UI_HEIGHT};
     if (alpha <= 0) return;
     if (shot && shot->wide) {
-        const SDL_Rect middle = {0, GAME_SHOT_H / 8, GAME_SHOT_W, GAME_SHOT_H * 3 / 4};
+        int width = 0, height = 0;
+        SDL_QueryTexture(shot->wide, NULL, NULL, &width, &height);
+        /* All these screens had the shape 4:3, whatever their number of pixels. */
+        const SDL_Rect middle = shot->soft ? (SDL_Rect){0, 0, width, height} : (SDL_Rect){0, height / 8, width, height * 3 / 4};
         SDL_SetTextureBlendMode(shot->wide, SDL_BLENDMODE_BLEND);
         SDL_SetTextureAlphaMod(shot->wide, (Uint8)(alpha * 255));
         SDL_RenderCopyF(shell->renderer, shot->wide, &middle, &all);
@@ -641,7 +742,7 @@ static void draw_games_tile(Shell *shell, int index, float x, float y, float siz
     else {
         SDL_Color top = game ? game_systems[game->system].top : plates[0], bottom = game ? game_systems[game->system].bottom : plates[1];
         art_shape(&shell->art, SPRITE_PANEL, bx, by, GAME_TILE, GAME_TILE, 20, top, bottom, grow, 1);
-        art_glyph_icon(&shell->art, game ? ICON_GAMEPAD : index + 1 < games_tiles(games) ? ICON_FOLDER : ICON_DOWNLOAD, x + size / 2, y + size / 2, 84, grow, white, 0.95f);
+        art_glyph_icon(&shell->art, game ? ICON_GAMEPAD : games_extra(games, index) == GAME_EXTRA_LIBRARY ? ICON_FOLDER : games_extra(games, index) == GAME_EXTRA_ADD ? ICON_DOWNLOAD : ICON_PHOTO, x + size / 2, y + size / 2, 84, grow, white, 0.95f);
     }
     if (focus > 0.01f) art_shape(&shell->art, SPRITE_RING, bx - 5, by - 5, GAME_TILE + 10, GAME_TILE + 10, 25, white, white, grow, focus);
 }
@@ -703,7 +804,13 @@ static void draw_games_words(Shell *shell, float shown) {
     const float x = PAGE_X + 24 * (1 - shown);
     char line[200];
     if (!game) {
-        bool library = games->at + 1 < games_tiles(games);
+        bool library = games_extra(games, games->at) == GAME_EXTRA_LIBRARY;
+        if (games_extra(games, games->at) == GAME_EXTRA_COVERS) {
+            text(shell, FONT_HERO, T("Oyun Kapakları"), x, 470, 0, 0, white, shown);
+            text(shell, FONT_BODY, T("Oyunların kutu resimleri libretro-thumbnails arşivinden gelir. Yalnızca bulunan resim istenir."), x, 526, 0, PAGE_W, theme.summary, shown);
+            draw_games_button(shell, ICON_PHOTO, shell->options.covers ? T("Açık") : T("Kapalı"), x, 566, true, true);
+            return;
+        }
         text(shell, FONT_HERO, library ? T("Kitaplık") : T("Oyun Ekle"), x, 470, 0, 0, white, shown);
         if (library) snprintf(line, sizeof(line), T("%d oyunun hepsi burada."), games->list.count);
         else SDL_strlcpy(line, games->searched ? T("Oyun dosyalarını USB belleğe ya da ağ klasörüne koy, burada kendiliğinden görünürler.") : T("Oyunların aranıyor…"), sizeof(line));

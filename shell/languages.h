@@ -994,6 +994,8 @@ static const char *const words[][LANGUAGE_COUNT] = {
     {"Hazır Oyun", "Included Game", "Enthaltenes Spiel", "自带游戏"},
     {"Tüm Oyunlar", "All Games", "Alle Spiele", "全部游戏"},
     {"Oyna", "Play", "Spielen", "开始游戏"},
+    {"Oyun Kapakları", "Game Covers", "Spielecover", "游戏封面"},
+    {"Oyunların kutu resimleri libretro-thumbnails arşivinden gelir. Yalnızca bulunan resim istenir.", "Pictures of the boxes come from the libretro-thumbnails archive. Only a picture that was found is asked for.", "Die Bilder der Verpackungen kommen aus dem Archiv libretro-thumbnails. Nur gefundene Bilder werden abgerufen.", "游戏包装图片来自 libretro-thumbnails 资料库，只会请求已找到的图片。"},
     {"Diski Çıkar", "Eject Disc", "Disc auswerfen", "弹出光盘"},
     {"Dosyaları Aç", "Open Files", "Dateien öffnen", "打开文件"},
     {"Süren Kopyalama", "Running Copy", "Laufende Kopie", "正在进行的复制"},

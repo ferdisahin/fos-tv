@@ -128,6 +128,7 @@ static void options_load(Shell *shell) {
     options->resume = settings_number("resume_row", 1, 0, 1);
     options->web = settings_number("film_web", 1, 0, 1);
     options->music_web = settings_number("music_web", options->web, 0, 1); /* Once it was the same setting. */
+    options->covers = settings_number("game_covers", options->web, 0, 1);
     options->faces = settings_number("music_faces", 1, 0, 1);
     options->repeat = settings_number("music_repeat", REPEAT_OFF, REPEAT_OFF, REPEAT_ONE);
     options->lyrics = settings_number("music_lyrics", 1, 0, 1);
@@ -418,7 +419,7 @@ static double pictures_visit_one(bool remove, const char *kind) {
 }
 
 static double pictures_visit(bool remove) {
-    return pictures_visit_one(remove, "pictures") + pictures_visit_one(remove, "posters") + pictures_visit_one(remove, "scenes") + pictures_visit_one(remove, "faces") + pictures_visit_one(remove, "covers") + pictures_visit_one(remove, "lyrics");
+    return pictures_visit_one(remove, "pictures") + pictures_visit_one(remove, "posters") + pictures_visit_one(remove, "scenes") + pictures_visit_one(remove, "faces") + pictures_visit_one(remove, "covers") + pictures_visit_one(remove, "lyrics") + pictures_visit_one(remove, "boxes");
 }
 
 static void storage_item(Shell *shell, Icon icon, const char *title, const char *path) {
@@ -1094,7 +1095,7 @@ static void item_activate(Shell *shell, const Item *item) {
 
 static void settings_reset(Shell *shell) {
     static const char *names[] = {"performance", "volume", "screensaver", "saver_look", "theme", "backdrop", "clock12", "resume_row", "zone", "device_name", "audio_output",
-                                  "film_web", "music_web", "music_faces", "music_repeat", "music_lyrics", "key_sounds", "cast_always", "phone", "update_news", "weather", "weather_place", "weather_fahrenheit", "live_home", "intro_skip", "surround", "match_rate", "screen_margin", "display_mode", "sound_language", "subtitle_language", "subtitle_size", "home_order", "searches"};
+                                  "film_web", "music_web", "game_covers", "music_faces", "music_repeat", "music_lyrics", "key_sounds", "cast_always", "phone", "update_news", "weather", "weather_place", "weather_fahrenheit", "live_home", "intro_skip", "surround", "match_rate", "screen_margin", "display_mode", "sound_language", "subtitle_language", "subtitle_size", "home_order", "searches"};
     char path[PATH_MAX];
     phone_forget(shell);
     for (int i = 0; i < COUNT_OF(names); ++i)

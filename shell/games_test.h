@@ -35,6 +35,25 @@ static bool games_test(Shell *shell) {
     pad.axis[ABS_X] = 0;
     GAMES_CHECK(pad_axis(&pad, ABS_X) == -32767 && pad_state(&pad) == PAD_BIT(PAD_LEFT));
 
+    /* Covers are found by the words of a name, and the best of them wins. */
+#define WORDS(name) cover_words(name, strlen(name))
+    GAMES_CHECK(WORDS("Super Game II, The (USA)") == WORDS("The Super Game 2 [!]") && WORDS("Tom & Jerry's Day") == WORDS("Tom and Jerrys Day") && WORDS("Game 2") != WORDS("Game 3") && !WORDS("(USA)"));
+#undef WORDS
+    GAMES_CHECK(cover_worth("A & B (Europe).md", "A _ B (Europe)", true) == 1000 && cover_worth("A (E) [!].md", "A (Europe)", true) > cover_worth("A (E) [!].md", "A (USA)", true));
+    GAMES_CHECK(cover_worth("A.md", "A (USA)", true) > cover_worth("A.md", "A (Japan)", true) && cover_worth("A.md", "A (Japan)", true) > cover_worth("A.md", "A (USA) (Beta)", true));
+    {
+        GameCovers covers = {0};
+        GameCover shelf[3] = {{.file = (char *)"Hero (Europe).md", .system = GAME_MEGA}, {.file = (char *)"Hero.nes", .system = GAME_NES}, {.file = (char *)"Unknown.md", .system = GAME_MEGA}};
+        char names[] = "@nes\tN_-_E\tab12\nbs\tHero (USA)\n@md\tS_-_M\tcd34\nb\tHero (Japan)\nb\tHeld ~ Hero (Europe)\tHeld & Co (Europe)\ns\tHero (USA)\n@md\t../x\tcd34\nb\tUnknown\n";
+        covers.covers = shelf;
+        covers.count = 3;
+        covers_match(&covers, names);
+        GAMES_CHECK(shelf[0].address[COVER_BOX] && strcmp(shelf[0].address[COVER_BOX], "S_-_M/cd34/Named_Boxarts/Held%20%26%20Co%20%28Europe%29.png") == 0);
+        GAMES_CHECK(shelf[0].address[COVER_SCENE] && strcmp(shelf[0].address[COVER_SCENE], "S_-_M/cd34/Named_Snaps/Hero%20%28USA%29.png") == 0);
+        GAMES_CHECK(shelf[1].address[COVER_BOX] && strncmp(shelf[1].address[COVER_BOX], "N_-_E/ab12/", 11) == 0 && !shelf[2].address[COVER_BOX]);
+        for (int i = 0; i < 3; ++i) for (int k = 0; k < COVER_PICTURES; ++k) free(shelf[i].address[k]);
+    }
+
     /* The pages, with games that are not there. */
     int page = shell->page;
     memset(games, 0, sizeof(*games));
@@ -43,12 +62,17 @@ static bool games_test(Shell *shell) {
     games->opened = games->changed = 1;
     games_own(&games->list);
     games_collect(games, NULL);
-    GAMES_CHECK(games->order_count == 2 && games_tiles(games) == 3 && games->at == 0);
+    GAMES_CHECK(games->order_count == 2 && games_tiles(games) == 4 && games->at == 0);
     draw(shell, NULL);
     handle_key(shell, SDLK_RIGHT);
     handle_key(shell, SDLK_RIGHT);
     handle_key(shell, SDLK_RIGHT);
-    GAMES_CHECK(games->at == 2 && !games_focus(games));
+    handle_key(shell, SDLK_RIGHT);
+    GAMES_CHECK(games->at == 3 && !games_focus(games) && games_extra(games, 2) == GAME_EXTRA_ADD);
+    int wanted = shell->options.covers;
+    handle_key(shell, SDLK_RETURN);
+    GAMES_CHECK(shell->options.covers == !wanted && !games->covers.thread);
+    shell->options.covers = wanted;
     draw(shell, NULL);
     handle_key(shell, SDLK_DOWN);
     GAMES_CHECK(games->row != 2);
@@ -60,7 +84,7 @@ static bool games_test(Shell *shell) {
     qsort(games->list.games, (size_t)games->list.count, sizeof(Game), games_compare);
     games->at = games->before = games->row = 0;
     games_collect(games, NULL);
-    GAMES_CHECK(games_rail(games) == GAME_RAIL && games_tiles(games) == GAME_RAIL + 2 && games_tile(games, 0)->system == GAME_NES && strcmp(games_tile(games, 1)->title, "Test 3") == 0);
+    GAMES_CHECK(games_rail(games) == GAME_RAIL && games_tiles(games) == GAME_RAIL + 3 && games_tile(games, 0)->system == GAME_NES && strcmp(games_tile(games, 1)->title, "Test 3") == 0);
     /* What was played is first, with all its time, and nothing is listed twice. */
     char key[32];
     SDL_strlcpy(key, games_tile(games, 5)->key, sizeof(key));

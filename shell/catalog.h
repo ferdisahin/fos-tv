@@ -25,6 +25,7 @@
 #define POSTER_PICTURE_H 414
 #define FACE_SIZE 284
 #define COVER_SIZE 480
+#define BOX_SIZE 480
 #define SCENE_W 1280
 #define SCENE_H 720
 #define THUMB_W 420
@@ -35,7 +36,7 @@
 #define PICTURE_TIMEOUT_MS 20000
 
 /* A small frame for cards, a poster, and a large frame for the top of the home page. */
-enum { PICTURE_FRAME, PICTURE_POSTER, PICTURE_SCENE, PICTURE_FACE, PICTURE_COVER, PICTURE_THUMB, PICTURE_PHOTO, PICTURE_KINDS };
+enum { PICTURE_FRAME, PICTURE_POSTER, PICTURE_SCENE, PICTURE_FACE, PICTURE_COVER, PICTURE_THUMB, PICTURE_PHOTO, PICTURE_BOX, PICTURE_KINDS };
 static const struct { int width, height; const char *mark, *option, *directory; } picture_kinds[PICTURE_KINDS] = {
     {PICTURE_W, PICTURE_H, "FOSPIC3", "--picture", "pictures"},
     {POSTER_PICTURE_W, POSTER_PICTURE_H, "FOSPOS1", "--poster", "posters"},
@@ -44,6 +45,7 @@ static const struct { int width, height; const char *mark, *option, *directory; 
     {COVER_SIZE, COVER_SIZE, "FOSCOV1", "--cover", "covers"}, /* Of an album. */
     {THUMB_W, THUMB_H, "FOSTHU1", "--thumb", "thumbs"},
     {PHOTO_W, PHOTO_H, "FOSPHO1", "--photo", NULL}, /* The largest. It keeps the shape of the photo, and is not stored. */
+    {BOX_SIZE, BOX_SIZE, "FOSBOX1", "--box", NULL}, /* Of a game. It keeps its shape, and game_covers.h stores it. */
 };
 
 typedef struct {
@@ -100,8 +102,8 @@ static SDL_Surface *picture_load(const char *path, int kind, PictureHeader *head
     SDL_Surface *surface = NULL;
     if (fread(header, sizeof(*header), 1, file) == 1 && memcmp(header->magic, picture_kinds[kind].mark, 8) == 0 &&
         header->width > 0 && header->height > 0 && isfinite(header->duration) &&
-        (kind != PICTURE_PHOTO || (header->width <= width && header->height <= height))) {
-        if (kind == PICTURE_PHOTO) {
+        ((kind != PICTURE_PHOTO && kind != PICTURE_BOX) || (header->width <= width && header->height <= height))) {
+        if (kind == PICTURE_PHOTO || kind == PICTURE_BOX) {
             width = header->width;
             height = header->height;
         }
@@ -421,7 +423,13 @@ static int poster_main(const char *source, const char *target, int kind) {
         !gst_video_frame_map(&frame, &info, gst_sample_get_buffer(sample), GST_MAP_READ)) return 1;
     PictureHeader header = {"", GST_VIDEO_INFO_WIDTH(&info), GST_VIDEO_INFO_HEIGHT(&info), 0};
     snprintf(header.magic, sizeof(header.magic), "%s", picture_kinds[kind].mark);
-    bool ok = picture_store(&frame, &info, &header, (const int[2]){0, 0}, picture_kinds[kind].width, picture_kinds[kind].height, target);
+    int width = picture_kinds[kind].width, height = picture_kinds[kind].height;
+    if (kind == PICTURE_BOX) {
+        double fit = fmin(1, fmin((double)width / header.width, (double)height / header.height));
+        width = header.width = SDL_max((int)lround(header.width * fit), 1);
+        height = header.height = SDL_max((int)lround(header.height * fit), 1);
+    }
+    bool ok = picture_store(&frame, &info, &header, (const int[2]){0, 0}, width, height, target);
     fflush(NULL);
     _exit(ok ? 0 : 1);
 #else

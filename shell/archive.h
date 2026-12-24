@@ -1246,23 +1246,27 @@ static int cache_compare(const void *left, const void *right) {
 
 /* Keep the most recently used pictures. The others are made again when they are needed. */
 static void picture_trim(const char *cache, int limit) {
-    static CacheEntry entries[4000];
+    CacheEntry *entries = calloc(4000, sizeof(*entries));
     int count = 0;
     char path[PATH_MAX];
     struct dirent *entry;
     struct stat status;
     DIR *directory = opendir(cache);
-    while (directory && count < 4000 && (entry = readdir(directory))) {
+    while (directory && entries && count < 4000 && (entry = readdir(directory))) {
         if (entry->d_name[0] == '.' || strlen(entry->d_name) >= sizeof(entries[0].name) ||
             snprintf(path, sizeof(path), "%s/%s", cache, entry->d_name) >= (int)sizeof(path) || lstat(path, &status) != 0) continue;
         strcpy(entries[count].name, entry->d_name);
         entries[count++].when = (long long)status.st_mtime;
     }
     if (directory) closedir(directory);
-    if (count <= limit) return;
+    if (count <= limit) {
+        free(entries);
+        return;
+    }
     qsort(entries, (size_t)count, sizeof(entries[0]), cache_compare);
     for (int i = 0; i < count - limit; ++i)
         if (snprintf(path, sizeof(path), "%s/%s", cache, entries[i].name) < (int)sizeof(path)) unlink(path);
+    free(entries);
 }
 
 /* A folder in memory for pictures on their way from the other process. */

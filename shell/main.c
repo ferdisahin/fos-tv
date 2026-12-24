@@ -38,7 +38,8 @@
 #include "shares.h"
 #include "disc.h"
 #include "app_screen.h"
-#include "games.h"
+#include "update.h"
+#include "game_covers.h"
 #include "qr.h"
 #include "phone.h"
 #include "profiles.h"
@@ -275,12 +276,13 @@ typedef struct {
 } WebUi;
 
 /* The game center, see games_ui.h. */
-#define GAME_SHOTS 24
+#define GAME_SHOTS 32
 #define GAMES_RECENT 24
 
 typedef struct {
     char key[32];
     SDL_Texture *wide, *tile;
+    bool played, boxed, scene, soft; /* The background is of this viewer; there is a box; a scene; only the colours of the box. */
     Uint64 used;
 } GameShot;
 
@@ -301,6 +303,8 @@ typedef struct {
     int row, column, scroll; /* In the library row 0 are the systems. On the first page 1 is the rail and 2 the buttons. */
     struct { char key[32]; long seconds; } recent[GAMES_RECENT];
     int recent_count;
+    GameCovers covers;
+    int covers_version;
     GameShot shots[GAME_SHOTS];
     Uint64 shot_order;
     SDL_Texture *ramp_down, *ramp_side;
@@ -456,6 +460,7 @@ typedef struct {
     int lyrics; /* Shown beside the song that plays. */
     int music_web; /* Look up music on the web. */
     int faces;     /* Show photos of the artists. */
+    int covers;    /* Show the boxes of games. */
     int repeat;    /* REPEAT_OFF, REPEAT_ALL or REPEAT_ONE. */
 } Options;
 
@@ -2290,6 +2295,7 @@ int main(int argc, char **argv) {
     if (argc == 4 && strcmp(argv[1], "--face") == 0) return poster_main(argv[2], argv[3], PICTURE_FACE);
     if (argc == 4 && strcmp(argv[1], "--thumb") == 0) return photo_main(argv[2], argv[3], PICTURE_THUMB);
     if (argc == 4 && strcmp(argv[1], "--cover") == 0) return poster_main(argv[2], argv[3], PICTURE_COVER);
+    if (argc == 4 && strcmp(argv[1], "--box") == 0) return poster_main(argv[2], argv[3], PICTURE_BOX);
     if (argc == 4 && strcmp(argv[1], "--tags") == 0) return music_main(argv[2], argv[3]);
     if (argc == 4 && strcmp(argv[1], "--photo") == 0) return photo_main(argv[2], argv[3], PICTURE_PHOTO);
     if (argc == 4 && strcmp(argv[1], "--intro") == 0) return intro_main(argv[2], argv[3]);
