@@ -11,7 +11,7 @@ The program runs under a user of its own, without any rights, and with limits fo
 | Member | Meaning |
 | --- | --- |
 | `id` | Lower-case letters, digits and hyphens |
-| `version`, `format` | For example `1.0.0`, and `1` for the interface described here. `2` is for apps with the ability `cast`, which need FOS TV 0.9.10, `3` for `history`, which needs 0.9.13, and `4` for `disc`, which needs 0.9.16 |
+| `version`, `format` | For example `1.0.0`, and `1` for the interface described here. `2` is for apps with the ability `cast`, which need FOS TV 0.9.10, `3` for `history`, which needs 0.9.13, and `4` for `disc`, which needs 0.9.17 |
 | `name`, `summary`, `notice` | A text, or an object with `tr`, `en`, `de` and `zh` |
 | `icon`, `colors` | `radio`, `film`, `music`, `tv`, `subtitles`, `server`, `globe`, `star`, `play`, `cast` or `disc`, and two colours for the tile. Without a `logo`, FOS TV 0.9.9 and later show dull colours brighter |
 | `logo` | Made by `make-app.py` from a `logo.png` beside `app.json` (up to 256 pixels, transparent). Without it the icon is shown |

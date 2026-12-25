@@ -8,8 +8,6 @@
 
 #define ITEM_H 54
 #define DIALOG_ROWS 7
-#define KEYBOARD_COLUMNS 10
-#define KEYBOARD_ACTIONS 6
 
 /* The pages of the first start, see setup.h. */
 enum { SETUP_NONE, SETUP_REMOTE, SETUP_LANGUAGE, SETUP_NETWORK, SETUP_TIME, SETUP_READY };
@@ -17,7 +15,7 @@ enum { SETUP_NONE, SETUP_REMOTE, SETUP_LANGUAGE, SETUP_NETWORK, SETUP_TIME, SETU
 enum {
     SET_NOTHING, SET_WIFI, SET_NETWORK, SET_COUNTRY, SET_BLUETOOTH, SET_REMOTE, SET_DEVICE, SET_VOLUME, SET_MUTE, SET_OUTPUT,
     SET_SAVER, SET_SAVER_LOOK, SET_THEME, SET_BACKDROP, SET_PERFORMANCE, SET_NAME, SET_ZONE, SET_CLOCK, SET_RESUME, SET_CLEAR_HISTORY, SET_CAST, SET_PHONE,
-    SET_CLEAR_PICTURES, SET_RESET, SET_SLEEP, SET_POWEROFF, SET_RESTART, SET_SECRET, SET_PAIRING, SET_LANGUAGE, SET_SETUP, SET_SETUP_NEXT,
+    SET_CLEAR_PICTURES, SET_RESET, SET_SLEEP, SET_POWEROFF, SET_RESTART, SET_SECRET, SET_PAIRING, SET_LANGUAGE, SET_KEYBOARD, SET_SETUP, SET_SETUP_NEXT,
     SET_PROFILE, SET_PROFILE_ADD, SET_PROFILE_NAME, SET_PROFILE_REMOVE, SET_PIN, SET_KIDS_PLACE,
     SET_LIVE_SEARCH, SET_LIVE_CHANNEL, SET_LIVE_VIEW, SET_LIVE_LISTS, SET_LIVE_SOURCE, SET_LIVE_FILE, SET_LIVE_ADDRESS, SET_LIVE_GUIDE, SET_LIVE_HOME,
     SET_LIVE_RECORD, SET_LIVE_RECORD_END, SET_LIVE_RECORDING, SET_LIVE_RECORDING_REMOVE,
@@ -26,8 +24,8 @@ enum {
     SET_HISTORY_LINK, SET_HISTORY_LEAVE, SET_WEB_MENU, SET_WEB_ADDRESS, SET_WEB_FIELD, SET_WEB_CHOICE, SET_WEB_CONFIRM, SET_WEB_CLEAR,
     SET_USB, SET_DISPLAY, SET_DISPLAY_KEEP, SET_MARGIN, SET_UPDATE, SET_UPDATE_BACK,
     SET_WEATHER, SET_WEATHER_PLACE, SET_WEATHER_UNIT, SET_WEATHER_NAME, SET_WEATHER_PICK, SET_ABOUT,
-    SET_DISC_KIND, SET_DISC_NAME, SET_DISC_PLACE, SET_DISC_CANCEL, SET_GAME_START, SET_GAME_MENU,
-    SET_MUSIC_SEARCH, SET_MUSIC_NAME, SET_MUSIC_RECENT, SET_MUSIC_SONG, SET_MUSIC_ADD, SET_MUSIC_LIST, SET_MUSIC_LIST_NEW, SET_MUSIC_LIST_NAME, SET_MUSIC_LIST_REMOVE
+    SET_DISC_KIND, SET_DISC_NAME, SET_DISC_PLACE, SET_DISC_CANCEL, SET_GAME_START, SET_GAME_MENU, SET_FAR_ADD, SET_FAR_PIN, SET_FAR_HOST, SET_FAR_BUSY, SET_FAR_MENU, SET_FAR_TEXT,
+    SET_MUSIC_SEARCH, SET_MUSIC_NAME, SET_MUSIC_RECENT, SET_MUSIC_SONG, SET_MUSIC_ADD, SET_MUSIC_LIST, SET_MUSIC_LIST_NEW, SET_MUSIC_LIST_NAME, SET_MUSIC_LIST_REMOVE, SET_MUSIC_HIT
 };
 
 static const char *preferences[] = {"Otomatik", "Hafif", "Standart"};
@@ -40,7 +38,7 @@ static const Icon settings_icons[SETTINGS_COUNT] = {
 
 static const char *settings_about[SETTINGS_COUNT] = {
     "Wi-Fi, kablolu ağ ve bağlantı bilgileri", "Kumanda, kulaklık, hoparlör ve klavye", "Ses düzeyi, ses çıkışı ve tuş sesleri",
-    "Görüntü modu, ekran koruyucu ve arka plan", "Dil, saat, cihaz adı ve izleme", "Kim izliyor, çocuk kilidi ve PIN", "Boş alan ve ağ klasörleri", "Sürüm, güncelleme ve cihaz bilgileri",
+    "Görüntü modu, ekran koruyucu ve arka plan", "Dil, klavye düzeni, saat ve cihaz adı", "Kim izliyor, çocuk kilidi ve PIN", "Boş alan ve ağ klasörleri", "Sürüm, güncelleme ve cihaz bilgileri",
     "Uyku zamanlayıcısı, yeniden başlatma ve kapatma", "Proje, kaynak kodu ve lisanslar"
 };
 
@@ -105,7 +103,12 @@ static void weather_accept(Shell *shell, const Dialog *done);
 static void weather_typed(Shell *shell, const char *name);
 static void disc_accept(Shell *shell, const Dialog *done);
 static void games_accept(Shell *shell, const Dialog *done);
+static void far_accept(Shell *shell, const Dialog *done);
+static void far_typed(Shell *shell, int id, const char *text);
 static void disc_typed(Shell *shell, const char *name);
+
+static void keyboard_accept(Shell *shell);
+#include "keyboard.h"
 
 static void language_apply(Shell *shell, int language) {
     SDL_AtomicSet(&language_now, language);
@@ -132,6 +135,7 @@ static void options_load(Shell *shell) {
     options->faces = settings_number("music_faces", 1, 0, 1);
     options->repeat = settings_number("music_repeat", REPEAT_OFF, REPEAT_OFF, REPEAT_ONE);
     options->lyrics = settings_number("music_lyrics", 1, 0, 1);
+    options->keyboard = settings_number("keyboard", BOARD_AUTO, 0, BOARD_COUNT - 1);
     options->sounds = settings_number("key_sounds", 1, 0, 1);
     options->cast = settings_number("cast_always", 1, 0, 1);
     options->phone = settings_number("phone", 1, 0, 1);
@@ -149,6 +153,12 @@ static void options_load(Shell *shell) {
         snprintf(options->name, sizeof(options->name), "FOS TV");
     settings_text("audio_output", options->speaker, sizeof(options->speaker));
     zone_apply(options->zone);
+}
+
+/* What the settings say about an arrangement of the keys. */
+static void keyboard_label(int setting, char *value, size_t size) {
+    if (setting == BOARD_AUTO) snprintf(value, size, "%s (%s)", T("Otomatik"), boards[board_chosen(setting)].name);
+    else snprintf(value, size, "%s", boards[setting].name);
 }
 
 static void option_save(Shell *shell, const char *name, int value) {
@@ -370,8 +380,11 @@ static void build_time(Shell *shell) {
 }
 
 static void build_general(Shell *shell) {
+    char value[64];
     item_add(shell, ITEM_SECTION, 0, 0, T("Genel"), NULL);
     item_add(shell, ITEM_ACTION, SET_LANGUAGE, ICON_GLOBE, T("Dil"), interface_languages[SDL_AtomicGet(&language_now)].name);
+    keyboard_label(shell->options.keyboard, value, sizeof(value));
+    item_add(shell, ITEM_ACTION, SET_KEYBOARD, ICON_KEYBOARD, T("Klavye Düzeni"), value);
     item_add(shell, ITEM_ACTION, SET_NAME, ICON_TV, T("Cihaz Adı"), shell->options.name);
     item_add(shell, ITEM_ACTION, SET_PHONE, ICON_KEYBOARD, T("Telefonla Kumanda"), shell->options.phone ? NULL : T("Kapalı"));
     build_time(shell);
@@ -387,7 +400,6 @@ static void build_general(Shell *shell) {
         item_add(shell, ITEM_TOGGLE, SET_CAST, ICON_CAST, T("FOS Cast Hep Açık"), NULL)->on = shell->options.cast;
         item_add(shell, ITEM_NOTE, 0, 0, T("Telefonlar TV'yi her zaman görür. Bağlanınca ekran kendiliğinden açılır."), NULL);
     }
-    char value[64];
     snprintf(value, sizeof(value), shell->resume.count ? T("%d video") : T("Boş"), shell->resume.count);
     item_add(shell, ITEM_ACTION, SET_CLEAR_HISTORY, ICON_RESTART, T("İzleme Geçmişini Temizle"), value);
     item_add(shell, ITEM_SECTION, 0, 0, T("Kurulum ve Sıfırlama"), NULL);
@@ -707,46 +719,6 @@ static void draw_saver(Shell *shell) {
 
 /* Dialogs */
 
-static const char *keyboard_layers[3][4] = {
-    {"1234567890", "qwertyuiop", "asdfghjkl@", "zxcvbnm.-_"},
-    {"1234567890", "QWERTYUIOP", "ASDFGHJKL@", "ZXCVBNM.-_"},
-    {"1234567890", "!\"#$%&'()*", "+,/:;<=>?[", "\\]^`{|}~@_"},
-};
-
-/* The row below them, for the fields that take more than plain letters. */
-static const char *keyboard_letters[3][KEYBOARD_COLUMNS] = {
-    {"ç", "ğ", "ı", "ö", "ş", "ü", "ä", "ß", "é", "ñ"},
-    {"Ç", "Ğ", "İ", "Ö", "Ş", "Ü", "Ä", "ẞ", "É", "Ñ"},
-    {"€", "£", "¥", "§", "°", "·", "…", "–", "«", "»"},
-};
-
-/* Wi-Fi passwords, codes and addresses of lists and computers are plain. */
-static bool keyboard_plain(const Dialog *dialog) {
-    return dialog->id == SET_SECRET || dialog->id == SET_PAIRING || dialog->id == SET_LIVE_ADDRESS || dialog->id == SET_LIVE_GUIDE ||
-           dialog->id == SET_SHARE_ADDRESS;
-}
-
-/* The rows of letters. The wide keys come after them. */
-static int keyboard_rows(const Dialog *dialog) {
-    return keyboard_plain(dialog) ? 4 : 5;
-}
-
-static void keyboard_label(const Dialog *dialog, int row, int column, char label[8]) {
-    if (row == 4) snprintf(label, 8, "%s", keyboard_letters[dialog->layer][column]);
-    else snprintf(label, 8, "%c", keyboard_layers[dialog->layer][row][column]);
-}
-
-static const char *keyboard_action(const Dialog *dialog, int action) {
-    switch (action) {
-        case 0: return dialog->layer == 1 ? "abc" : "ABC";
-        case 1: return dialog->layer == 2 ? "abc" : "#+=";
-        case 2: return T("Boşluk");
-        case 3: return T("Sil");
-        case 4: return !dialog->secret ? T("Temizle") : dialog->reveal ? T("Gizle") : T("Göster");
-        default: return T("Tamam");
-    }
-}
-
 static void share_form_open(Shell *shell, const Share *share);
 static void draw_share_form(Shell *shell);
 static bool share_form_key(Shell *shell, SDL_Keycode key);
@@ -755,38 +727,7 @@ static void draw_dialog(Shell *shell) {
     Dialog *dialog = &shell->dialog;
     fill(shell->renderer, 0, 0, UI_WIDTH, UI_HEIGHT, theme.veil);
     if (dialog->kind == DIALOG_KEYBOARD) {
-        const int rows = keyboard_rows(dialog);
-        const bool beside = phone_beside(shell);
-        const float x = beside ? 52 : 188, y = rows > 4 ? 82 : 118;
-        if (beside) draw_phone_beside(shell, x + 920, y);
-        art_shape(&shell->art, SPRITE_PANEL, x, y, 904, 246 + 62.0f * rows, 24, theme.sheet_top, theme.sheet_bottom, 0, 1);
-        text(shell, FONT_CLOCK, dialog->title, x + 34, y + 38, 0, 836, theme.strong, 1);
-        text(shell, FONT_SMALL, dialog->text, x + 34, y + 68, 0, 836, theme.soft, 1);
-        art_shape(&shell->art, SPRITE_PANEL, x + 32, y + 90, 840, 52, 12, theme.field, theme.field, 0, 1);
-        char shown[sizeof(dialog->input) * 3 + 4] = "";
-        size_t length = strlen(dialog->input), first = length > 58 ? length - 58 : 0;
-        while (first && ((unsigned char)dialog->input[first] & 0xc0) == 0x80) ++first; /* Not in the middle of a letter. */
-        if (dialog->secret && !dialog->reveal) for (size_t i = first; i < length; ++i) strcat(shown, ((unsigned char)dialog->input[i] & 0xc0) == 0x80 ? "" : "•");
-        else snprintf(shown, sizeof(shown), "%s", dialog->input + first);
-        float width = text(shell, FONT_BODY, shown, x + 50, y + 116, 0, 0, theme.strong, 1);
-        fill(shell->renderer, (int)(x + 52 + width), (int)y + 104, 2, 24, theme.amber);
-        for (int row = 0; row < rows; ++row)
-            for (int column = 0; column < KEYBOARD_COLUMNS; ++column) {
-                float kx = x + 32 + 84.0f * column, ky = y + 160 + 62.0f * row;
-                bool current = dialog->row == row && dialog->column == column;
-                char label[8];
-                keyboard_label(dialog, row, column, label);
-                panel(shell, kx + 2, ky, 80, 54, 12, current ? 1 : 0, 0, 1);
-                text(shell, FONT_HEAD, label, kx + 42, ky + 27, 0.5f, 0, current ? ink : theme.strong, 1);
-            }
-        bool complete = (int)strlen(dialog->input) >= dialog->minimum;
-        for (int i = 0; i < KEYBOARD_ACTIONS; ++i) {
-            float kx = x + 32 + 140.0f * i, ky = y + 168 + 62.0f * rows;
-            bool current = dialog->row == rows && dialog->column == i;
-            panel(shell, kx + 2, ky, 136, 54, 12, current ? 1 : 0, 0, 1);
-            text(shell, FONT_BODY, keyboard_action(dialog, i), kx + 70, ky + 27, 0.5f, 0,
-                 current ? ink : i == 5 ? (complete ? theme.amber : theme.muted) : theme.strong, 1);
-        }
+        draw_keyboard(shell);
         return;
     }
     if (dialog->kind == DIALOG_PIN) {
@@ -798,12 +739,12 @@ static void draw_dialog(Shell *shell) {
         return;
     }
     int visible = dialog->count > DIALOG_ROWS ? DIALOG_ROWS : dialog->count;
-    int head = (dialog->text[0] ? 104 : 74) + dialog->picture, height = head + visible * 58 + 26;
+    int head = (dialog->large ? 122 : dialog->text[0] ? 104 : 74) + dialog->picture, height = head + visible * 58 + 26;
     const int width = dialog->broad ? 980 : 580;
     float x = (float)(UI_WIDTH - width) / 2, y = (UI_HEIGHT - height) / 2.0f;
     art_shape(&shell->art, SPRITE_PANEL, x, y, width, height, 24, theme.sheet_top, theme.sheet_bottom, 0, 1);
     text(shell, FONT_CLOCK, dialog->title, UI_WIDTH / 2.0f, y + 42, 0.5f, width - 60, theme.strong, 1);
-    text(shell, dialog->large ? FONT_TITLE : FONT_SMALL, dialog->text, UI_WIDTH / 2.0f, y + 74, 0.5f, width - 50, dialog->large ? theme.strong : theme.soft, 1);
+    text(shell, dialog->large ? FONT_TITLE : FONT_SMALL, dialog->text, UI_WIDTH / 2.0f, y + (dialog->large ? 86 : 74), 0.5f, width - 50, dialog->large ? theme.strong : theme.soft, 1);
     if (dialog->picture && dialog->id == SET_HISTORY_LINK) draw_history_code(shell, y + 104);
     else if (dialog->picture) draw_phone_code(shell, UI_WIDTH / 2 - (dialog->picture - 18) / 2, (int)y + 104, 7);
     for (int i = 0; i < visible; ++i) {
@@ -827,9 +768,9 @@ static Dialog *dialog_open(Shell *shell, DialogKind kind, int id, const char *ti
     dialog->kind = kind;
     dialog->id = id;
     dialog->active = -1;
-    dialog->row = kind == DIALOG_KEYBOARD ? 1 : 0;
     snprintf(dialog->title, sizeof(dialog->title), "%s", title);
     snprintf(dialog->text, sizeof(dialog->text), "%s", message);
+    if (kind == DIALOG_KEYBOARD) keyboard_start(dialog, board_chosen(shell->options.keyboard));
     return dialog;
 }
 
@@ -1005,6 +946,15 @@ static void item_activate(Shell *shell, const Item *item) {
             dialog->active = SDL_AtomicGet(&language_now);
             dialog_select(dialog, dialog->active);
             break;
+        case SET_KEYBOARD:
+            dialog = dialog_open(shell, DIALOG_LIST, SET_KEYBOARD, T("Klavye Düzeni"), T("Otomatik düzen arayüzün diline uyar"));
+            for (int i = 0; i < BOARD_COUNT; ++i) {
+                keyboard_label(i, label, sizeof(label));
+                dialog_option(dialog, label);
+            }
+            dialog->active = options->keyboard;
+            dialog_select(dialog, dialog->active);
+            break;
         case SET_PROFILE:
         case SET_PROFILE_ADD:
         case SET_PIN:
@@ -1085,7 +1035,9 @@ static void item_activate(Shell *shell, const Item *item) {
         case SET_RESTART:
             dialog_confirm(shell, SET_RESTART, T("Cihaz yeniden başlatılsın mı?"), "", T("Yeniden Başlat"));
             break;
+        case SET_ABOUT: notice(shell, T("Kodu kamerayla okut")); break; /* The code is on the left, for the row under the focus. */
         default:
+            if (item->id > SET_WEATHER_PICK) break;
             if (item->id >= SET_WEATHER) weather_activate(shell, item);
             else if (item->id >= SET_USB) device_activate(shell, item);
             else if (item->id >= SET_APP_INSTALL) app_activate(shell, item);
@@ -1192,6 +1144,10 @@ static void dialog_accept(Shell *shell) {
             language_apply(shell, choice);
             if (!settings_save_text("language", language_code_now())) notice(shell, T("Ayar kaydedilemedi."));
             break;
+        case SET_KEYBOARD:
+            options->keyboard = choice;
+            option_save(shell, "keyboard", choice);
+            break;
         case SET_ZONE:
             options->zone = choice;
             option_save(shell, "zone", choice);
@@ -1233,12 +1189,18 @@ static void dialog_accept(Shell *shell) {
         case SET_DISC_CANCEL: disc_accept(shell, &done); break;
         case SET_GAME_START:
         case SET_GAME_MENU: games_accept(shell, &done); break;
+        case SET_FAR_PIN:
+        case SET_FAR_HOST:
+        case SET_FAR_BUSY:
+        case SET_FAR_MENU: far_accept(shell, &done); break;
         case SET_MUSIC_SONG:
         case SET_MUSIC_ADD:
         case SET_MUSIC_LIST:
         case SET_MUSIC_LIST_REMOVE:
+        case SET_MUSIC_HIT:
         case SET_MUSIC_RECENT: music_accept(shell, &done); break;
         default:
+            if (done.id > SET_WEATHER_PICK) break;
             if (done.id >= SET_WEATHER) weather_accept(shell, &done);
             else if (done.id >= SET_USB) device_accept(shell, &done);
             else if (done.id >= SET_APP_INSTALL) app_accept(shell, &done);
@@ -1263,6 +1225,7 @@ static void keyboard_accept(Shell *shell) {
         dialog_close(shell);
         if (id == SET_WEATHER_NAME) weather_typed(shell, typed);
         else if (id == SET_DISC_NAME) disc_typed(shell, typed);
+        else if (id == SET_FAR_ADD || id == SET_FAR_TEXT) far_typed(shell, id, typed);
         else if (id >= SET_MUSIC_SEARCH) music_words(shell, id, typed, subject);
         else if (id >= SET_APP_INSTALL) app_typed(shell, id, typed, subject);
         else if (id >= SET_FILM_SEARCH) film_typed(shell, id, typed, subject);
@@ -1288,64 +1251,10 @@ static void keyboard_accept(Shell *shell) {
     dialog_close(shell);
 }
 
-static void keyboard_type(Dialog *dialog, const char *value) {
-    size_t length = strlen(dialog->input);
-    while (*value) {
-        /* A letter can have several bytes. It goes in whole or not at all. */
-        size_t size = 1;
-        while (((unsigned char)value[size] & 0xc0) == 0x80) ++size;
-        bool plain = *value >= 32 && *value < 127, letter = (unsigned char)*value >= 0xc2;
-        if ((plain || (letter && size > 1 && !keyboard_plain(dialog))) && (int)(length + size) <= dialog->limit) {
-            memcpy(dialog->input + length, value, size);
-            length += size;
-        }
-        value += size;
-    }
-    dialog->input[length] = '\0';
-}
-
-static void keyboard_erase(Dialog *dialog) {
-    size_t length = strlen(dialog->input);
-    /* A letter can have several bytes. */
-    while (length && ((unsigned char)dialog->input[--length] & 0xc0) == 0x80) {}
-    dialog->input[length] = '\0';
-}
-
-static bool keyboard_key(Shell *shell, SDL_Keycode key) {
-    Dialog *dialog = &shell->dialog;
-    if (key == SDLK_BACKSPACE) keyboard_erase(dialog);
-    else if (key == SDLK_UP || key == SDLK_DOWN) {
-        int last = keyboard_rows(dialog), row = (dialog->row + (key == SDLK_UP ? last : 1)) % (last + 1);
-        /* Six wide keys below ten narrow ones: keep the finger roughly in place. */
-        if (row == last && dialog->row != last) dialog->column = dialog->column * KEYBOARD_ACTIONS / KEYBOARD_COLUMNS;
-        else if (row != last && dialog->row == last) dialog->column = (dialog->column * 2 + 1) * KEYBOARD_COLUMNS / (KEYBOARD_ACTIONS * 2);
-        dialog->row = row;
-    } else if (key == SDLK_LEFT || key == SDLK_RIGHT) {
-        int columns = dialog->row == keyboard_rows(dialog) ? KEYBOARD_ACTIONS : KEYBOARD_COLUMNS;
-        dialog->column = (dialog->column + (key == SDLK_LEFT ? columns - 1 : 1)) % columns;
-    } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER) {
-        if (dialog->row < keyboard_rows(dialog)) {
-            char typed[8];
-            keyboard_label(dialog, dialog->row, dialog->column, typed);
-            keyboard_type(dialog, typed);
-        } else switch (dialog->column) {
-            case 0: dialog->layer = dialog->layer == 1 ? 0 : 1; break;
-            case 1: dialog->layer = dialog->layer == 2 ? 0 : 2; break;
-            case 2: keyboard_type(dialog, " "); break;
-            case 3: keyboard_erase(dialog); break;
-            case 4:
-                if (dialog->secret) dialog->reveal = !dialog->reveal;
-                else dialog->input[0] = '\0';
-                break;
-            default: keyboard_accept(shell); break;
-        }
-    } else return false;
-    return true;
-}
-
 static bool dialog_key(Shell *shell, SDL_Keycode key) {
     Dialog *dialog = &shell->dialog;
     if (dialog->kind == DIALOG_FORM) return share_form_key(shell, key);
+    if (dialog->popup) return keyboard_key(shell, key); /* Back only closes the other forms of a letter. */
     if (key == SDLK_ESCAPE && dialog->id >= SET_SHARE_ADDRESS && dialog->id <= SET_SHARE_PASSWORD) {
         dialog_open(shell, DIALOG_FORM, SET_SHARE_FORM, "", ""); /* Back to the other fields. */
         return true;

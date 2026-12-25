@@ -10,6 +10,7 @@
 
 #define MUSIC_BATCH 24
 #define MUSIC_NAMED 99       /* A CD has no more tracks. */
+#define MUSIC_CHOICES 12     /* Albums among which the viewer chooses. */
 #define MUSIC_WIKIDATA "https://www.wikidata.org/w/api.php?format=json&"
 #define MUSIC_WIKIDATA_PAUSE 4000 /* It turns away who asks quickly. */
 #define MUSIC_WEB_PAUSE 1300 /* MusicBrainz allows one request a second. */
@@ -70,7 +71,23 @@ typedef struct {
     struct { char title[200], artist[160]; } tracks[MUSIC_NAMED];
 } MusicNames;
 
-typedef enum { MUSIC_NO_ANSWER, MUSIC_ANSWER_FOUND, MUSIC_ANSWER_TYPED, MUSIC_ANSWER_OFFLINE, MUSIC_ANSWER_FAILED } MusicAnswer;
+typedef enum { MUSIC_NO_ANSWER, MUSIC_ANSWER_FOUND, MUSIC_ANSWER_PART, MUSIC_ANSWER_TYPED, MUSIC_ANSWER_OFFLINE, MUSIC_ANSWER_FAILED, MUSIC_ANSWER_CHOOSE } MusicAnswer;
+
+/* What the web has for the words that were typed for an album. */
+typedef struct {
+    char id[48], artist[160], album[200];
+    int year, tracks;
+} MusicHit;
+
+typedef struct {
+    uint64_t key; /* The album that it is for. */
+    char typed[200];
+    bool reached, busy;
+    int count;
+    MusicHit list[MUSIC_CHOICES];
+} MusicHits;
+
+typedef enum { MUSIC_WANT_SEARCH, MUSIC_WANT_RELEASE, MUSIC_WANT_TYPED } MusicWant;
 
 /* A song whose words are wanted. */
 typedef struct {
@@ -85,14 +102,17 @@ typedef struct Music {
     Gallery *files;
     MusicData *ready;
     uint64_t wanted;
-    char typed[200];
+    MusicWant want;
+    char typed[200]; /* Or the release that was chosen. */
     MusicAnswer answer;
+    MusicHits hits;
     LyricsSong song;
     struct Lyrics *lyrics;
     /* Only for the thread */
     MusicTags *tags;
     int tag_count, tag_capacity;
     Uint64 web_next, offline_until;
+    bool patient; /* The viewer waits. */
     int refused, status, turn; /* With whom to begin, so that one who cannot be found out does not hold up the others. */
 } Music;
 
@@ -685,36 +705,42 @@ static double music_compare(const char *medium, const double *seconds, int count
     return at == count && known * 5 >= count * 4 && known ? sum / known : -1;
 }
 
+/* The names of a release, with those of the tracks on `medium` if there is one. */
+static void music_release_names(const char *release, const char *medium, MusicNames *names) {
+    char id[48], text[32];
+    memset(names, 0, sizeof(*names));
+    if (!json_text(json_member(release, "id"), id, sizeof(id))) return;
+    names->state = MUSIC_FOUND;
+    json_text(json_member(release, "title"), names->album, sizeof(names->album));
+    music_credit(json_member(release, "artist-credit"), names->artist, sizeof(names->artist));
+    if (json_text(json_member(release, "date"), text, sizeof(text))) names->year = atoi(text);
+    if (json_true(json_member(json_member(release, "cover-art-archive"), "front"))) snprintf(names->cover, sizeof(names->cover), MUSIC_COVERS "%s/front-500", id);
+    for (const char *track = medium ? json_first(json_member(medium, "tracks")) : NULL; track && names->count < MUSIC_NAMED; track = json_next(track)) {
+        int at = names->count++;
+        json_text(json_member(track, "title"), names->tracks[at].title, sizeof(names->tracks[0].title));
+        music_credit(json_member(track, "artist-credit"), names->tracks[at].artist, sizeof(names->tracks[0].artist));
+    }
+}
+
 /* Take the names from a release if one of its discs is this one and closer than `best`. */
 static double music_release(const char *release, const double *seconds, int count, double best, MusicNames *names) {
     for (const char *medium = json_first(json_member(release, "media")); medium; medium = json_next(medium)) {
         double away = music_compare(medium, seconds, count);
-        char id[48], text[32];
-        if (away < 0 || (best >= 0 && away >= best) || !json_text(json_member(release, "id"), id, sizeof(id))) continue;
+        if (away < 0 || (best >= 0 && away >= best)) continue;
         best = away;
-        memset(names, 0, sizeof(*names));
-        names->state = MUSIC_FOUND;
-        json_text(json_member(release, "title"), names->album, sizeof(names->album));
-        music_credit(json_member(release, "artist-credit"), names->artist, sizeof(names->artist));
-        if (json_text(json_member(release, "date"), text, sizeof(text))) names->year = atoi(text);
-        if (json_true(json_member(json_member(release, "cover-art-archive"), "front"))) snprintf(names->cover, sizeof(names->cover), MUSIC_COVERS "%s/front-500", id);
-        for (const char *track = json_first(json_member(medium, "tracks")); track && names->count < MUSIC_NAMED; track = json_next(track)) {
-            int at = names->count++;
-            json_text(json_member(track, "title"), names->tracks[at].title, sizeof(names->tracks[0].title));
-            music_credit(json_member(track, "artist-credit"), names->tracks[at].artist, sizeof(names->tracks[0].artist));
-        }
+        music_release_names(release, medium, names);
     }
     return best;
 }
 
 /* Returns the answer, or NULL when the site was not reached. */
 static char *music_ask(Films *films, Music *music, const char *url) {
-    for (int attempt = 0; attempt < 4 && !SDL_AtomicGet(&films->stopping); ++attempt) {
+    for (int attempt = 0; attempt < (music->patient ? 16 : 4) && !SDL_AtomicGet(&films->stopping); ++attempt) {
         while (SDL_GetTicks64() < music->web_next && !SDL_AtomicGet(&films->stopping)) SDL_Delay(50);
         Download download = live_fetch(&films->stopping, url, NULL, 8 << 20, 20, NULL, NULL, 0);
         music->status = download.status;
-        /* It is often busy for a moment. */
-        music->web_next = SDL_GetTicks64() + (download.status == 503 ? 2500u << attempt : MUSIC_WEB_PAUSE);
+        /* It is often busy for a moment and asks for a second then. Somebody waits for what they typed. */
+        music->web_next = SDL_GetTicks64() + (download.status == 503 && !music->patient ? 2500u << attempt : MUSIC_WEB_PAUSE);
         if (download.status == 200 && download.data) return download.data;
         free(download.data);
         if (download.status != 503) break;
@@ -758,60 +784,137 @@ static bool music_find_disc(Films *films, Music *music, const MusicData *data, c
     return true;
 }
 
-/* A search among the releases with as many tracks. What it finds has to be as long as the files. */
-static bool music_find_words(Films *films, Music *music, const MusicData *data, const MusicAlbum *album, const char *typed, MusicNames *names) {
-    char words[200], query[700], escaped[2100], url[2300];
-    double seconds[MUSIC_NAMED];
-    if (album->count > MUSIC_NAMED) return true;
+/* What was typed as a query: every word has to be in the name of the artist or of the album. `loose` also takes similar words. */
+static bool music_query(const char *typed, int count, bool loose, char *query, size_t size) {
+    char words[200], *state = NULL;
+    int found = 0;
+    size_t used = 0;
     SDL_utf8strlcpy(words, typed, sizeof(words));
-    char *dash = strstr(words, " - ");
-    if (dash) *dash = '\0';
-    for (char *c = words; c < words + sizeof(words) - 1; ++c) if (*c && strchr("+-&|!(){}[]^\"~*?:\\/", *c)) *c = ' ';
-    if (dash) snprintf(query, sizeof(query), "artist:(%s) AND release:(%s) AND tracksmedium:%d", words, dash + 3, album->count);
-    else snprintf(query, sizeof(query), "(release:(%s) OR artist:(%s)) AND tracksmedium:%d", words, words, album->count);
-    web_escape(query, escaped, sizeof(escaped));
-    snprintf(url, sizeof(url), MUSIC_SITE "release?query=%s&limit=8&fmt=json", escaped);
-    char *answer = music_ask(films, music, url);
-    if (!answer) return false;
-    music_seconds(data, album, seconds);
-    for (const char *entry = json_first(json_member(answer, "releases")); entry && names->state != MUSIC_FOUND; entry = json_next(entry)) {
-        char id[48];
-        if (!json_text(json_member(entry, "id"), id, sizeof(id))) continue;
-        snprintf(url, sizeof(url), MUSIC_SITE "release/%s?inc=artist-credits+recordings&fmt=json", id);
-        char *release = music_ask(films, music, url);
-        if (!release) {
-            free(answer);
-            return false;
-        }
-        music_release(release, seconds, album->count, -1, names);
-        free(release);
+    for (char *c = words; *c; ++c) {
+        if (strchr("+-&|!(){}[]^\"~*?:\\/,;", *c)) *c = ' ';
+        else if (*c >= 'A' && *c <= 'Z') *c += 'a' - 'A'; /* AND, OR and NOT have a meaning there. */
     }
-    free(answer);
+    query[0] = '\0';
+    for (char *word = strtok_r(words, " ", &state); word && found < 10; word = strtok_r(NULL, " ", &state), ++found) {
+        const char *near = loose && strlen(word) > 3 ? "~" : "";
+        used += (size_t)snprintf(query + used, size - used, "%s(artist:%s%s OR release:%s%s) ", loose ? "" : "+", word, near, word, near);
+        if (used >= size) return false;
+    }
+    /* Those with as many tracks come first. */
+    return found && used + (size_t)snprintf(query + used, size - used, "tracksmedium:%d", count) < size;
+}
+
+/* Add the releases of an answer. An album that came out many times is only taken once for each number of tracks. */
+static void music_hits_take(const char *answer, int count, MusicHits *hits) {
+    for (int pass = 0; pass < 2; ++pass)
+        for (const char *entry = json_first(json_member(answer, "releases")); entry && hits->count < MUSIC_CHOICES; entry = json_next(entry)) {
+            MusicHit hit = {0};
+            char text[32];
+            bool same = false;
+            for (const char *medium = json_first(json_member(entry, "media")); medium; medium = json_next(medium)) {
+                const char *value = json_member(medium, "track-count");
+                int tracks = value ? atoi(value) : 0;
+                same |= tracks == count;
+                hit.tracks += tracks;
+            }
+            if (same) hit.tracks = count;
+            if (same != (pass == 0) || !json_text(json_member(entry, "id"), hit.id, sizeof(hit.id)) || !json_text(json_member(entry, "title"), hit.album, sizeof(hit.album))) continue;
+            music_credit(json_member(entry, "artist-credit"), hit.artist, sizeof(hit.artist));
+            if (json_text(json_member(entry, "date"), text, sizeof(text))) hit.year = atoi(text);
+            bool known = false;
+            for (int i = 0; i < hits->count && !known; ++i) {
+                MusicHit *other = &hits->list[i];
+                known = other->tracks == hit.tracks && strcasecmp(other->album, hit.album) == 0 && strcasecmp(other->artist, hit.artist) == 0;
+                if (known && hit.year && (!other->year || hit.year < other->year)) other->year = hit.year; /* When it first came out. */
+            }
+            if (!known) hits->list[hits->count++] = hit;
+        }
+}
+
+/* The albums from which the viewer can choose. Returns false when the site was not reached. */
+static bool music_search_web(Films *films, Music *music, const char *typed, int count, MusicHits *hits) {
+    char query[1200], escaped[3700], url[3900];
+    for (int loose = 0; loose < 2 && !hits->count; ++loose) {
+        if (!music_query(typed, count, loose, query, sizeof(query))) return true;
+        web_escape(query, escaped, sizeof(escaped));
+        snprintf(url, sizeof(url), MUSIC_SITE "release?query=%s&limit=%d&fmt=json", escaped, loose ? 12 : 60);
+        char *answer = music_ask(films, music, url);
+        if (!answer) return false;
+        music_hits_take(answer, count, hits);
+        free(answer);
+    }
     return true;
 }
 
-/* What the viewer typed for an album, "Artist - Album". Names that are not found are kept as they were typed. */
-static MusicAnswer music_typed(Films *films, Music *music, const MusicData *data, uint64_t key, const char *typed) {
-    static MusicNames names, before;
-    const MusicAlbum *album = NULL;
-    for (int i = 0; i < data->album_count; ++i) if (data->albums[i].key == key) album = &data->albums[i];
-    if (!album) return MUSIC_ANSWER_FAILED;
-    memset(&names, 0, sizeof(names));
-    bool reached = SDL_AtomicGet(&films->music_web) && music_find_words(films, music, data, album, typed, &names);
-    if (names.state != MUSIC_FOUND) {
-        /* The names of the tracks stay if they were known. */
-        if (music_names_load(key, &before) && before.state >= MUSIC_FOUND) names = before;
-        names.state = MUSIC_TYPED;
-        names.cover[0] = '\0';
-        const char *dash = strstr(typed, " - ");
-        if (dash) {
-            snprintf(names.artist, sizeof(names.artist), "%.*s", (int)(dash - typed), typed);
-            SDL_utf8strlcpy(names.album, dash + 3, sizeof(names.album));
-        } else SDL_utf8strlcpy(names.album, typed, sizeof(names.album));
+/*
+ * The names from the release that the viewer chose. The disc that is as long as the files is the best, then one with
+ * as many tracks. When there is none, the songs stay without names: they would be the wrong ones.
+ */
+static void music_chosen_release(const char *release, const double *seconds, int count, MusicNames *names) {
+    if (count <= MUSIC_NAMED && music_release(release, seconds, count, -1, names) >= 0) return;
+    const char *chosen = NULL;
+    for (const char *medium = json_first(json_member(release, "media")); medium && !chosen; medium = json_next(medium)) {
+        int tracks = 0;
+        for (const char *track = json_first(json_member(medium, "tracks")); track; track = json_next(track)) ++tracks;
+        if (tracks == count && count <= MUSIC_NAMED) chosen = medium;
     }
+    music_release_names(release, chosen, names);
+}
+
+static const MusicAlbum *music_album_of(const MusicData *data, uint64_t key) {
+    for (int i = 0; i < data->album_count; ++i) if (data->albums[i].key == key) return &data->albums[i];
+    return NULL;
+}
+
+/* Look for what was typed for an album. Nothing is changed before the viewer chooses. */
+static MusicAnswer music_look(Films *films, Music *music, const MusicData *data, uint64_t key, const char *typed, MusicHits *hits) {
+    const MusicAlbum *album = music_album_of(data, key);
+    memset(hits, 0, sizeof(*hits));
+    if (!album) return MUSIC_ANSWER_FAILED;
+    hits->key = key;
+    SDL_utf8strlcpy(hits->typed, typed, sizeof(hits->typed));
+    hits->reached = music_search_web(films, music, typed, album->count, hits);
+    hits->busy = !hits->reached && music->status == 503;
+    fprintf(stderr, "FOS_MUSIC_SEARCH tracks=%d reached=%d found=%d\n", album->count, hits->reached, hits->count);
+    return MUSIC_ANSWER_CHOOSE;
+}
+
+/* Take the names from the release `id`. */
+static MusicAnswer music_take_release(Films *films, Music *music, const MusicData *data, uint64_t key, const char *id) {
+    static MusicNames names;
+    const MusicAlbum *album = music_album_of(data, key);
+    char url[200];
+    if (!album) return MUSIC_ANSWER_FAILED;
+    snprintf(url, sizeof(url), MUSIC_SITE "release/%s?inc=artist-credits+recordings&fmt=json", id);
+    char *release = music_ask(films, music, url);
+    if (!release) return MUSIC_ANSWER_OFFLINE;
+    double *seconds = malloc((size_t)album->count * sizeof(*seconds));
+    memset(&names, 0, sizeof(names));
+    if (seconds) {
+        music_seconds(data, album, seconds);
+        music_chosen_release(release, seconds, album->count, &names);
+    }
+    free(seconds);
+    free(release);
     names.when = (long long)time(NULL);
-    if (!music_names_save(key, &names)) return MUSIC_ANSWER_FAILED;
-    return names.state == MUSIC_FOUND ? MUSIC_ANSWER_FOUND : reached ? MUSIC_ANSWER_TYPED : MUSIC_ANSWER_OFFLINE;
+    if (names.state != MUSIC_FOUND || !names.album[0] || !music_names_save(key, &names)) return MUSIC_ANSWER_FAILED;
+    return names.count ? MUSIC_ANSWER_FOUND : MUSIC_ANSWER_PART;
+}
+
+/* Keep what the viewer typed, "Artist - Album". The names of the tracks stay if they were known. */
+static MusicAnswer music_typed(const MusicData *data, uint64_t key, const char *typed) {
+    static MusicNames names;
+    if (!music_album_of(data, key)) return MUSIC_ANSWER_FAILED;
+    if (!music_names_load(key, &names) || names.state < MUSIC_FOUND) memset(&names, 0, sizeof(names));
+    names.state = MUSIC_TYPED;
+    names.cover[0] = '\0';
+    const char *dash = strstr(typed, " - ");
+    if (dash) {
+        snprintf(names.artist, sizeof(names.artist), "%.*s", (int)(dash - typed), typed);
+        SDL_utf8strlcpy(names.album, dash + 3, sizeof(names.album));
+    } else SDL_utf8strlcpy(names.album, typed, sizeof(names.album));
+    names.when = (long long)time(NULL);
+    return music_names_save(key, &names) ? MUSIC_ANSWER_TYPED : MUSIC_ANSWER_FAILED;
 }
 
 /* Look up the next album without names. Returns 1 when its names were found, 0 when there is none left. */
@@ -1019,6 +1122,7 @@ static int music_thread(void *context) {
         Gallery *fresh = music->files;
         music->files = NULL;
         uint64_t wanted = own ? music->wanted : 0;
+        MusicWant want = music->want;
         char typed[sizeof(music->typed)];
         strcpy(typed, music->typed);
         if (wanted) music->wanted = 0;
@@ -1033,11 +1137,17 @@ static int music_thread(void *context) {
             reading = true;
         }
         if (wanted) {
-            MusicAnswer answer = music_typed(films, music, own, wanted, typed);
-            music_publish(films, music, &files, &own);
+            static MusicHits hits;
+            music->patient = true;
+            MusicAnswer answer = want == MUSIC_WANT_SEARCH ? music_look(films, music, own, wanted, typed, &hits) :
+                                 want == MUSIC_WANT_RELEASE ? music_take_release(films, music, own, wanted, typed) : music_typed(own, wanted, typed);
+            music->patient = false;
             SDL_LockMutex(films->mutex);
+            if (answer == MUSIC_ANSWER_CHOOSE) music->hits = hits;
             music->answer = answer;
             SDL_UnlockMutex(films->mutex);
+            if (answer == MUSIC_ANSWER_CHOOSE) SDL_AtomicAdd(&films->version, 1);
+            else music_publish(films, music, &files, &own);
             continue;
         }
         if (reading && !SDL_AtomicGet(&films->paused)) {
@@ -1093,11 +1203,12 @@ static void music_offer(Films *films, Gallery *found) {
     SDL_UnlockMutex(films->mutex);
 }
 
-/* Names for an album from the viewer. */
-static void music_name(Films *films, uint64_t key, const char *typed) {
+/* Names for an album from the viewer: words to look for or to keep, or the release that was chosen. */
+static void music_name(Films *films, uint64_t key, MusicWant want, const char *typed) {
     if (!films->music) return;
     SDL_LockMutex(films->mutex);
     films->music->wanted = key;
+    films->music->want = want;
     SDL_utf8strlcpy(films->music->typed, typed, sizeof(films->music->typed));
     SDL_CondBroadcast(films->condition);
     SDL_UnlockMutex(films->mutex);

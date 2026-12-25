@@ -135,7 +135,7 @@ static void profile_switch(Shell *shell, int at) {
     if (!shell->self_test) settings_save_number("profile", settings_profile);
     profile_read(shell);
     /* No name or picture of the one before stays in sight. */
-    film->open = film->expected = film->slide_key = film->back_key = film->back_old = film->seek_key = film->lead_key = 0;
+    film->open = film->expected = film->back_key = film->back_old = film->seek_key = film->lead_key = 0;
     shell->find.text[0] = shell->tv.search[0] = '\0';
     shell->store.left_row = 0;
     film_show(shell);

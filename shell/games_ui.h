@@ -19,6 +19,21 @@
 #define GAME_SHOT_W 320
 #define GAME_SHOT_H 240
 
+/* A computer whose games are played here, see far_ui.h. */
+static void far_start(Shell *shell);
+static void far_stop(Shell *shell);
+static void far_close(Shell *shell);
+static void far_open(Shell *shell, const char *key);
+static int far_paired(const FarUi *far, int index);
+static bool far_live(const Shell *shell);
+static int far_remote_button(SDL_Keycode key);
+static bool far_page_key(Shell *shell, SDL_Keycode key);
+static bool far_game_key(Shell *shell, SDL_Keycode key);
+static bool far_tick(Shell *shell);
+static void draw_far_page(Shell *shell);
+static void draw_far_game(Shell *shell);
+static void draw_far_words(Shell *shell, const FarHost *host, float x, float shown);
+
 /* What is saved for a game. Each profile has its own. */
 static bool game_place(const GamesUi *games, const char *key, const char *kind, char *path, size_t size) {
     char data[PATH_MAX - 80];
@@ -83,6 +98,22 @@ static SDL_Surface *game_box_blur(const SDL_Surface *box) {
     return blur;
 }
 
+/* The pictures with this name, or a place for them that is empty. */
+static GameShot *game_shot_place(GamesUi *games, const char *key) {
+    GameShot *shot = &games->shots[0];
+    for (int i = 0; i < GAME_SHOTS; ++i) {
+        if (strcmp(games->shots[i].key, key) == 0) {
+            games->shots[i].used = ++games->shot_order;
+            return &games->shots[i];
+        }
+        if (games->shots[i].used < shot->used) shot = &games->shots[i];
+    }
+    game_shot_free(shot);
+    SDL_strlcpy(shot->key, key, sizeof(shot->key));
+    shot->used = ++games->shot_order;
+    return shot;
+}
+
 /*
  * The tile is the box, or else the last picture. The background is the last picture of the viewer, or else a scene
  * of the game, or else the colours of its box.
@@ -90,17 +121,9 @@ static SDL_Surface *game_box_blur(const SDL_Surface *box) {
 static const GameShot *game_shot(Shell *shell, const Game *game) {
     GamesUi *games = &shell->games;
     char path[PATH_MAX], root[PATH_MAX - 80];
-    GameShot *shot = &games->shots[0];
-    for (int i = 0; i < GAME_SHOTS; ++i) {
-        if (strcmp(games->shots[i].key, game->key) == 0) {
-            games->shots[i].used = ++games->shot_order;
-            return &games->shots[i];
-        }
-        if (games->shots[i].used < shot->used) shot = &games->shots[i];
-    }
-    game_shot_free(shot);
-    SDL_strlcpy(shot->key, game->key, sizeof(shot->key));
-    shot->used = ++games->shot_order;
+    GameShot *shot = game_shot_place(games, game->key);
+    if (shot->ready) return shot;
+    shot->ready = true;
     const int flags = O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK;
     SDL_Surface *surface = game_shot_read(game_place(games, game->key, "shot", path, sizeof(path)) ? open(path, flags) : -1);
     /* The games of the app come with a picture. */
@@ -167,20 +190,27 @@ static void games_recent_add(Shell *shell, const char *key, long seconds) {
     if (!shell->self_test && settings_place("games_recent", path, sizeof(path), true)) live_write(path, data, used);
 }
 
-/* The first page: some games, then the library when there are more, then how to add some. */
+/* The first page: some games, then the computers, the library when there are more games, and how to add some. */
 static int games_rail(const GamesUi *games) {
     return SDL_min(games->order_count, GAME_RAIL);
 }
 
 static int games_tiles(const GamesUi *games) {
-    return games_rail(games) + (games->list.count > 2) + 2;
+    return games_rail(games) + far_paired(&games->far, -1) + (games->list.count > 2) + !profile_child + 2;
 }
 
 /* What the tiles after the games are for. */
-enum { GAME_EXTRA_LIBRARY, GAME_EXTRA_ADD, GAME_EXTRA_COVERS };
+enum { GAME_EXTRA_LIBRARY, GAME_EXTRA_FAR, GAME_EXTRA_ADD, GAME_EXTRA_COVERS };
 
 static int games_extra(const GamesUi *games, int index) {
-    return index - games_tiles(games) + 3;
+    int extra = index - games_tiles(games) + 4;
+    return profile_child && extra == GAME_EXTRA_FAR ? GAME_EXTRA_LIBRARY : extra;
+}
+
+/* The computer of a tile. */
+static const FarHost *games_host(const GamesUi *games, int index) {
+    int at = index - games_rail(games) < 0 ? -1 : far_paired(&games->far, index - games_rail(games));
+    return at < 0 ? NULL : &games->far.hosts[at];
 }
 
 static const Game *games_tile(const GamesUi *games, int index) {
@@ -298,7 +328,7 @@ static void games_open(Shell *shell, const char *app) {
     listen_stop(shell);
     games_close(shell);
     memset(games, 0, sizeof(*games));
-    games->screen.file = games->screen.frame = -1;
+    games->screen.file = games->screen.frame = games->far.screen.file = games->far.screen.frame = -1;
     SDL_strlcpy(games->app, app, sizeof(games->app));
     games->open = true;
     games->pads_version = -1;
@@ -310,6 +340,7 @@ static void games_open(Shell *shell, const char *app) {
     games->opened = SDL_GetTicks64();
     shell->animating = !shell->lite && !shell->self_test;
     games_scan_start(&games->scan);
+    far_start(shell);
 }
 
 /* A running game goes back to the list, and stays as it is for the next time. */
@@ -345,12 +376,14 @@ static void game_stop(Shell *shell) {
     shell->animating = !shell->lite && !shell->self_test;
     if (shell->dialog.kind && shell->dialog.id == SET_GAME_MENU) dialog_close(shell);
     shell->last_input = SDL_GetTicks64();
+    far_start(shell);
 }
 
 static void games_close(Shell *shell) {
     GamesUi *games = &shell->games;
     if (!games->open) return;
     game_stop(shell);
+    far_close(shell);
     if (shell->dialog.kind && (shell->dialog.id == SET_GAME_MENU || shell->dialog.id == SET_GAME_START)) dialog_close(shell);
     games_scan_stop(&games->scan);
     games_free(&games->list);
@@ -389,6 +422,7 @@ static void game_start(Shell *shell, int index, bool resume) {
     char order[420];
     game_stop(shell);
     listen_stop(shell);
+    far_stop(shell); /* The game has the device for itself. */
     const char *device = shell->remote.enabled ? "" : player_audio_device[0] ? player_audio_device : getenv("FOS_ALSA_DEVICE");
     games->game = index;
     games->aspect = 4.0 / 3;
@@ -398,6 +432,7 @@ static void game_start(Shell *shell, int index, bool resume) {
     games->started_at = SDL_GetTicks64();
     if (!screen_start(&games->screen, games->app, UI_WIDTH, UI_HEIGHT, 100, true, device, &shell->sounds, shell->muted ? 0 : shell->volume)) {
         notice(shell, T("Oyun başlatılamadı."));
+        far_start(shell);
         return;
     }
     games->running = true;
@@ -469,7 +504,7 @@ static int game_remote_button(SDL_Keycode key) {
 /* The remote control is a controller as well. True when the event is used up. */
 static bool games_event(Shell *shell, SDL_Event *event) {
     GamesUi *games = &shell->games;
-    int button = game_live(shell) ? game_remote_button(event->key.keysym.sym) : -1;
+    int button = game_live(shell) ? game_remote_button(event->key.keysym.sym) : far_live(shell) ? far_remote_button(event->key.keysym.sym) : -1;
     if (button < 0) return false;
     if (event->type == SDL_KEYUP) {
         /* A short press still lasts for some pictures. */
@@ -490,6 +525,8 @@ static bool games_home_key(Shell *shell, SDL_Keycode key) {
     if (is_enter(key)) {
         if (game && games->row == 2 && last) game_afresh(shell, game);
         else if (game) game_play(shell, game);
+        else if (games_host(games, games->at)) far_open(shell, games_host(games, games->at)->key);
+        else if (games_extra(games, games->at) == GAME_EXTRA_FAR) far_open(shell, NULL);
         else if (games_extra(games, games->at) == GAME_EXTRA_LIBRARY) {
             games->library = true;
             games->row = 1;
@@ -523,6 +560,8 @@ static bool games_key(Shell *shell, SDL_Keycode key) {
         game_menu(shell);
         return true;
     }
+    if (games->far.state != FAR_IDLE) return far_game_key(shell, key);
+    if (games->far.open) return far_page_key(shell, key);
     if (!games->library) return games_home_key(shell, key);
     if (back) {
         games->library = false;
@@ -608,7 +647,7 @@ static bool games_tick(Shell *shell) {
     static char text[SCREEN_TEXT];
     bool changed = false;
     if (!games->open) return false;
-    SDL_AtomicSet(&games->covers.paused, games->running); /* The game has the device for itself. */
+    SDL_AtomicSet(&games->covers.paused, games->running || games->far.state != FAR_IDLE); /* The game has the device for itself. */
     if (!games->running) {
         int version = shell->controllers.mutex ? SDL_AtomicGet(&shell->controllers.version) : 0;
         if (version != games->pads_version) {
@@ -633,7 +672,7 @@ static bool games_tick(Shell *shell) {
             changed = true;
         }
         changed = games_covers_came(games) || changed;
-        return changed;
+        return far_tick(shell) || changed;
     }
     bool live = game_live(shell);
     SDL_AtomicSet(&shell->controllers.playing, live);
@@ -742,7 +781,7 @@ static void draw_games_tile(Shell *shell, int index, float x, float y, float siz
     else {
         SDL_Color top = game ? game_systems[game->system].top : plates[0], bottom = game ? game_systems[game->system].bottom : plates[1];
         art_shape(&shell->art, SPRITE_PANEL, bx, by, GAME_TILE, GAME_TILE, 20, top, bottom, grow, 1);
-        art_glyph_icon(&shell->art, game ? ICON_GAMEPAD : games_extra(games, index) == GAME_EXTRA_LIBRARY ? ICON_FOLDER : games_extra(games, index) == GAME_EXTRA_ADD ? ICON_DOWNLOAD : ICON_PHOTO, x + size / 2, y + size / 2, 84, grow, white, 0.95f);
+        art_glyph_icon(&shell->art, game ? ICON_GAMEPAD : games_host(games, index) || games_extra(games, index) == GAME_EXTRA_FAR ? ICON_DISPLAY : games_extra(games, index) == GAME_EXTRA_LIBRARY ? ICON_FOLDER : games_extra(games, index) == GAME_EXTRA_ADD ? ICON_DOWNLOAD : ICON_PHOTO, x + size / 2, y + size / 2, 84, grow, white, 0.95f);
     }
     if (focus > 0.01f) art_shape(&shell->art, SPRITE_RING, bx - 5, by - 5, GAME_TILE + 10, GAME_TILE + 10, 25, white, white, grow, focus);
 }
@@ -803,12 +842,22 @@ static void draw_games_words(Shell *shell, float shown) {
     const Game *game = games_tile(games, games->at);
     const float x = PAGE_X + 24 * (1 - shown);
     char line[200];
+    if (games_host(games, games->at)) {
+        draw_far_words(shell, games_host(games, games->at), x, shown);
+        return;
+    }
     if (!game) {
         bool library = games_extra(games, games->at) == GAME_EXTRA_LIBRARY;
         if (games_extra(games, games->at) == GAME_EXTRA_COVERS) {
             text(shell, FONT_HERO, T("Oyun Kapakları"), x, 470, 0, 0, white, shown);
             text(shell, FONT_BODY, T("Oyunların kutu resimleri libretro-thumbnails arşivinden gelir. Yalnızca bulunan resim istenir."), x, 526, 0, PAGE_W, theme.summary, shown);
             draw_games_button(shell, ICON_PHOTO, shell->options.covers ? T("Açık") : T("Kapalı"), x, 566, true, true);
+            return;
+        }
+        if (games_extra(games, games->at) == GAME_EXTRA_FAR) {
+            text(shell, FONT_HERO, T("Cihazlarım"), x, 470, 0, 0, white, shown);
+            text(shell, FONT_BODY, T("Bilgisayarındaki oyunları televizyonda oyna. Oyun bilgisayarda çalışır, görüntüsü buraya gelir."), x, 526, 0, PAGE_W, theme.summary, shown);
+            draw_games_button(shell, ICON_DISPLAY, T("Aç"), x, 566, true, true);
             return;
         }
         text(shell, FONT_HERO, library ? T("Kitaplık") : T("Oyun Ekle"), x, 470, 0, 0, white, shown);
@@ -892,8 +941,13 @@ static void draw_games_library(Shell *shell) {
 
 static void draw_games(Shell *shell) {
     GamesUi *games = &shell->games;
+    if (games->far.state != FAR_IDLE) {
+        draw_far_game(shell);
+        return;
+    }
     if (!games->running) {
-        if (games->library) draw_games_library(shell);
+        if (games->far.open) draw_far_page(shell);
+        else if (games->library) draw_games_library(shell);
         else draw_games_home(shell);
         return;
     }

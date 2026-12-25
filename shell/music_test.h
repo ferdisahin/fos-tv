@@ -69,7 +69,22 @@ static bool music_test(Shell *shell) {
     snprintf(answer, sizeof(answer), release, 204200);
     MUSIC_CHECK(names && music_release(answer, seconds, 4, -1, names) >= 0 && names->count == 4 && names->year == 1999);
     MUSIC_CHECK(names && strcmp(names->artist, "Grup") == 0 && strcmp(names->tracks[3].title, "Dört") == 0 && strstr(names->cover, "/release/11111111-"));
+    /* The viewer chose a release that is longer, and one with another number of tracks. */
+    snprintf(answer, sizeof(answer), release, 214000);
+    if (names) music_chosen_release(answer, seconds, 4, names);
+    MUSIC_CHECK(names && names->count == 4 && strcmp(names->tracks[0].title, "Bir") == 0);
+    if (names) music_chosen_release(answer, seconds, 3, names);
+    MUSIC_CHECK(names && names->state == MUSIC_FOUND && !names->count && strcmp(names->artist, "Grup") == 0 && strcmp(names->album, "Ad") == 0);
     free(names);
+    char query[1200];
+    MUSIC_CHECK(music_query("Ada - Kıyı (OR)", 4, false, query, sizeof(query)) && strcmp(query, "+(artist:ada OR release:ada) +(artist:kıyı OR release:kıyı) +(artist:or OR release:or) tracksmedium:4") == 0);
+    MUSIC_CHECK(music_query("ada benefit", 4, true, query, sizeof(query)) && strcmp(query, "(artist:ada OR release:ada) (artist:benefit~ OR release:benefit~) tracksmedium:4") == 0 && !music_query(" -()", 4, false, query, sizeof(query)));
+    static const char releases[] = "{\"releases\":[{\"id\":\"a\",\"title\":\"Tek\",\"artist-credit\":[{\"name\":\"Ada\"}],\"media\":[{\"track-count\":2}]},"
+        "{\"id\":\"b\",\"title\":\"Uzun\",\"date\":\"2004\",\"artist-credit\":[{\"name\":\"Ada\"}],\"media\":[{\"track-count\":9},{\"track-count\":4}]},"
+        "{\"id\":\"c\",\"title\":\"uzun\",\"date\":\"1999-01\",\"artist-credit\":[{\"name\":\"Ada\"}],\"media\":[{\"track-count\":4}]}]}";
+    MusicHits hits = {.reached = true, .typed = "ada uzun"};
+    music_hits_take(releases, 4, &hits);
+    MUSIC_CHECK(hits.count == 2 && strcmp(hits.list[0].id, "b") == 0 && hits.list[0].tracks == 4 && hits.list[0].year == 1999 && strcmp(hits.list[1].id, "a") == 0 && hits.list[1].tracks == 2);
 
     /* The words of a song: with times, in any order and more than once, or without. */
     Lyrics words = {0};
@@ -119,6 +134,22 @@ static bool music_test(Shell *shell) {
     data = music_test_data();
     music_take(shell, data);
     MUSIC_CHECK(music_place(music)->view == MUSIC_ALBUM && data->albums[music->album].key == opened);
+    /* What was found for it is a list. Leaving it changes nothing, and it can be opened again. */
+    music->offers = hits;
+    music->offers.key = opened;
+    music->asking = true;
+    music_answered(shell, MUSIC_ANSWER_CHOOSE);
+    MUSIC_CHECK(!music->asking && shell->dialog.id == SET_MUSIC_HIT && shell->dialog.count == 5 && strcmp(shell->dialog.values[1], "1") == 0);
+    draw(shell, NULL);
+    handle_key(shell, SDLK_ESCAPE);
+    MUSIC_CHECK(!shell->dialog.kind && music->offers.key == opened && !music->asking);
+    music_ask_hit(shell);
+    handle_key(shell, SDLK_DOWN);
+    handle_key(shell, SDLK_DOWN);
+    handle_key(shell, SDLK_RETURN);
+    MUSIC_CHECK(shell->dialog.id == SET_MUSIC_NAME && strcmp(shell->dialog.input, "ada uzun") == 0);
+    dialog_close(shell);
+    music->offers.key = 0;
     handle_key(shell, SDLK_ESCAPE);
     MUSIC_CHECK(music->depth == 0 && music_place(music)->column == 1);
     handle_key(shell, SDLK_LEFT);

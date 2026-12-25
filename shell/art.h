@@ -40,7 +40,8 @@ typedef enum {
     ICON_SPEAKER, ICON_LOCK, ICON_CHECK, ICON_KEYBOARD, ICON_MOON, ICON_STAR, ICON_SEARCH, ICON_LIST,
     ICON_RADIO, ICON_PAUSE, ICON_NEXT, ICON_PREVIOUS, ICON_STORE, ICON_DOWNLOAD, ICON_TRASH, ICON_BACK, ICON_CAST, ICON_PHOTO, ICON_PERSON, ICON_KIDS,
     ICON_SUN, ICON_CLOUD, ICON_SUN_CLOUD, ICON_MOON_CLOUD, ICON_RAIN, ICON_SNOW, ICON_STORM, ICON_FOG, ICON_DISC, ICON_SHUFFLE, ICON_LYRICS,
-    ICON_HEART, ICON_REPEAT, ICON_REPEAT_ONE, ICON_PLUS, ICON_GAMEPAD
+    ICON_HEART, ICON_REPEAT, ICON_REPEAT_ONE, ICON_PLUS, ICON_GAMEPAD,
+    ICON_SHIFT, ICON_ERASE, ICON_SPACE
 } Icon;
 
 typedef enum { SPRITE_PANEL, SPRITE_RING, SPRITE_GLOW, SPRITE_ICON, SPRITE_GLYPH } SpriteKind;
@@ -208,6 +209,13 @@ static float sd_icon(int icon, float x, float y) {
             return d - s;
         case ICON_PLUS:
             return fminf(sd_line(x, y, -14, 0, 14, 0), sd_line(x, y, 0, -14, 0, 14)) - s - 0.4f;
+        case ICON_SHIFT:
+            return PATH(x, y, 0, -17, 17, 1, 8, 1, 8, 15, -8, 15, -8, 1, -17, 1, 0, -17) - s;
+        case ICON_ERASE:
+            d = PATH(x, y, -20, 0, -9, -13, 19, -13, 19, 13, -9, 13, -20, 0);
+            return fminf(d, fminf(sd_line(x, y, 0, -5.5f, 10, 5.5f), sd_line(x, y, 0, 5.5f, 10, -5.5f))) - s;
+        case ICON_SPACE:
+            return PATH(x, y, -18, 0, -18, 8, 18, 8, 18, 0) - s;
         case ICON_SHUFFLE:
             /* Two ways that cross, the lower one behind the other. */
             d = fminf(PATH(x, y, -19, 11, -11, 11, 9, -11, 18, -11), PATH(x, y, 13, -16, 18, -11, 13, -6));

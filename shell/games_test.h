@@ -13,6 +13,99 @@ static bool games_test_title(const char *file, const char *expected) {
     return true;
 }
 
+static void far_test_word(Shell *shell, const char *line) {
+    char text[200];
+    SDL_strlcpy(text, line, sizeof(text));
+    far_word(shell, text);
+}
+
+/* The computers, with the words of a program that is not there. */
+static bool far_test(Shell *shell) {
+    GamesUi *games = &shell->games;
+    FarUi *far = &games->far;
+    bool failed = false;
+    int tiles = games_tiles(games), at = games->at;
+    far->screen.file = far->screen.frame = -1;
+    far_test_word(shell, "host 00000000000000aa 1 0 0 First");
+    far_test_word(shell, "host 00000000000000bb 1 1 7 Second one");
+    far_test_word(shell, "host 00000000000000zz 1 1 0 Wrong");
+    far_test_word(shell, "host x");
+    far_test_word(shell, "");
+    GAMES_CHECK(far->host_count == 2 && games_tiles(games) == tiles + 1 && games_host(games, GAME_RAIL) == &far->hosts[1] && !games_host(games, GAME_RAIL - 1) && !games_host(games, GAME_RAIL + 1));
+    GAMES_CHECK(strcmp(far->hosts[1].name, "Second one") == 0 && far->hosts[1].current == 7);
+    games->at = games->before = GAME_RAIL;
+    draw(shell, NULL);
+    handle_key(shell, SDLK_RETURN);
+    GAMES_CHECK(far->open && strcmp(far->chosen, "00000000000000bb") == 0);
+    far->started = true;
+    SDL_strlcpy(far->listed, "00000000000000bb", sizeof(far->listed));
+    for (int i = 1; i <= 9; ++i) {
+        char line[80];
+        snprintf(line, sizeof(line), "app 00000000000000bb %d Game %d", i, i);
+        far_test_word(shell, line);
+    }
+    far_test_word(shell, "app 00000000000000aa 99 Of another one");
+    far_test_word(shell, "listed 00000000000000bb 9");
+    GAMES_CHECK(far->count == 9 && strcmp(far->games[8].name, "Game 9") == 0);
+    draw(shell, NULL);
+    handle_key(shell, SDLK_DOWN);
+    for (int i = 0; i < 4; ++i) handle_key(shell, SDLK_RIGHT);
+    handle_key(shell, SDLK_DOWN);
+    GAMES_CHECK(far->row == 2 && far->column == 2 && far_focus(far) && far_focus(far)->id == 9);
+    draw(shell, NULL);
+    handle_key(shell, SDLK_RETURN);
+    GAMES_CHECK(far->state == FAR_BEGINS && far->id == 9);
+    draw(shell, NULL);
+    far_test_word(shell, "busy 00000000000000bb 7");
+    far_test_word(shell, "ended busy");
+    GAMES_CHECK(far->state == FAR_IDLE && shell->dialog.id == SET_FAR_BUSY);
+    handle_key(shell, SDLK_DOWN);
+    handle_key(shell, SDLK_DOWN);
+    handle_key(shell, SDLK_RETURN);
+    GAMES_CHECK(far->next == 9 && !shell->dialog.kind);
+    far_test_word(shell, "closed 00000000000000bb 1");
+    GAMES_CHECK(far->state == FAR_BEGINS && far->id == 9 && !far->next);
+    far_test_word(shell, "playing");
+    GAMES_CHECK(far->state == FAR_RUNS && far_live(shell));
+    handle_key(shell, SDLK_ESCAPE);
+    GAMES_CHECK(shell->dialog.id == SET_FAR_MENU && shell->dialog.count == 6 && !far_live(shell));
+    draw(shell, NULL);
+    for (int i = 0; i < 4; ++i) handle_key(shell, SDLK_DOWN);
+    handle_key(shell, SDLK_RETURN);
+    GAMES_CHECK(far->leaving && far->state == FAR_RUNS);
+    far_test_word(shell, "ended over");
+    GAMES_CHECK(far->state == FAR_IDLE && !far->leaving && far->open);
+    /* Pairing: the digits are shown, and giving up closes them. */
+    handle_key(shell, SDLK_ESCAPE);
+    handle_key(shell, SDLK_LEFT);
+    draw(shell, NULL);
+    far_test_word(shell, "pin 00000000000000aa 1234");
+    GAMES_CHECK(shell->dialog.id == SET_FAR_PIN && strcmp(shell->dialog.text, "1 2 3 4") == 0 && strcmp(far->pairing, "00000000000000aa") == 0);
+    draw(shell, NULL);
+    handle_key(shell, SDLK_ESCAPE);
+    far_tick(shell);
+    GAMES_CHECK(!shell->dialog.kind && !far->pairing[0]);
+    far_test_word(shell, "gone 00000000000000aa");
+    GAMES_CHECK(far->host_count == 1 && strcmp(far->chosen, "00000000000000bb") == 0);
+    handle_key(shell, SDLK_RIGHT);
+    GAMES_CHECK(!far->chosen[0]);
+    draw(shell, NULL);
+    handle_key(shell, SDLK_RETURN);
+    GAMES_CHECK(shell->dialog.kind == DIALOG_KEYBOARD && shell->dialog.id == SET_FAR_ADD);
+    handle_key(shell, SDLK_ESCAPE);
+    far_test_word(shell, "gone 00000000000000bb");
+    /* A child sees none of it. */
+    profile_child = true;
+    GAMES_CHECK(games_tiles(games) == tiles - 1 && games_extra(games, tiles - 4) == GAME_EXTRA_LIBRARY && games_extra(games, tiles - 3) == GAME_EXTRA_ADD);
+    profile_child = false;
+    handle_key(shell, SDLK_ESCAPE);
+    GAMES_CHECK(!far->open && games->open && games_tiles(games) == tiles);
+    far->started = false;
+    games->at = games->before = at;
+    games_look(shell);
+    return failed;
+}
+
 static bool games_test(Shell *shell) {
     GamesUi *games = &shell->games;
     bool failed = false;
@@ -62,13 +155,14 @@ static bool games_test(Shell *shell) {
     games->opened = games->changed = 1;
     games_own(&games->list);
     games_collect(games, NULL);
-    GAMES_CHECK(games->order_count == 2 && games_tiles(games) == 4 && games->at == 0);
+    GAMES_CHECK(games->order_count == 2 && games_tiles(games) == 5 && games->at == 0);
     draw(shell, NULL);
     handle_key(shell, SDLK_RIGHT);
     handle_key(shell, SDLK_RIGHT);
     handle_key(shell, SDLK_RIGHT);
     handle_key(shell, SDLK_RIGHT);
-    GAMES_CHECK(games->at == 3 && !games_focus(games) && games_extra(games, 2) == GAME_EXTRA_ADD);
+    handle_key(shell, SDLK_RIGHT);
+    GAMES_CHECK(games->at == 4 && !games_focus(games) && games_extra(games, 3) == GAME_EXTRA_ADD && games_extra(games, 2) == GAME_EXTRA_FAR);
     int wanted = shell->options.covers;
     handle_key(shell, SDLK_RETURN);
     GAMES_CHECK(shell->options.covers == !wanted && !games->covers.thread);
@@ -84,7 +178,7 @@ static bool games_test(Shell *shell) {
     qsort(games->list.games, (size_t)games->list.count, sizeof(Game), games_compare);
     games->at = games->before = games->row = 0;
     games_collect(games, NULL);
-    GAMES_CHECK(games_rail(games) == GAME_RAIL && games_tiles(games) == GAME_RAIL + 3 && games_tile(games, 0)->system == GAME_NES && strcmp(games_tile(games, 1)->title, "Test 3") == 0);
+    GAMES_CHECK(games_rail(games) == GAME_RAIL && games_tiles(games) == GAME_RAIL + 4 && games_tile(games, 0)->system == GAME_NES && strcmp(games_tile(games, 1)->title, "Test 3") == 0);
     /* What was played is first, with all its time, and nothing is listed twice. */
     char key[32];
     SDL_strlcpy(key, games_tile(games, 5)->key, sizeof(key));
@@ -113,6 +207,7 @@ static bool games_test(Shell *shell) {
     GAMES_CHECK(!shell->dialog.kind && games->open && !games->running);
     handle_key(shell, SDLK_ESCAPE);
     GAMES_CHECK(games->open && games->row == 1);
+    failed |= far_test(shell);
     for (int i = 0; i < GAME_RAIL; ++i) handle_key(shell, SDLK_RIGHT);
     handle_key(shell, SDLK_RETURN);
     GAMES_CHECK(games->library && games->shown_count == 22);

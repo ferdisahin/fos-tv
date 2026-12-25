@@ -269,6 +269,31 @@ static bool apps_test(Shell *shell) {
     APP_TEST(shell->row == HOME_ROW && shell->columns[HOME_ROW] == 5);
     handle_key(shell, SDLK_HOME);
     APP_TEST(shell->row == HOME_ROW && shell->columns[HOME_ROW] == 0);
+    /* An app opens behind its tile, which grows first. Back calls it off, and other keys wait. */
+    int music = 0;
+    while (music < store->tile_count && store->tiles[music].page != PAGE_MUSIC) ++music;
+    bool lite = shell->lite;
+    for (int round = 0; round < 2; ++round) {
+        tile_focus(shell, music);
+        shell->lite = shell->self_test = false;
+        handle_key(shell, SDLK_RETURN);
+        APP_TEST(shell->launch.waiting && shell->page == PAGE_HOME && handle_key(shell, SDLK_DOWN) && shell->page == PAGE_HOME);
+        draw(shell, NULL);
+        if (round == 0) handle_key(shell, SDLK_ESCAPE);
+        else {
+            shell->launch.at -= LAUNCH_GROW;
+            draw(shell, NULL);
+            APP_TEST(shell->page == PAGE_HOME && shell->launch.covers);
+            draw(shell, NULL);
+            APP_TEST(shell->page == PAGE_MUSIC && !shell->launch.waiting && shell->launch.at);
+            shell->launch.at -= LAUNCH_HOLD + LAUNCH_FADE;
+            draw(shell, NULL);
+        }
+        shell->lite = lite;
+        shell->self_test = true;
+        APP_TEST(!shell->launch.at && !shell->launch.waiting && shell->page == (round ? PAGE_MUSIC : PAGE_HOME));
+    }
+    page_open(shell, PAGE_HOME, 1);
     /* The store and the page of the app */
     page_open(shell, PAGE_APPS, 1);
     draw(shell, NULL);

@@ -113,7 +113,6 @@ static void refresh_continued(Shell *shell) {
             int file = film_find(shell, shell->resume.points[i].key);
             if (file >= 0) film->continued[film->continue_count++] = file;
         }
-    hero_collect(shell);
     layout(shell);
 }
 
@@ -352,6 +351,7 @@ static bool films_sync(Shell *shell) {
         lyrics = shell->films.music->lyrics;
         shell->films.music->lyrics = NULL;
         shell->films.music->answer = MUSIC_NO_ANSWER;
+        if (answer == MUSIC_ANSWER_CHOOSE) shell->music.offers = shell->films.music->hits;
     }
     for (int i = 0; i < shell->films.result_count; ++i) {
         PictureResult *result = &shell->films.results[i];

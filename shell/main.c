@@ -11,7 +11,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
-#define FOS_VERSION "0.9.16"
+#define FOS_VERSION "0.9.17"
 
 #include "languages.h"
 #include "system.h"
@@ -40,6 +40,7 @@
 #include "app_screen.h"
 #include "update.h"
 #include "game_covers.h"
+#include "far.h"
 #include "qr.h"
 #include "phone.h"
 #include "profiles.h"
@@ -58,7 +59,6 @@
 #define DIALOG_OPTIONS 40
 #define ROW_LIMIT 4100 /* Enough for all photos. */
 #define FILM_SLOTS 72
-#define HERO_SLIDES 6
 #define SCENE_SLOTS 12
 #define FILM_SEASONS 80
 #define SUBTITLE_LINES 5
@@ -77,7 +77,7 @@
 #define TILE_LIMIT (APP_LIMIT + 6)
 #define TILE_HOLD_MS 550
 #define REMOTE_WAIT_MS 90000
-#define HOME_ROW 2 /* The row of the home page with the first tiles, below the bar and the film. */
+#define HOME_ROW 1 /* The row of the home page with the first tiles, below the bar. */
 #define APP_SECTIONS 24
 #define APP_ENTRIES 1200
 #define APP_FAVORITES 200
@@ -86,9 +86,9 @@
 typedef enum { FONT_HERO, FONT_TITLE, FONT_LABEL, FONT_CLOCK, FONT_HEAD, FONT_BODY, FONT_SMALL, FONT_COUNT } FontRole;
 typedef enum { PAGE_HOME, PAGE_FILMS, PAGE_MUSIC, PAGE_TV, PAGE_FILES, PAGE_APPS, PAGE_APP, PAGE_SETTINGS, PAGE_SEARCH, PAGE_PHOTOS, PAGE_COUNT } Page;
 typedef enum {
-    ROW_NAV, ROW_HERO, ROW_TILES, ROW_CONTINUE, ROW_RECENT, ROW_GRID, ROW_EMPTY, ROW_LIST, ROW_SETTINGS, ROW_TV,
+    ROW_NAV, ROW_HERO, ROW_TILES, ROW_GRID, ROW_EMPTY, ROW_LIST, ROW_SETTINGS, ROW_TV,
     ROW_POSTERS, ROW_ACTIONS, ROW_SEASONS, ROW_EPISODE, ROW_SIMILAR, ROW_CARDS, ROW_APP_SEARCH, ROW_SHELF, ROW_SHEET, ROW_APP_WAIT,
-    ROW_LETTERS, ROW_DIGITS, ROW_FOUND, ROW_PAST,
+    ROW_LETTERS, ROW_FOUND, ROW_PAST,
     ROW_PHOTO_SHOW, ROW_ALBUMS, ROW_PHOTOS, ROW_NO_PHOTOS
 } RowKind;
 
@@ -127,16 +127,7 @@ typedef struct {
     int recent_count;
     int continued[RESUME_LIMIT];
     int continue_count;
-    /* The slides of the home page, and the picture behind them */
-    int slides[HERO_SLIDES];
-    int slide_count;
-    int slide;
-    int slide_old;
-    int slide_step;
-    uint64_t slide_key;
-    Uint64 slide_changed;
-    bool slide_by_itself;
-    float slide_ease;
+    /* The picture behind the wall */
     uint64_t back_key; /* 0 for the wallpaper. */
     uint64_t back_old;
     Uint64 back_changed;
@@ -282,7 +273,7 @@ typedef struct {
 typedef struct {
     char key[32];
     SDL_Texture *wide, *tile;
-    bool played, boxed, scene, soft; /* The background is of this viewer; there is a box; a scene; only the colours of the box. */
+    bool ready, played, boxed, scene, soft; /* The background is of this viewer; there is a box; a scene; only the colours of the box. */
     Uint64 used;
 } GameShot;
 
@@ -319,6 +310,7 @@ typedef struct {
     uint32_t keys, sent[PADS_PLAYERS]; /* Buttons that the remote control holds. */
     Uint64 key_until[PAD_HOME + 1];
     int stick[PADS_PLAYERS][4];
+    FarUi far;
 } GamesUi;
 
 /* Pictures and music from phones, see cast_ui.h. */
@@ -407,9 +399,16 @@ typedef struct {
     int limit;
     bool secret;
     bool reveal;
-    int layer;
+    int layout; /* BOARD_TURKISH_Q and so on. */
+    bool signs;
+    int shift;  /* 1 for the next letter, 2 for all. */
+    bool lower; /* No large letter at the start of a name. */
     int row;
     int column;
+    float aim;  /* Where the finger is, so that a wide key does not push it aside. */
+    int behind; /* Bytes after the cursor. */
+    int pressed, pressed_length; /* The key that is down, and the text before it. */
+    int popup, choice; /* Other forms of a letter, see board_extras. */
     /* Subject */
     WifiNetwork network;
     BluetoothDevice device;
@@ -445,6 +444,7 @@ typedef struct {
     int resume;
     int margin; /* Free edge of the TV in percent. */
     int match; /* Run the TV at the pace of the film. */
+    int keyboard; /* BOARD_AUTO or an arrangement of the keys. */
     int sounds; /* Play a sound for keys in the menus. */
     int cast;   /* Devices always find the TV. */
     int phone;  /* A phone may be the remote control. */
@@ -591,7 +591,7 @@ typedef struct {
     SDL_FPoint shift[TILE_LIMIT]; /* Tiles glide from here to their place. */
     Uint64 shift_changed;
     float shift_ease;
-    int held; /* Enter on a tile: 1 while it may become a long press, 2 when it was one. */
+    int held; /* Enter on a tile: 1 while it may become a long press, 2 when it was one, 3 on a letter of the keyboard. */
     Uint64 held_at;
     const AppFacts *cards[2 * APP_LIMIT];
     int card_count;
@@ -720,6 +720,7 @@ typedef struct {
 typedef struct {
     MusicData *data;
     bool ready, known, asking;
+    MusicHits offers; /* What was found for an album, until the viewer has chosen. */
     MusicPlace places[4];
     int depth;
     int zone, side, button;
@@ -877,8 +878,6 @@ typedef struct {
     Spring scroll;
     Spring dim;
     Spring list_y;
-    Spring continue_x;
-    Spring recent_x;
     Spring shelf_x[APP_SECTIONS + 1];
 
     PerformancePreference preference;
@@ -927,6 +926,7 @@ typedef struct {
     bool animating;
     Uint64 opening; /* Since when the logo of the start covers the page, or 0. */
     SDL_Texture *opening_logo;
+    struct { Uint64 at; Tile tile; SDL_FRect from; bool waiting, covers; } launch; /* An app that is opening, see launch.h. */
     bool self_test;
     Uint64 slow_at;
     double last_frame_ms;
@@ -1016,7 +1016,7 @@ static void page_open(Shell *shell, int page, int row) {
     if (page == PAGE_PHOTOS && row == 1 && shell->row_count > 2) shell->row = 2; /* The albums, not the button above them. */
     shell->focus_changed = SDL_GetTicks64();
     if (changed) {
-        shell->scroll = shell->continue_x = shell->recent_x = (Spring){0, 0};
+        shell->scroll = (Spring){0, 0};
         shell->list_y = (Spring){list_target(shell), 0};
     }
     if (page == PAGE_APPS && shell->store.detail[0]) settings_build(shell);
@@ -1099,9 +1099,11 @@ static void playback_start(Shell *shell, const char *path, const char *title, bo
 #include "subtitle_ui.h"
 #include "web_ui.h"
 #include "cast_ui.h"
+#include "launch.h"
 #include "apps_ui.h"
 #include "disc_ui.h"
 #include "games_ui.h"
+#include "far_ui.h"
 #include "photo_ui.h"
 #include "music_ui.h"
 #include "search_ui.h"
@@ -1175,7 +1177,7 @@ static bool layer_due(Shell *shell) {
 static bool mirror_due(Shell *shell) {
     RemoteDisplay *remote = &shell->remote;
     /* Reading the picture back takes time, so leave more room for a film. */
-    return remote->pending && remote_watched(remote) && SDL_GetTicks64() - remote->copied_at >= (shell->player.active || (shell->web.open && shell->web.full) || shell->games.running || shell->cast.width ? 200 : 66);
+    return remote->pending && remote_watched(remote) && SDL_GetTicks64() - remote->copied_at >= (shell->player.active || (shell->web.open && shell->web.full) || shell->games.running || shell->games.far.state != FAR_IDLE || shell->cast.width ? 200 : 66);
 }
 
 /* Draw the picture of the TV once more at the size of the remote display. */
@@ -1250,6 +1252,7 @@ static void draw(Shell *shell, const char *snapshot) {
     Uint64 begin = SDL_GetPerformanceCounter();
     SDL_Renderer *renderer = shell->renderer;
     if ((shell->page == PAGE_SETTINGS || app_page_open(shell) || shell->setup) && !shell->player.active) settings_build(shell);
+    launch_step(shell);
     hero_update(shell);
     motion_step(shell, !shell->animating || shell->lite || shell->self_test);
 #ifdef FOS_HAVE_GSTREAMER
@@ -1263,6 +1266,7 @@ static void draw(Shell *shell, const char *snapshot) {
     if (!shell->player.active) screen_match(0);
 #endif
     draw_screen(shell);
+    launch_draw(shell);
     opening_draw(shell);
 
     if (snapshot) {
@@ -1277,20 +1281,6 @@ static void draw(Shell *shell, const char *snapshot) {
     if (shell->remote.mirror) shell->remote.pending = true;
     else remote_publish(&shell->remote);
     shell->last_frame_ms = (double)(SDL_GetPerformanceCounter() - begin) * 1000.0 / SDL_GetPerformanceFrequency();
-    /* Note once in the log how smoothly the first few slides of the home page turned. */
-    static int turns, turn_frames, turn_late;
-    static double turn_worst;
-    if (turns < 3 && shell->page == PAGE_HOME && !shell->player.active) {
-        if (shell->film.slide_ease < 1) {
-            ++turn_frames;
-            turn_late += shell->last_frame_ms > 20;
-            turn_worst = fmax(turn_worst, shell->last_frame_ms);
-        } else if (turn_frames) {
-            fprintf(stderr, "FOS_SLIDE frames=%d late=%d worst_ms=%.1f\n", turn_frames, turn_late, turn_worst);
-            turn_worst = turn_frames = turn_late = 0;
-            ++turns;
-        }
-    }
     if (shell->animating && !shell->player.active && shell->preference == PERFORMANCE_AUTO) {
         if (shell->last_frame_ms > 30.0) ++shell->slow_frames;
         else shell->slow_frames = 0;
@@ -1438,23 +1428,12 @@ static bool activate(Shell *shell) {
                 listen_open(shell);
                 return true;
             }
-            if (shell->row_count > 1) focus_move(shell, shell->page == PAGE_HOME ? HOME_ROW : 1, shell->columns[shell->page == PAGE_HOME ? HOME_ROW : 1]);
+            if (shell->row_count > 1) focus_move(shell, 1, shell->columns[1]);
             return true;
         case ROW_HERO:
-            if (shell->page == PAGE_HOME && shell->film.slide_count) {
-                int work = hero_work(shell);
-                if (column == 0) return film_play(shell, film_target(shell, work), false);
-                film_open(shell, work);
-                return true;
-            }
-            if (shell->film.recent_count && column == 0) return film_play(shell, featured_film(shell), false);
-            if (shell->page == PAGE_FILMS) {
-                if (column == 1) film_open(shell, shell->film.data->files[featured_film(shell)].work);
-                else find_open(shell);
-                return true;
-            }
-            if (profile_child) who_open(shell, false);
-            else page_open(shell, column == 0 ? PAGE_FILES : PAGE_SETTINGS, 1);
+            if (column == 0) return shell->film.recent_count && film_play(shell, featured_film(shell), false);
+            if (column == 1) film_open(shell, shell->film.data->files[featured_film(shell)].work);
+            else find_open(shell);
             return true;
         case ROW_TILES: tile_open(shell, row->first + column); return true;
         case ROW_CARDS: app_detail_open(shell, shell->store.cards[row->first + column]->id); return true;
@@ -1463,15 +1442,12 @@ static bool activate(Shell *shell) {
         case ROW_SHELF:
         case ROW_SHEET: return app_enter(shell);
         case ROW_LETTERS:
-        case ROW_DIGITS:
         case ROW_FOUND:
         case ROW_PAST: return find_enter(shell);
         case ROW_PHOTO_SHOW:
         case ROW_ALBUMS:
         case ROW_PHOTOS:
         case ROW_NO_PHOTOS: return photos_enter(shell);
-        case ROW_CONTINUE: return film_play(shell, shell->film.continued[column], false);
-        case ROW_RECENT: film_open(shell, shell->film.recent[column]); return true;
         case ROW_EMPTY:
             if (profile_child) return false;
             page_open(shell, PAGE_FILES, 1);
@@ -1584,6 +1560,7 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
     }
     if (shell->setup && !shell->player.active) return setup_key(shell, key);
     if (shell->who.open) return who_key(shell, key);
+    if (launch_key(shell, key)) return true;
     if (key == SDLK_HOME || key == SDLK_AC_HOME) {
         if (shell->player.active) playback_stop(shell);
         shell->listen.open = false;
@@ -1701,11 +1678,6 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
     if (key == SDLK_MENU && kids_wall(shell) >= 0) return kids_wall_turn(shell);
     if (key == SDLK_MENU && shell->page == PAGE_APP) return app_favorite_key(shell);
     int column = shell->columns[shell->row];
-    if (kind == ROW_HERO && shell->page == PAGE_HOME && shell->film.slide_count > 1 &&
-        ((key == SDLK_LEFT && column == 0) || (key == SDLK_RIGHT && column + 1 == shell->rows[shell->row].count))) {
-        hero_turn(shell, key == SDLK_LEFT ? -1 : 1, false);
-        return true;
-    }
     if (key == SDLK_LEFT && column > 0) focus_move(shell, shell->row, column - 1);
     else if (key == SDLK_RIGHT && column + 1 < shell->rows[shell->row].count) focus_move(shell, shell->row, column + 1);
     else if (key == SDLK_UP && shell->row > 0) {
@@ -1738,6 +1710,16 @@ static bool hold_key(Shell *shell, SDL_Event *event) {
         if (down) store->held = 0;
         return !down;
     }
+    if (down && shell->dialog.kind == DIALOG_KEYBOARD) {
+        /* Delete and the cursor go on while the key is down, everything else counts once. */
+        if (event->key.repeat) {
+            BoardKind kind = keyboard_now(&shell->dialog).kind;
+            return shell->dialog.popup || (kind != BOARD_ERASE && kind != BOARD_LEFT && kind != BOARD_RIGHT);
+        }
+        store->held = keyboard_press(&shell->dialog) && event->key.state == SDL_PRESSED ? 3 : 0;
+        store->held_at = SDL_GetTicks64();
+        return false;
+    }
     if (!down) {
         bool tap = store->held == 1;
         store->held = 0;
@@ -1756,8 +1738,10 @@ static bool hold_key(Shell *shell, SDL_Event *event) {
 
 static bool hold_due(Shell *shell) {
     StoreUi *store = &shell->store;
-    if (store->held != 1 || SDL_GetTicks64() - store->held_at < TILE_HOLD_MS) return false;
+    if ((store->held != 1 && store->held != 3) || SDL_GetTicks64() - store->held_at < TILE_HOLD_MS) return false;
+    bool letter = store->held == 3;
     store->held = 2;
+    if (letter) return shell->dialog.kind == DIALOG_KEYBOARD && keyboard_held(&shell->dialog);
     if (!shell->dialog.kind && kids_wall(shell) >= 0) return kids_wall_turn(shell);
     return shell->page == PAGE_HOME && !shell->dialog.kind && tile_menu(shell);
 }
@@ -1969,6 +1953,7 @@ static bool language_test(void) {
 #include "apps_test.h"
 #include "phone_test.h"
 #include "search_test.h"
+#include "keyboard_test.h"
 #include "profile_test.h"
 #include "history_test.h"
 #include "photo_test.h"
@@ -2131,48 +2116,9 @@ static int core_test(Shell *shell) {
     handle_key(shell, SDLK_DOWN);
     handle_key(shell, SDLK_RETURN);
     if (shell->preference != PERFORMANCE_LITE || !shell->lite || settings_load() != PERFORMANCE_LITE) result = test_failed(__LINE__);
-    Dialog *keyboard = dialog_open(shell, DIALOG_KEYBOARD, SET_NAME, "Test", "");
-    keyboard->minimum = 1;
-    keyboard->limit = 3;
-    handle_key(shell, SDLK_RETURN);
-    handle_key(shell, SDLK_DOWN);
-    handle_key(shell, SDLK_RETURN);
-    keyboard_type(keyboard, "\x01xyz");
-    if (strcmp(keyboard->input, "qax") != 0) result = test_failed(__LINE__);
-    handle_key(shell, SDLK_BACKSPACE);
-    if (strcmp(keyboard->input, "qa") != 0) result = test_failed(__LINE__);
-    draw(shell, NULL);
-    handle_key(shell, SDLK_UP);
-    handle_key(shell, SDLK_UP);
-    handle_key(shell, SDLK_UP);
-    handle_key(shell, SDLK_LEFT);
-    if (keyboard->row != 5 || keyboard->column != 5) result = test_failed(__LINE__);
-    handle_key(shell, SDLK_RETURN);
-    if (shell->dialog.kind || strcmp(shell->options.name, "qa") != 0) result = test_failed(__LINE__);
+    if (keyboard_test(shell)) result = test_failed(__LINE__);
     settings_reset(shell);
-    if (strcmp(shell->options.name, "FOS TV") != 0 || shell->preference != PERFORMANCE_AUTO) result = test_failed(__LINE__);
-    /* Letters of other languages: a row of their own, whole or not at all, and not where only plain ones work. */
-    keyboard = dialog_open(shell, DIALOG_KEYBOARD, SET_FILM_SEARCH, "Test", "");
-    keyboard->limit = 5;
-    for (int i = 0; i < 3; ++i) handle_key(shell, SDLK_DOWN);
-    handle_key(shell, SDLK_RETURN);
-    handle_key(shell, SDLK_RIGHT);
-    handle_key(shell, SDLK_RETURN);
-    draw(shell, NULL);
-    keyboard_type(keyboard, "\xc4\u0131\u015f\xff");
-    if (keyboard->row != 4 || strcmp(keyboard->input, "çğ") != 0) result = test_failed(__LINE__);
-    keyboard_type(keyboard, "ab");
-    if (strcmp(keyboard->input, "\u00e7\u011fa") != 0) result = test_failed(__LINE__);
-    handle_key(shell, SDLK_BACKSPACE);
-    handle_key(shell, SDLK_BACKSPACE);
-    if (strcmp(keyboard->input, "ç") != 0) result = test_failed(__LINE__);
-    keyboard = dialog_open(shell, DIALOG_KEYBOARD, SET_SECRET, "Test", "");
-    keyboard->limit = 64;
-    keyboard_type(keyboard, "a\u015f" "b");
-    for (int i = 0; i < 3; ++i) handle_key(shell, SDLK_DOWN);
-    draw(shell, NULL);
-    if (keyboard->row != 4 || keyboard_rows(keyboard) != 4 || strcmp(keyboard->input, "ab") != 0) result = test_failed(__LINE__);
-    dialog_close(shell);
+    if (strcmp(shell->options.name, "FOS TV") != 0 || shell->preference != PERFORMANCE_AUTO || shell->options.keyboard != BOARD_AUTO) result = test_failed(__LINE__);
     /* A wish to go on is kept until the film has opened. */
     shell->playing_key = 1;
     if (!playback_seek(shell, 10) || !playback_seek(shell, 30) || !playback_seek(shell, -10) || shell->seek_wait != 30) result = test_failed(__LINE__);
@@ -2409,7 +2355,7 @@ int main(int argc, char **argv) {
             if (step > 150 && (shell.page == PAGE_SETTINGS || shell.page == PAGE_APPS || shell.page == PAGE_APP || shell.page == PAGE_SEARCH || shell.setup || shell.notice[0] || listening(&shell))) step = 150;
             if (playing) step = shell.player.failed ? 1000 : shell.player.paused ? 250 : shell.tv.playing && !shell.tv.steady ? 40 :
                                       shell.last_frame_ms < 11.0 ? 12 - (int)shell.last_frame_ms : 1;
-            if (shell.store.held == 1 && step > 30) step = 30;
+            if ((shell.store.held == 1 || shell.store.held == 3) && step > 30) step = 30;
             step = photo_pace(&shell, step);
             bool beating = shell.setup == SETUP_REMOTE && !playing && !shell.saver && !shell.lite;
             if (beating) step = now < beat_at ? (int)(beat_at - now) : 0;
@@ -2421,7 +2367,7 @@ int main(int argc, char **argv) {
                 received = SDL_PollEvent(&event) != 0 || ((shell.remote.enabled || shell.remote.mirror) && remote_wait(&shell.remote, &event, 0));
                 waited = !received && player_wait(&shell.player, wait > 15 ? wait : 15);
             }
-            const AppScreen *drawn = shell.web.open ? &shell.web.screen : shell.games.running ? &shell.games.screen : shell.cast.open ? &shell.cast.screen : NULL;
+            const AppScreen *drawn = shell.web.open ? &shell.web.screen : shell.games.running ? &shell.games.screen : shell.games.far.state != FAR_IDLE ? &shell.games.far.screen : shell.cast.open ? &shell.cast.screen : NULL;
             if (drawn && !playing && drawn->file >= 0 && !shell.saver && wait > 0) {
                 /* The app sets the pace. */
                 received = SDL_PollEvent(&event) != 0 || ((shell.remote.enabled || shell.remote.mirror) && remote_wait(&shell.remote, &event, 0));
@@ -2473,11 +2419,6 @@ int main(int argc, char **argv) {
                 redraw = true;
                 break;
             }
-            if (hero_due(&shell)) {
-                hero_turn(&shell, 1, true);
-                redraw = true;
-                break;
-            }
             if (browsing || shell.volume_dirty) break;
             if (SDL_GetTicks64() >= clock_at) {
                 theme_update(&shell);
@@ -2510,8 +2451,7 @@ int main(int argc, char **argv) {
                 } else if (shell.dialog.kind == DIALOG_KEYBOARD) {
                     keyboard_type(&shell.dialog, event.text.text);
                     /* After typing on a real keyboard, Enter confirms. */
-                    shell.dialog.row = keyboard_rows(&shell.dialog);
-                    shell.dialog.column = KEYBOARD_ACTIONS - 1;
+                    keyboard_ready(&shell.dialog);
                     redraw = true;
                 } else if (shell.dialog.kind == DIALOG_FORM) {
                     share_form_type(&shell, event.text.text);

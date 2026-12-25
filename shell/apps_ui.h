@@ -363,7 +363,11 @@ static void app_activate(Shell *shell, const Item *item) {
     char name[80];
     if (item->id == SET_APP_INSTALL && offer) apps_want(&shell->apps, offer);
     if (!app) return;
-    if (item->id == SET_APP_OPEN) app_run_open(shell, app->id);
+    if (item->id == SET_APP_OPEN) {
+        Tile tile = {.icon = app->icon, .top = app->top, .bottom = app->bottom, .page = PAGE_APP, .logo = app->logo};
+        SDL_strlcpy(tile.id, app->id, sizeof(tile.id));
+        launch_open(shell, &tile, NULL);
+    }
     else if (item->id == SET_APP_ON) {
         app_setting_name(app->id, "off", name, sizeof(name));
         if (app_enabled(app->id)) option_save(shell, name, 1);
@@ -833,9 +837,16 @@ static void tile_settings(Shell *shell, const char *name) {
 
 static void tile_open(Shell *shell, int index) {
     const Tile *tile = tile_at(shell, index);
-    if (tile->page == PAGE_APP) app_run_open(shell, tile->id);
-    else if (tile->id[0]) tile_settings(shell, tile->id); /* An app that works for other pages. */
-    else page_open(shell, tile->page, 1);
+    if (tile->page != PAGE_APP && tile->id[0]) { /* An app that works for other pages. */
+        tile_settings(shell, tile->id);
+        return;
+    }
+    const Row *row = &shell->rows[shell->row];
+    int column = shell->columns[shell->row];
+    bool here = row->kind == ROW_TILES && row->first + column == index;
+    /* The tile under the focus is a little larger, see draw_tile. */
+    SDL_FRect from = {PAGE_X + TILE_STEP * (float)column - TILE_W * 0.065f, (float)row->y - shell->scroll.value - TILE_H * 0.065f, TILE_W * 1.13f, TILE_H * 1.13f};
+    launch_open(shell, tile, here ? &from : NULL);
 }
 
 /* The menu of a tile on the home page, and moving it */

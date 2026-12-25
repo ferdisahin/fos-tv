@@ -57,6 +57,7 @@ static int music_artist_find(const MusicData *data, const char *name) {
 }
 
 static void music_layout(Shell *shell);
+static void music_ask_name(Shell *shell);
 static void lyrics_toggle(Shell *shell);
 
 /* The lists of the viewer */
@@ -465,9 +466,58 @@ static void music_take(Shell *shell, MusicData *fresh) {
     motion_start(shell);
 }
 
+/* The albums that were found, to choose one. */
+static void music_ask_hit(Shell *shell) {
+    const MusicHits *hits = &shell->music.offers;
+    const MusicAlbum *album = &shell->music.data->albums[shell->music.album];
+    char note[160], line[240], artist[64], title[64], count[48];
+    if (hits->count) snprintf(note, sizeof(note), T("Buradaki albümde %d şarkı var"), album->count);
+    else snprintf(note, sizeof(note), "%s", hits->reached ? T("Başka bir yazımla deneyebilirsin") : hits->busy ? T("Arama sitesi şu anda çok yoğun, biraz sonra yeniden dene") : T("Şu anda internete ulaşılamadı"));
+    Dialog *dialog = dialog_open(shell, DIALOG_LIST, SET_MUSIC_HIT, hits->count ? T("Hangi Albüm?") : T("Albüm Bulunamadı"), note);
+    dialog->broad = true;
+    dialog->subject = hits->key;
+    for (int i = 0; i < hits->count; ++i) {
+        const MusicHit *hit = &hits->list[i];
+        SDL_utf8strlcpy(artist, hit->artist, 32);
+        SDL_utf8strlcpy(title, hit->album, 40);
+        snprintf(count, sizeof(count), T("%d şarkı"), hit->tracks);
+        if (hit->year) snprintf(line, sizeof(line), "%s – %s · %d · %s", artist, title, hit->year, count);
+        else snprintf(line, sizeof(line), "%s – %s · %s", artist, title, count);
+        snprintf(dialog->values[dialog->count], sizeof(dialog->values[0]), "%d", i);
+        dialog_option(dialog, line);
+    }
+    music_song_option(dialog, "again", T("Yeniden Ara"));
+    music_song_option(dialog, "typed", T("Yazdığım Gibi Kaydet"));
+    dialog_option(dialog, T("Vazgeç"));
+}
+
+static void music_hit_chosen(Shell *shell, const Dialog *done) {
+    MusicUi *music = &shell->music;
+    const char *value = done->values[done->selected];
+    if (!value[0] || music->offers.key != done->subject) return;
+    if (strcmp(value, "again") == 0) {
+        if (music_place(music)->view == MUSIC_ALBUM && music->album >= 0) music_ask_name(shell);
+        return;
+    }
+    bool typed = strcmp(value, "typed") == 0;
+    music->asking = true;
+    music_name(&shell->films, done->subject, typed ? MUSIC_WANT_TYPED : MUSIC_WANT_RELEASE, typed ? music->offers.typed : music->offers.list[SDL_clamp(atoi(value), 0, MUSIC_CHOICES - 1)].id);
+    notice(shell, T("Ad kaydediliyor…"));
+}
+
 static void music_answered(Shell *shell, MusicAnswer answer) {
-    static const char *const words[] = {"", "Albüm bulundu, adlar yazıldı.", "Eşleşen albüm bulunamadı, yazdığın ad kaydedildi.", "Yazdığın ad kaydedildi, şu anda internette aranamadı.", "Ad kaydedilemedi."};
-    shell->music.asking = false;
+    static const char *const words[] = {"", "Albüm bulundu, adlar yazıldı.", "Sanatçı ve albüm yazıldı. Bu baskının şarkıları buradakilere uymuyor.", "Yazdığın ad kaydedildi.",
+                                        "Şu anda internete ulaşılamadı, biraz sonra yeniden dene.", "Ad kaydedilemedi."};
+    MusicUi *music = &shell->music;
+    music->asking = false;
+    if (answer == MUSIC_ANSWER_CHOOSE) {
+        const MusicPlace *place = music_place(music);
+        /* Not in the way of something else. The answer waits behind the button. */
+        if (shell->page == PAGE_MUSIC && !shell->dialog.kind && place->view == MUSIC_ALBUM && place->key == music->offers.key) music_ask_hit(shell);
+        else notice(shell, T("Albüm araması bitti. Sonuçlar için Albümü Bul'a bas."));
+        return;
+    }
+    if (answer != MUSIC_ANSWER_OFFLINE && answer != MUSIC_ANSWER_FAILED) music->offers.key = 0;
     notice(shell, T(words[answer]));
 }
 
@@ -541,11 +591,12 @@ static void music_ask_search(Shell *shell) {
 
 static void music_ask_name(Shell *shell) {
     const MusicAlbum *album = &shell->music.data->albums[shell->music.album];
-    Dialog *dialog = dialog_open(shell, DIALOG_KEYBOARD, SET_MUSIC_NAME, T("Albümü Bul"), T("Şöyle yaz: Sanatçı - Albüm"));
+    Dialog *dialog = dialog_open(shell, DIALOG_KEYBOARD, SET_MUSIC_NAME, T("Albümü Bul"), T("Sanatçının ya da albümün adını yaz, sonra listeden seç"));
     dialog->minimum = 1;
     dialog->limit = 120;
     dialog->subject = album->key;
-    if (album->artist[0] && album->artist[0] != MUSIC_VARIOUS[0]) snprintf(dialog->input, sizeof(dialog->input), "%.55s - %.55s", album->artist, album->title);
+    if (shell->music.offers.key == album->key) snprintf(dialog->input, sizeof(dialog->input), "%.119s", shell->music.offers.typed);
+    else if (album->artist[0] && album->artist[0] != MUSIC_VARIOUS[0]) snprintf(dialog->input, sizeof(dialog->input), "%.55s - %.55s", album->artist, album->title);
 }
 
 static void music_words(Shell *shell, int id, const char *value, uint64_t subject) {
@@ -571,7 +622,8 @@ static void music_words(Shell *shell, int id, const char *value, uint64_t subjec
         if (music_lists_changed(shell) && id == SET_MUSIC_LIST_NEW && shell->page == PAGE_MUSIC) music_enter(shell, (MusicPlace){.view = MUSIC_LIST, .key = (uint64_t)list->id});
     } else {
         music->asking = true;
-        music_name(&shell->films, subject, value);
+        music->offers.key = 0;
+        music_name(&shell->films, subject, shell->options.music_web ? MUSIC_WANT_SEARCH : MUSIC_WANT_TYPED, value);
         notice(shell, shell->options.music_web ? T("Albüm aranıyor…") : T("Ad kaydediliyor…"));
     }
 }
@@ -644,6 +696,10 @@ static void music_chosen(Shell *shell, const Dialog *done) {
 }
 
 static void music_accept(Shell *shell, const Dialog *done) {
+    if (done->id == SET_MUSIC_HIT) {
+        music_hit_chosen(shell, done);
+        return;
+    }
     if (done->id != SET_MUSIC_RECENT) {
         music_chosen(shell, done);
         return;
@@ -702,6 +758,7 @@ static bool music_activate(Shell *shell) {
             if (open) return music_play(shell, open->tracks, 0, open->shown, 0, shuffle);
             if (action == MUSIC_ACTION_NAME) {
                 if (music->asking) notice(shell, T("Albüm aranıyor…"));
+                else if (music->offers.key == data->albums[music->album].key) music_ask_hit(shell);
                 else music_ask_name(shell);
                 return true;
             }

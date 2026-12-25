@@ -53,6 +53,8 @@ def main():
         if path.name in ("languages.h", "countries.h") or "test" in path.name:
             continue
         for _, value, table, wrapped, _ in tokens(path.read_text()):
+            if path.name == "keyboard.h" and not wrapped:
+                continue  # The letters on the keys, and the names of the layouts in their own languages.
             if value in words:
                 used.add(value)
             if wrapped and value not in words:

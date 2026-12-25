@@ -107,7 +107,7 @@ static void cast_close(Shell *shell) {
 }
 
 static bool cast_busy(const Shell *shell) {
-    return shell->player.active || shell->web.open || shell->games.running || shell->setup;
+    return shell->player.active || shell->web.open || shell->games.running || shell->games.far.state != FAR_IDLE || shell->setup;
 }
 
 /* A code for a new device, while a film goes on. The film ends only when the device shows something. */

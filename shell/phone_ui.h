@@ -121,16 +121,16 @@ static void phone_type(Shell *shell, const char *value, bool done) {
     ShareForm *form = &shell->share_form;
     if (dialog->kind == DIALOG_KEYBOARD) {
         memset(dialog->input, 0, sizeof(dialog->input));
+        dialog->behind = 0;
         keyboard_type(dialog, value);
-        dialog->row = keyboard_rows(dialog);
-        dialog->column = KEYBOARD_ACTIONS - 1;
+        keyboard_ready(dialog);
         if (done) keyboard_accept(shell);
         return;
     }
     if (find_typing(shell)) {
         shell->find.text[0] = '\0';
         find_type(shell, value);
-        if (done && shell->row_count > 3) focus_move(shell, 3, 0);
+        if (done && shell->row_count > FIND_FIRST) focus_move(shell, FIND_FIRST, 0);
         return;
     }
     share_field(&form->share, form->field, NULL)[0] = '\0';

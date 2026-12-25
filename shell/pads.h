@@ -14,7 +14,9 @@
 #include <string.h>
 #include <sys/inotify.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
 #include <unistd.h>
+#include "../sdk/fos_screen.h"
 
 #define PADS_DEVICES 32
 #define PADS_PLAYERS 8
@@ -42,7 +44,9 @@ typedef struct {
     SDL_atomic_t version; /* Counts controllers that come and go. */
     SDL_mutex *mutex;
     /* Under the mutex */
-    struct { bool there; char name[64]; uint32_t buttons; int stick[4]; } players[PADS_PLAYERS];
+    struct { bool there; char name[64]; uint32_t buttons, real, old; int stick[4], trigger[2]; } players[PADS_PLAYERS]; /* `real` are the buttons without the stick, `old` those that were for a menu. */
+    int wire; /* A stream gets the controllers at once and not with the next picture. A file for the words, or 0. */
+    int moved;
 } Pads;
 
 static bool pad_bit(const unsigned char *bits, int bit) {
@@ -86,6 +90,19 @@ static int pad_axis(const Pad *pad, int axis) {
 
 static bool pad_trigger(const Pad *pad, int axis) {
     return axis >= 0 && pad->high[axis] > pad->low[axis] && (double)(pad->axis[axis] - pad->low[axis]) / ((double)pad->high[axis] - pad->low[axis]) > 0.35;
+}
+
+/* From 0 to 255. */
+static int pad_pull(const Pad *pad, int axis) {
+    if (axis < 0 || pad->high[axis] <= pad->low[axis]) return 0;
+    int value = (int)(255.0 * (pad->axis[axis] - pad->low[axis]) / ((double)pad->high[axis] - pad->low[axis]));
+    return value < 8 ? 0 : SDL_min(value, 255);
+}
+
+/* The buttons that are pressed, without the sticks. */
+static uint32_t pad_real(const Pad *pad) {
+    int hat_x = pad_axis(pad, ABS_HAT0X), hat_y = pad_axis(pad, ABS_HAT0Y);
+    return pad->pressed | (hat_x < 0 ? PAD_BIT(PAD_LEFT) : 0) | (hat_x > 0 ? PAD_BIT(PAD_RIGHT) : 0) | (hat_y < 0 ? PAD_BIT(PAD_UP) : 0) | (hat_y > 0 ? PAD_BIT(PAD_DOWN) : 0);
 }
 
 /* All buttons, where the left stick counts as the cross. */
@@ -184,6 +201,42 @@ static SDL_Keycode pad_menu_key(int button, bool nintendo) {
     }
 }
 
+/* Tells the stream how a controller is. With the mutex. */
+static void pads_wire(const Pads *pads, int player) {
+    ScreenPacket packet = {.kind = SCREEN_DO};
+    const int *stick = pads->players[player].stick, *trigger = pads->players[player].trigger;
+    if (pads->wire <= 0) return;
+    int length = snprintf(packet.text, sizeof(packet.text), "pad %d %x %d %d %d %d %d %d", player, pads->players[player].real & ~pads->players[player].old & 0xffff, trigger[0], trigger[1], stick[0], stick[1], stick[2], stick[3]);
+    send(pads->wire, &packet, SCREEN_HEAD + (size_t)length, MSG_NOSIGNAL | MSG_DONTWAIT);
+}
+
+/* What a controller has sent together. */
+static void pads_whole(Pads *pads, const Pad *pad) {
+    SDL_LockMutex(pads->mutex);
+    pads->players[pad->player].real = pad_real(pad);
+    pads->players[pad->player].old &= pads->players[pad->player].real;
+    pads->players[pad->player].trigger[0] = pad_pull(pad, pad->left_trigger);
+    pads->players[pad->player].trigger[1] = pad_pull(pad, pad->right_trigger);
+    ++pads->moved;
+    pads_wire(pads, pad->player);
+    SDL_UnlockMutex(pads->mutex);
+}
+
+/* From now on a stream gets them, or with 0 no more. Returns which players there are. */
+static unsigned pads_connect(Pads *pads, int wire) {
+    unsigned there = 0;
+    if (!pads->mutex) return there;
+    SDL_LockMutex(pads->mutex);
+    pads->wire = wire;
+    for (int i = 0; i < PADS_PLAYERS; ++i) if (pads->players[i].there) {
+        there |= 1u << i;
+        if (wire > 0) pads->players[i].old = pads->players[i].real;
+        pads_wire(pads, i);
+    }
+    SDL_UnlockMutex(pads->mutex);
+    return there;
+}
+
 /* Tell the interface or the game about a controller. `before` is what was pressed until now. */
 static void pads_turn(Pads *pads, const Pad *pad, uint32_t before) {
     const uint32_t both = PAD_BIT(PAD_START) | PAD_BIT(PAD_SELECT);
@@ -252,6 +305,10 @@ static int pads_thread(void *context) {
             struct input_event event;
             ssize_t size;
             while ((size = read(pad->fd, &event, sizeof(event))) == (ssize_t)sizeof(event)) {
+                if (event.type == EV_SYN && event.code == SYN_REPORT) {
+                    pads_whole(pads, pad);
+                    continue;
+                }
                 uint32_t before = pad_state(pad);
                 if (event.type == EV_SYN && event.code == SYN_DROPPED) pad_read_all(pad);
                 else if (event.type == EV_ABS && event.code < ABS_CNT) pad->axis[event.code] = event.value;

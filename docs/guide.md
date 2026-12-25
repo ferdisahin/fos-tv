@@ -48,9 +48,9 @@ How the parts of FOS TV work, and what they send over the internet. Menu names a
 
 ## Home screen and search
 
-- A home screen that belongs to the picture: a film fills the screen, the apps sit on one glass shelf, and the page bar only appears when the focus goes up to it. Rows of posters follow below.
-- Rows of posters for new and unfinished films. The background changes to a picture of the film or series under the focus.
-- Several films take turns on the home screen. Going up from the shelf shows the summary, with buttons to watch the film or read more.
+- A home screen with only the apps: the first row sits on a glass shelf, the others follow below, and the page bar only appears when the focus goes up to it. Films are in the library.
+- An app opens out of its tile: the tile grows over the screen and fades into the app. Back stops it. Without animations the app opens at once.
+- A screen keyboard that follows the language: Turkish Q and F, English, German, French and Spanish, chosen under Settings > General > Keyboard Layout. Hold OK on a letter with a dot for its other forms.
 - One search for everything: films and series, live TV channels, apps, settings and photo albums, typed with the remote, a keyboard or a phone.
 - The weather beside the clock and on the screen saver, from [Open-Meteo](https://open-meteo.com) ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). The town is estimated from the address of the internet connection with [GeoJS](https://www.geojs.io), or chosen under *Settings > General > Weather*. The place is rounded to about a kilometre before it is sent. Switched off, neither service is asked.
 
@@ -67,13 +67,13 @@ FOS reads the title, year, season and episode from file names such as `Sintel (2
 
 The result is kept in a hidden `.nfo` file and picture beside the video, so it is looked up only once. If the folder cannot be written, as with USB drives and network folders, which are mounted read-only, the result stays in the cache of the device. Your own `.nfo` files and `-poster.jpg` pictures are never changed and always win.
 
-Subtitles inside the video (SRT, ASS) and files beside it (`Film.tr.srt`) are supported, including older Turkish encodings. So are the picture subtitles of Blu-ray discs (PGS) and, from version 0.9.16, of DVDs (VobSub).
+Subtitles inside the video (SRT, ASS) and files beside it (`Film.tr.srt`) are supported, including older Turkish encodings. So are the picture subtitles of Blu-ray discs (PGS) and, from version 0.9.17, of DVDs (VobSub).
 
 Shared folders are added under *Settings > Storage > Add Network Folder*, with the address of the computer, the folder and, if needed, a user name and password. The password is stored on the data partition, readable by the system only. SMB 2 or later is required.
 
 ## Playback
 
-- Playback that resumes where it stopped, with a "continue watching" row on the home screen.
+- Playback that resumes where it stopped. The library shows the last unfinished film at the top.
 - A button that skips the opening of an episode. While nothing plays, FOS listens to the first ten minutes of the episodes you are about to watch and finds the music that they share, all on the device. It also uses chapters named "Intro" or "Opening". An opening that changes with every episode is not found.
 - Subtitles from the file or beside it, also the picture subtitles of discs, a choice of sound language, subtitle size and timing, and automatic start of the next episode.
 - A film pauses while the TV drops the connection, for example when it changes its input, and continues after it.
@@ -112,7 +112,7 @@ The picture is limited to 1080 lines on HDMI and 720 on the remote display, and 
 
 ## Apps
 
-- Apps from a store. They are separate programs that run without rights, and can be switched off, updated or removed. There are six in the store: Browser, FOS Cast, Radio, TMDB, OpenSubtitles and Trakt. Player is to follow with version 0.9.16.
+- Apps from a store. They are separate programs that run without rights, and can be switched off, updated or removed. There are six in the store: Browser, FOS Cast, Radio, TMDB, OpenSubtitles and Trakt. Player and the Game Center are not in the store yet.
 
 *Apps* on the home screen opens the store. Nothing is built in: each app is a small program with a repository and releases of its own, and is only on the device after you install it. Installed apps appear as tiles on the home screen. Hold OK on a tile, or press Menu, to move, open or remove it. [apps.md](apps.md) explains how they work and how to write one.
 
@@ -126,6 +126,8 @@ The picture is limited to 1080 lines on HDMI and 720 on the remote display, and 
 ## Music and photos
 
 - Internet radio and music that keep playing while you move through the menus.
+- Music as an app of its own over the full screen, with albums, artists, playlists, liked songs, repeat and shuffle. Each profile has its own lists.
+- Names, covers, lyrics and photos of artists for music that lacks them. A copied audio CD is recognised by the lengths of its songs. *Find Album* searches with your own words and lets you choose from a list; nothing is saved before that. For this FOS asks [MusicBrainz](https://musicbrainz.org), the [Cover Art Archive](https://coverartarchive.org), [LRCLIB](https://lrclib.net), [Wikidata](https://www.wikidata.org) and [Wikimedia Commons](https://commons.wikimedia.org). It can be switched off in the settings of the Music app.
 - Photos from USB drives and network folders as albums and as a slideshow. JPEG, PNG and the HEIC of iPhones are supported, WebP is not yet.
 - A screen saver that moves slowly through your photos, or shows a clock, a sleep timer, time zones, a device name and a settings reset.
 

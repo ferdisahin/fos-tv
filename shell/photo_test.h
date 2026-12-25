@@ -181,7 +181,7 @@ static bool photo_test(Shell *shell) {
     find_type(shell, "orm");
     PHOTO_CHECK(shell->find.place_count == 1 && shell->find.places[0].kind == FIND_ALBUM);
     draw(shell, NULL);
-    focus_move(shell, 3, 0);
+    focus_move(shell, FIND_FIRST, 0);
     handle_key(shell, SDLK_RETURN);
     PHOTO_CHECK(shell->page == PAGE_PHOTOS && photo->inside && photo->album == 1);
     photos_take(shell, calloc(1, sizeof(Gallery)));

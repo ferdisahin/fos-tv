@@ -4,9 +4,9 @@ A small Linux TV operating system for the Raspberry Pi 4. It starts in seconds, 
 
 I started FOS because I wanted a TV system that could run on inexpensive hardware and still feel responsive.
 
-![FOS TV home screen with the film Sintel](docs/screenshots/fos-0.9.7-home.png)
+![FOS TV home screen with its apps](docs/screenshots/fos-0.9.17-home.png)
 
-**Status:** an early development version. Finished images are on the [releases page](https://github.com/ferdisahin/fos-tv/releases). The source in this branch is version 0.9.16.
+**Status:** an early development version. Finished images are on the [releases page](https://github.com/ferdisahin/fos-tv/releases). The source in this branch is version 0.9.17.
 
 [What it does](#what-it-does) · [Install](#install) · [Pictures](#pictures) · [Documentation](#documentation) · [Known limits](#known-limits) · [Licence](#licence)
 
@@ -17,11 +17,12 @@ I started FOS because I wanted a TV system that could run on inexpensive hardwar
 | **Films and series** | A library from the device, USB drives and network folders (SMB), with posters, summaries, cast, seasons and episodes |
 | **Playback** | Up to 4K HEVC with HDR10, subtitles, a choice of sound language, 5.1 sound, skipping the intro, and going on where you stopped |
 | **Live TV** | About 1,800 free channels from 132 countries and your own M3U lists, with a programme guide, pause and recording |
-| **Discs** | Plays and copies DVD, Blu-ray, audio CD and ISO with the Player app, new in 0.9.16. Protected discs are not opened |
+| **Discs** | Plays and copies DVD, Blu-ray, audio CD and ISO with the Player app, which is not in the store yet. Protected discs are not opened |
 | **Apps** | Browser, Radio, FOS Cast (AirPlay and Miracast), TMDB, OpenSubtitles and Trakt from a store |
-| **Photos and music** | Albums, slideshows, and music that keeps playing in the menus |
+| **Music** | A full-screen app with playlists, covers and lyrics, that keeps playing in the menus |
+| **Photos** | Albums, slideshows and a screen saver |
 | **Profiles** | Up to six, with a child lock |
-| **Control** | Bluetooth and USB remotes, a keyboard, or a phone after scanning a code |
+| **Control** | Bluetooth and USB remotes, a keyboard, or a phone after scanning a code. The screen keyboard follows the language |
 | **Interface** | Turkish, English, German and Chinese, with a dark and a light look |
 
 The [guide](docs/guide.md) describes each part, including what it sends over the internet.
@@ -51,7 +52,7 @@ Later versions are installed under *Settings > System > Check for updates*. Sett
   </tr>
   <tr>
     <td><img src="docs/screenshots/fos-0.9.9-store.png" alt="The page of apps with the store"><br><sub>Apps and the store</sub></td>
-    <td><img src="docs/screenshots/fos-0.9.9-light-home.png" alt="Home screen with the light look and no films yet"><br><sub>The light look, before any film is added</sub></td>
+    <td><img src="docs/screenshots/fos-0.9.17-keyboard.png" alt="The screen keyboard with the Turkish Q layout"><br><sub>The screen keyboard, here Turkish Q</sub></td>
   </tr>
   <tr>
     <td><img src="docs/screenshots/fos-0.9.7-radio.png" alt="Rows of radio stations"><br><sub>Radio</sub></td>
@@ -59,7 +60,7 @@ Later versions are installed under *Settings > System > Check for updates*. Sett
   </tr>
 </table>
 
-Taken on a Raspberry Pi 4 with versions 0.9.7 and 0.9.9, so newer parts are missing. The films are open films of the Blender Foundation under [CC BY](https://creativecommons.org/licenses/by/3.0/): *Sintel* (© Blender Foundation, [durian.blender.org](https://durian.blender.org)), *Big Buck Bunny* ([peach.blender.org](https://peach.blender.org)), *Elephants Dream* ([orange.blender.org](https://orange.blender.org)), *Tears of Steel* ([mango.blender.org](https://mango.blender.org)) and *Cosmos Laundromat* ([gooseberry.blender.org](https://gooseberry.blender.org)).
+Taken on a Raspberry Pi 4 with versions 0.9.7, 0.9.9 and 0.9.17. The films are open films of the Blender Foundation under [CC BY](https://creativecommons.org/licenses/by/3.0/): *Sintel* (© Blender Foundation, [durian.blender.org](https://durian.blender.org)), *Big Buck Bunny* ([peach.blender.org](https://peach.blender.org)), *Elephants Dream* ([orange.blender.org](https://orange.blender.org)), *Tears of Steel* ([mango.blender.org](https://mango.blender.org)) and *Cosmos Laundromat* ([gooseberry.blender.org](https://gooseberry.blender.org)).
 
 ## Documentation
 
@@ -85,7 +86,7 @@ make test
 - Not yet tried with real devices: a DVD or Blu-ray drive, 5.1 sound systems, and phones with FOS Cast. These were tested with disc images, a simulated output and a simulated phone.
 - HDR colours, Bluetooth speakers and more remotes still need checking by eye and hand. The keys of a TV's own remote (HDMI-CEC) did not arrive from the one TV tried.
 
-Next come these checks, then more apps, a music library, and better storage, recovery and separation of apps.
+Next come these checks, then more apps, and better storage, recovery and separation of apps.
 
 ## Licence
 

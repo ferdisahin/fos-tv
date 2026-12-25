@@ -6,12 +6,12 @@
  * letter, from the row of letters on the TV, a keyboard or the phone. Included by main.c.
  */
 
-#define FIND_KEYS_Y 168
-#define FIND_TOP 296
-#define FIND_LETTERS 26
-#define FIND_STEP ((float)PAGE_W / FIND_LETTERS)
-
-enum { FIND_SPACE = 10, FIND_ERASE, FIND_CLEAR, FIND_DIGITS };
+#define FIND_KEYS_Y 164
+#define FIND_KEY_H 42
+#define FIND_TOP 330
+#define FIND_FIRST 4 /* The first row below the keys. */
+#define FIND_PAD 300 /* The digits, beside the letters. */
+#define FIND_KEYS (BOARD_KEYS + 5)
 
 /* Words in small letters without marks and signs, one space between them. */
 static void find_fold(const char *value, char *output, size_t size) {
@@ -243,11 +243,30 @@ static bool find_nothing(const FindUi *find) {
     return !find->film_count && !find->channel_count && !find->place_count;
 }
 
+/* The key of one of the three rows: letters as on the keyboard, and beside them the digits, Space, Delete and Clear. Returns how many there are. */
+static int find_keys(const Shell *shell, int row, BoardKey keys[FIND_KEYS]) {
+    int columns, count = board_row(board_chosen(shell->options.keyboard), row, false, false, keys, &columns);
+    const float step = (float)(PAGE_W - FIND_PAD - 32) / (float)columns, left = PAGE_X + ((float)columns - (float)count) * step / 2, pad = PAGE_RIGHT - FIND_PAD;
+    for (int i = 0; i < count; ++i) keys[i].x = left + step * (float)i, keys[i].width = step;
+    if (row < 2) {
+        for (int i = 0; i < 5; ++i) {
+            BoardKey *key = &keys[count++];
+            *key = (BoardKey){.kind = BOARD_LETTER, .x = pad + FIND_PAD / 5.0f * (float)i, .width = FIND_PAD / 5.0f};
+            key->label[0] = (char)('0' + (row * 5 + i + 1) % 10);
+        }
+        return count;
+    }
+    keys[count++] = (BoardKey){.kind = BOARD_SPACE, .x = pad, .width = FIND_PAD * 0.3f};
+    keys[count++] = (BoardKey){.kind = BOARD_ERASE, .x = pad + FIND_PAD * 0.3f, .width = FIND_PAD * 0.3f};
+    keys[count++] = (BoardKey){.kind = BOARD_CLEAR, .x = pad + FIND_PAD * 0.6f, .width = FIND_PAD * 0.4f};
+    return count;
+}
+
 static void find_layout(Shell *shell) {
     FindUi *find = &shell->find;
     if (find->stale || find->stale_films) find_collect(shell);
-    add_row(shell, ROW_LETTERS, FIND_LETTERS, FIND_KEYS_Y, 44, 0);
-    add_row(shell, ROW_DIGITS, FIND_DIGITS, FIND_KEYS_Y + 50, 44, 0);
+    BoardKey keys[FIND_KEYS];
+    for (int i = 0; i < 3; ++i) add_row(shell, ROW_LETTERS, find_keys(shell, i, keys), FIND_KEYS_Y + 48 * i, FIND_KEY_H, i);
     if (!find->text[0]) {
         add_row(shell, ROW_PAST, find->past_count, FIND_TOP + 34, 44, 0);
         return;
@@ -288,12 +307,12 @@ static void find_past_note(Shell *shell) {
 /* The text has changed: show what fits, from the start of every shelf. */
 static void find_changed(Shell *shell) {
     FindUi *find = &shell->find;
-    int row = SDL_min(shell->row, 2);
+    int row = SDL_min(shell->row, FIND_FIRST - 1);
     find->stale = true;
     memset(shell->shelf_x, 0, sizeof(shell->shelf_x));
     layout(shell);
-    memset(shell->columns + 3, 0, sizeof(shell->columns) - 3 * sizeof(shell->columns[0]));
-    if (shell->row > 2) {
+    memset(shell->columns + FIND_FIRST, 0, sizeof(shell->columns) - FIND_FIRST * sizeof(shell->columns[0]));
+    if (shell->row >= FIND_FIRST) {
         shell->row = row;
         shell->old_row = -1;
     }
@@ -371,11 +390,12 @@ static bool find_enter(Shell *shell) {
     FindUi *find = &shell->find;
     const Row *row = &shell->rows[shell->row];
     int column = shell->columns[shell->row];
-    if (row->kind == ROW_LETTERS) find_type(shell, (char[]){(char)('a' + column), '\0'});
-    else if (row->kind == ROW_DIGITS) {
-        if (column < 10) find_type(shell, (char[]){(char)('0' + (column + 1) % 10), '\0'});
-        else if (column == FIND_SPACE) find_type(shell, " ");
-        else if (column == FIND_ERASE) return find_erase(shell);
+    if (row->kind == ROW_LETTERS) {
+        BoardKey keys[FIND_KEYS];
+        const BoardKey *key = &keys[SDL_min(column, find_keys(shell, shell->row - 1, keys) - 1)];
+        if (key->kind == BOARD_LETTER) find_type(shell, key->label);
+        else if (key->kind == BOARD_SPACE) find_type(shell, " ");
+        else if (key->kind == BOARD_ERASE) return find_erase(shell);
         else {
             if (!find->text[0]) return false;
             find->text[0] = '\0';
@@ -384,7 +404,7 @@ static bool find_enter(Shell *shell) {
     } else if (row->kind == ROW_PAST) {
         SDL_strlcpy(find->text, find->past[column], FIND_TEXT);
         find_changed(shell);
-        if (shell->row_count > 3) focus_move(shell, 3, 0);
+        if (shell->row_count > FIND_FIRST) focus_move(shell, FIND_FIRST, 0);
     } else {
         find_past_note(shell);
         if (row->first == SHELF_FILMS) film_open(shell, find->films[column].index);
@@ -399,9 +419,8 @@ static bool find_enter(Shell *shell) {
                 shell->settings_tab = place.number;
                 page_open(shell, PAGE_SETTINGS, 1);
             } else if (place.kind == FIND_ALBUM) album_open(shell, place.number);
-            else if (place.kind == FIND_TILE && place.tile.page == PAGE_APP) app_run_open(shell, place.tile.id);
-            else if (place.tile.id[0]) tile_settings(shell, place.tile.id);
-            else page_open(shell, place.tile.page, 1);
+            else if (place.tile.page != PAGE_APP && place.tile.id[0]) tile_settings(shell, place.tile.id);
+            else launch_open(shell, &place.tile, NULL);
         } else {
             const Tile tile = find->elsewhere[column];
             const AppFacts *app = app_find(&shell->store.installed, tile.id);
@@ -418,13 +437,6 @@ static bool find_enter(Shell *shell) {
     return true;
 }
 
-/* The place of a key in the row of digits: ten narrow ones and three wide ones. */
-static void find_digit_place(int column, float *x, float *width) {
-    const float wide = (PAGE_W - 10 * FIND_STEP - 24) / 3;
-    *x = PAGE_X + (column < 10 ? FIND_STEP * (float)column : 10 * FIND_STEP + 12 + (wide + 6) * (float)(column - 10));
-    *width = column < 10 ? FIND_STEP : wide;
-}
-
 /* Keys of the page itself. Returns false for those that work as on other pages. */
 static bool find_key(Shell *shell, SDL_Keycode key, bool *changed) {
     RowKind kind = shell->rows[shell->row].kind;
@@ -435,47 +447,46 @@ static bool find_key(Shell *shell, SDL_Keycode key, bool *changed) {
     }
     if (key == SDLK_ESCAPE) {
         *changed = true;
-        if (shell->row > 2) focus_move(shell, 1, shell->columns[1]);
+        if (shell->row >= FIND_FIRST) focus_move(shell, 1, shell->columns[1]);
         else page_open(shell, shell->find.from_page, 1);
         return true;
     }
-    if (kind == ROW_LETTERS && key == SDLK_DOWN) {
-        float x = PAGE_X + FIND_STEP * ((float)column + 0.5f), left, width;
-        int below = 0;
-        for (int i = 0; i < FIND_DIGITS; ++i) {
-            find_digit_place(i, &left, &width);
-            if (x >= left) below = i;
+    if (kind != ROW_LETTERS) return false;
+    BoardKey keys[FIND_KEYS];
+    int row = shell->row, next = row + (key == SDLK_DOWN) - (key == SDLK_UP), count = find_keys(shell, row - 1, keys);
+    if (next != row && next >= 1 && next < FIND_FIRST) {
+        const float middle = keys[column].x + keys[column].width / 2;
+        float best = 1e9f;
+        count = find_keys(shell, next - 1, keys);
+        for (int i = 0; i < count; ++i) {
+            float away = fabsf(keys[i].x + keys[i].width / 2 - middle);
+            if (away < best) best = away, column = i;
         }
-        focus_move(shell, 2, below);
+        focus_move(shell, next, column);
         return *changed = true;
     }
-    if (kind == ROW_DIGITS && key == SDLK_UP) {
-        float left, width;
-        find_digit_place(column, &left, &width);
-        focus_move(shell, 1, (int)((left + width / 2 - PAGE_X) / FIND_STEP));
-        return *changed = true;
-    }
-    if ((kind == ROW_LETTERS || kind == ROW_DIGITS) && ((key == SDLK_LEFT && column == 0) || (key == SDLK_RIGHT && column + 1 == shell->rows[shell->row].count))) {
-        focus_move(shell, shell->row, column ? 0 : shell->rows[shell->row].count - 1); /* Round, as on the keyboard. */
+    if ((key == SDLK_LEFT && column == 0) || (key == SDLK_RIGHT && column + 1 == count)) {
+        focus_move(shell, row, column ? 0 : count - 1); /* Round, as on the keyboard. */
         return *changed = true;
     }
     return false;
 }
 
 static void draw_find_keys(Shell *shell, int r, float y) {
-    static const char *names[] = {"Boşluk", "Sil", "Temizle"};
-    bool digits = shell->rows[r].kind == ROW_DIGITS;
-    for (int i = 0; i < shell->rows[r].count; ++i) {
-        float x = PAGE_X + FIND_STEP * (float)i, width = FIND_STEP, focus = focus_of(shell, r, i);
-        if (digits) find_digit_place(i, &x, &width);
-        bool wide = digits && i >= 10;
-        if (wide || focus > 0.01f) {
-            if (wide) panel(shell, x, y, (int)width, 44, 22, focus, 0.02f, 1);
-            else art_shape(&shell->art, SPRITE_PANEL, x, y, (int)width, 44, 14, bright_top, bright_bottom, 0.08f * focus, focus);
+    BoardKey keys[FIND_KEYS];
+    int count = find_keys(shell, r - 1, keys);
+    for (int pass = 0; pass < 2; ++pass)
+        for (int i = 0; i < count; ++i) {
+            const BoardKey *key = &keys[i];
+            const float focus = focus_of(shell, r, i), left = roundf(key->x) + (i ? 3 : 0), right = roundf(key->x + key->width) - (i + 1 < count ? 3 : 0), middle = (left + right) / 2;
+            if ((focus > 0.01f) != (pass == 1)) continue; /* The chosen key lies over its neighbours. */
+            const bool letter = key->kind == BOARD_LETTER;
+            const SDL_Color color = focus > 0.5f ? ink : letter ? theme.strong : theme.soft;
+            panel(shell, left, y, (int)(right - left), FIND_KEY_H, 12, focus, letter ? 0.08f : 0.03f, 1);
+            if (key->kind == BOARD_SPACE || key->kind == BOARD_ERASE)
+                art_icon(&shell->art, key->kind == BOARD_SPACE ? ICON_SPACE : ICON_ERASE, middle - 13, y + FIND_KEY_H / 2.0f - 13, 26, color, 1);
+            else text(shell, letter ? FONT_HEAD : FONT_BODY, letter ? key->label : T("Temizle"), middle, y + FIND_KEY_H / 2.0f, 0.5f, (int)(right - left) - 8, color, 1);
         }
-        char label[2] = {(char)(digits ? '0' + (i + 1) % 10 : 'a' + i), '\0'};
-        text(shell, wide ? FONT_BODY : FONT_HEAD, wide ? T(names[i - 10]) : label, x + width / 2, y + 22, 0.5f, (int)width - 8, focus > 0.5f ? ink : wide ? theme.strong : theme.soft, 1);
-    }
 }
 
 static bool find_albums(const FindUi *find) {
@@ -531,7 +542,7 @@ static void draw_find(Shell *shell) {
             const Row *row = &shell->rows[r];
             float y = (float)row->y + top;
             if ((r == shell->row) != (pass == 1) || y > UI_HEIGHT + 40 || y + row->height < 0) continue;
-            if (row->kind == ROW_LETTERS || row->kind == ROW_DIGITS) draw_find_keys(shell, r, y);
+            if (row->kind == ROW_LETTERS) draw_find_keys(shell, r, y);
             else if (row->kind == ROW_FOUND) draw_found(shell, r, y);
             else if (row->kind == ROW_PAST) {
                 text(shell, FONT_HEAD, T("Son aramaların"), PAGE_X, y - 24, 0, 0, theme.strong, 1);
@@ -549,7 +560,7 @@ static void draw_find(Shell *shell) {
         text(shell, FONT_HEAD, T("Cihazında bir şey bulunamadı"), PAGE_X, FIND_TOP + 14 + top, 0, 0, theme.strong, 1);
         text(shell, FONT_SMALL, T("Adın bir bölümünü yazmayı dene."), PAGE_X, FIND_TOP + 42 + top, 0, 0, theme.muted, 1);
     }
-    if (!find->text[0] && phone_beside(shell)) draw_phone_beside(shell, PAGE_RIGHT - 241, 396);
+    if (!find->text[0] && phone_beside(shell)) draw_phone_beside(shell, PAGE_RIGHT - 241, 412);
 }
 
 #endif
