@@ -17,8 +17,8 @@ I started FOS because I wanted a TV system that could run on inexpensive hardwar
 | **Films and series** | A library from the device, USB drives and network folders (SMB), with posters, summaries, cast, seasons and episodes |
 | **Playback** | Up to 4K HEVC with HDR10, subtitles, a choice of sound language, 5.1 sound, skipping the intro, and going on where you stopped |
 | **Live TV** | About 1,800 free channels from 132 countries and your own M3U lists, with a programme guide, pause and recording |
-| **Discs** | Plays and copies DVD, Blu-ray, audio CD and ISO with the Player app, which is not in the store yet. Protected discs are not opened |
-| **Apps** | Browser, Radio, FOS Cast (AirPlay and Miracast), TMDB, OpenSubtitles and Trakt from a store |
+| **Discs** | Plays and copies DVD, Blu-ray, audio CD and ISO with the Player app. Protected discs are not opened |
+| **Apps** | Browser, Player, Game Center, Radio, FOS Cast (AirPlay and Miracast), TMDB, OpenSubtitles and Trakt from a store |
 | **Music** | A full-screen app with playlists, covers and lyrics, that keeps playing in the menus |
 | **Photos** | Albums, slideshows and a screen saver |
 | **Profiles** | Up to six, with a child lock |

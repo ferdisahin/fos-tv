@@ -112,7 +112,7 @@ The picture is limited to 1080 lines on HDMI and 720 on the remote display, and 
 
 ## Apps
 
-- Apps from a store. They are separate programs that run without rights, and can be switched off, updated or removed. There are six in the store: Browser, FOS Cast, Radio, TMDB, OpenSubtitles and Trakt. Player and the Game Center are not in the store yet.
+- Apps from a store. They are separate programs that run without rights, and can be switched off, updated or removed. There are eight in the store: Browser, FOS Cast, Player, Game Center, Radio, TMDB, OpenSubtitles and Trakt. Player and the Game Center need FOS TV 0.9.17 or later.
 
 *Apps* on the home screen opens the store. Nothing is built in: each app is a small program with a repository and releases of its own, and is only on the device after you install it. Installed apps appear as tiles on the home screen. Hold OK on a tile, or press Menu, to move, open or remove it. [apps.md](apps.md) explains how they work and how to write one.
 

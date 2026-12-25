@@ -11,11 +11,11 @@ The program runs under a user of its own, without any rights, and with limits fo
 | Member | Meaning |
 | --- | --- |
 | `id` | Lower-case letters, digits and hyphens |
-| `version`, `format` | For example `1.0.0`, and `1` for the interface described here. `2` is for apps with the ability `cast`, which need FOS TV 0.9.10, `3` for `history`, which needs 0.9.13, and `4` for `disc`, which needs 0.9.17 |
+| `version`, `format` | For example `1.0.0`, and `1` for the interface described here. `2` is for apps with the ability `cast`, which need FOS TV 0.9.10, `3` for `history`, which needs 0.9.13, `4` for `disc` and `5` for `games`, which need 0.9.17 |
 | `name`, `summary`, `notice` | A text, or an object with `tr`, `en`, `de` and `zh` |
-| `icon`, `colors` | `radio`, `film`, `music`, `tv`, `subtitles`, `server`, `globe`, `star`, `play`, `cast` or `disc`, and two colours for the tile. Without a `logo`, FOS TV 0.9.9 and later show dull colours brighter |
+| `icon`, `colors` | `radio`, `film`, `music`, `tv`, `subtitles`, `server`, `globe`, `star`, `play`, `cast`, `disc` or `game`, and two colours for the tile. Without a `logo`, FOS TV 0.9.9 and later show dull colours brighter |
 | `logo` | Made by `make-app.py` from a `logo.png` beside `app.json` (up to 256 pixels, transparent). Without it the icon is shown |
-| `abilities` | `browse` (pages), `films` (details of films), `subtitles`, `check` (try the settings), `screen` (draws its own pictures, see below), `cast` (receives the screen of another device), `history` (records what was watched in an account), `disc` (reads DVDs, Blu-ray discs and the like) |
+| `abilities` | `browse` (pages), `films` (details of films), `subtitles`, `check` (try the settings), `screen` (draws its own pictures, see below), `cast` (receives the screen of another device), `history` (records what was watched in an account), `disc` (reads DVDs, Blu-ray discs and the like), `games` (runs games, see below) |
 | `settings` | Up to four fields with `id`, `name`, `hint`, `secret`, `required` and `limit` |
 
 ## Questions
@@ -69,7 +69,7 @@ An app must report protected discs and must not remove the protection. FOS shows
 
 An app with the ability `screen`, such as the [browser](https://github.com/ferdisahin/fos-app-browser), keeps running and draws its own pictures. Its package has a `system.img` (squashfs, zstd) instead of `app`: a small system of its own with everything the program needs, and the program at `/usr/bin/fos-screen`. FOS mounts it without unpacking it.
 
-The program sees nothing but that image, a private folder at `/data`, the graphics processor and the video decoder. It has its own user, processes and temporary files, and reaches neither the files of the device nor the remote control, the screen or the sound output. It does have the network. It hands over finished pictures and sound through sockets, and FOS puts its menus above them. `sdk/fos_screen.h` describes the packets. The words that FOS and the program exchange belong to one app each: the ability `screen` to the browser, and `cast` to [FOS Cast](https://github.com/ferdisahin/fos-app-cast). For Android and Windows, FOS makes the Wi-Fi Direct connection itself (`shell/direct.h`), because an app has no access to the Wi-Fi, and tells the app the address of the device. Another app of this kind needs some work in the interface as well.
+The program sees nothing but that image, a private folder at `/data`, the graphics processor and the video decoder. It has its own user, processes and temporary files, and reaches neither the files of the device nor the remote control, the screen or the sound output. It does have the network. It hands over finished pictures and sound through sockets, and FOS puts its menus above them. `sdk/fos_screen.h` describes the packets. The words that FOS and the program exchange belong to one app each: the ability `screen` to the browser, `cast` to [FOS Cast](https://github.com/ferdisahin/fos-app-cast), and `games` to the [Game Center](https://github.com/ferdisahin/fos-app-games). For Android and Windows, FOS makes the Wi-Fi Direct connection itself (`shell/direct.h`), because an app has no access to the Wi-Fi, and tells the app the address of the device. Another app of this kind needs some work in the interface as well.
 
 Pictures can be RGB, or the YUV pictures of the video decoder as they are (`YU12`, `NV12`). `ScreenColors` after the planes tells their matrix and range.
 
@@ -84,5 +84,7 @@ make app && make test
 tools/make-app.py pack ../fos-app-radio ../fos-app-radio/app out/
 tools/make-app.py list ../fos-store ../fos-app-radio=out/radio-1.0.0.tar
 ```
+
+A package may have more files beside the program, named at the end of `pack`, such as `covers.txt` of the Game Center.
 
 To try a package on a device before it is published, put it and the `catalog.json` into `/var/lib/fos/store` as root. FOS looks there when the address does not answer.
