@@ -53,7 +53,8 @@ static void kids_turn(Shell *shell, bool film, uint64_t key) {
 static int kids_wall(const Shell *shell) {
     if (!kids_known(shell) || shell->page != PAGE_FILMS || shell->film.open || shell->row < 1 || shell->row >= shell->row_count) return -1;
     const Row *row = &shell->rows[shell->row];
-    return row->kind == ROW_POSTERS || row->kind == ROW_GRID ? shell->film.grid[row->first + shell->columns[shell->row]] : -1;
+    /* A set has a place of its own, but each of its films is allowed by itself. */
+    return row->kind == ROW_POSTERS || row->kind == ROW_GRID ? SDL_max(shell->film.grid[row->first + shell->columns[shell->row]], -1) : -1;
 }
 
 static bool kids_wall_turn(Shell *shell) {
@@ -102,6 +103,7 @@ static void who_start(Shell *shell) {
 static void who_open(Shell *shell, bool must) {
     WhoUi *who = &shell->who;
     who->open = true;
+    shell->quick.open = false;
     who->must = must && kids_known(shell);
     who->at = who->old = SDL_max(profile_at(&who->all, settings_profile), 0);
     who->opened = who->changed = SDL_GetTicks64();
@@ -109,6 +111,7 @@ static void who_open(Shell *shell, bool must) {
 }
 
 static void who_close(Shell *shell) {
+    shell->quick.open = false;
     shell->who.open = shell->who.must = false;
     shell->page_changed = SDL_GetTicks64();
     motion_start(shell);
@@ -287,7 +290,7 @@ static void draw_avatar(Shell *shell, const Profile *profile, float x, float y, 
         return;
     }
     profile_letter(profile_name(profile), letter);
-    text(shell, size > 100 ? FONT_HERO : FONT_SMALL, letter, middle, y + size / 2.0f, 0.5f, 0, white, alpha);
+    text(shell, size > 100 ? FONT_HERO : size > 40 ? FONT_LABEL : FONT_SMALL, letter, middle, y + size / 2.0f, 0.5f, 0, white, alpha);
 }
 
 static void draw_who(Shell *shell) {

@@ -12,6 +12,9 @@
 #define WEB_COLUMNS 5
 #define WEB_SEARCH "https://duckduckgo.com/?q="
 
+/* An app for one site has its address in app.json. It opens at once, and gets the keys as they are. Empty for the browser. */
+static char web_site[300];
+
 static void web_store_path(char *path, size_t size, const char *name) {
     char directory[PATH_MAX - 40];
     if (!settings_directory(directory, sizeof(directory), true) || snprintf(path, size, "%s/%s", directory, name) >= (int)size) path[0] = '\0';
@@ -63,6 +66,7 @@ static void web_sites_remove(WebSite *sites, int *count, int index) {
 static void web_remember(Shell *shell) {
     WebUi *web = &shell->web;
     char host[120], other[120];
+    if (web_site[0]) return;
     if (!live_web(web->url) || !web->title[0]) return;
     web_host(web->url, host, sizeof(host));
     for (int i = web->recent_count - 1; i >= 0; --i) {
@@ -119,6 +123,7 @@ static bool web_engine(Shell *shell) {
 
 static void web_go(Shell *shell, const char *url) {
     WebUi *web = &shell->web;
+    if (web_site[0]) url = web_site;
     if (!live_web(url)) return;
     web->failed[0] = web->title[0] = web->blocked[0] = '\0';
     web->film = (WebFilm){0};
@@ -157,6 +162,16 @@ static void web_open(Shell *shell, const char *app) {
         settings_save_text("web_started", "1");
     }
     web_sites_read("web_recent", web->recent, WEB_RECENT, &web->recent_count);
+    char root[PATH_MAX - 64], about[PATH_MAX];
+    char *data = apps_root(root, sizeof(root)) && snprintf(about, sizeof(about), "%s/%s/app.json", root, app) < (int)sizeof(about) ? live_read(about, APP_ABOUT, NULL) : NULL;
+    if (!data || !json_skip(data) || !json_text(json_member(data, "address"), web_site, sizeof(web_site)) || !live_web(web_site)) web_site[0] = '\0';
+    free(data);
+    if (web_site[0]) {
+        web->ads = web->mouse = false;
+        web->zoom = 100;
+        web_go(shell, web_site);
+        return;
+    }
     web_engine(shell); /* It is ready by the time the viewer has chosen. */
 }
 
@@ -172,6 +187,10 @@ static void web_close(Shell *shell) {
 
 static void web_leave_page(Shell *shell) {
     WebUi *web = &shell->web;
+    if (web_site[0]) {
+        web_close(shell);
+        return;
+    }
     web_remember(shell);
     screen_do(&web->screen, "full", "0");
     screen_do(&web->screen, "visible", "0");
@@ -379,7 +398,7 @@ static void web_film(Shell *shell, const char *value) {
     if (web->full != (full != 0)) web->controls_until = SDL_GetTicks64() + 4000;
     web->full = full != 0 && film.state;
     /* A film that the viewer has started fills the screen, once for each page. */
-    if (began && !web->full && !web->grown && !film.muted && SDL_GetTicks64() - web->pressed_at < 15000 && web->pressed_at) {
+    if (!web_site[0] && began && !web->full && !web->grown && !film.muted && SDL_GetTicks64() - web->pressed_at < 15000 && web->pressed_at) {
         web->grown = true;
         screen_do(&web->screen, "full", "1");
     }
@@ -468,6 +487,10 @@ static bool web_tick(Shell *shell) {
         if (news == SCREEN_ENDED) {
             fprintf(stderr, "FOS_WEB_ENDED after_ms=%llu\n", (unsigned long long)(SDL_GetTicks64() - web->started_at));
             screen_stop(&web->screen);
+            if (web_site[0] && !web->fresh && !web->failed[0]) {
+                web_close(shell); /* The site has been left from its own menu. */
+                return true;
+            }
             web->ended = true;
             web->full = false;
             web->film = (WebFilm){0};
@@ -592,8 +615,26 @@ static bool web_start_key(Shell *shell, SDL_Keycode key) {
     return true;
 }
 
+/* The keys as X11 calls them. */
+static bool web_site_key(Shell *shell, SDL_Keycode key) {
+    static const struct { SDL_Keycode key; int symbol; } keys[] = {
+        {SDLK_LEFT, 0xff51}, {SDLK_UP, 0xff52}, {SDLK_RIGHT, 0xff53}, {SDLK_DOWN, 0xff54}, {SDLK_ESCAPE, 0xff1b}, {SDLK_BACKSPACE, 0xff1b},
+        {SDLK_AUDIOPLAY, 0x1008ff14}, {SDLK_PAUSE, 0x1008ff14}, {SDLK_AUDIOSTOP, 0x1008ff15}, {SDLK_AUDIOREWIND, 0x1008ff3e}, {SDLK_AUDIOFASTFORWARD, 0x1008ff97}};
+    WebUi *web = &shell->web;
+    if (web->failed[0] || web->ended || web->fresh) {
+        if (key == SDLK_ESCAPE || key == SDLK_BACKSPACE) web_close(shell);
+        else if (is_enter(key) && !web->fresh) web_go(shell, web_site);
+        return true;
+    }
+    int symbol = is_enter(key) ? 0xff0d : 0;
+    for (int i = 0; i < COUNT_OF(keys); ++i) if (keys[i].key == key) symbol = keys[i].symbol;
+    if (symbol) screen_send(&web->screen, SCREEN_KEY, symbol, 0, 0, 0, NULL);
+    return true;
+}
+
 static bool web_key(Shell *shell, SDL_Keycode key) {
     WebUi *web = &shell->web;
+    if (web_site[0]) return web_site_key(shell, key);
     if (key == SDLK_AC_SEARCH) {
         web_ask_address(shell);
         return true;
@@ -631,6 +672,7 @@ static bool web_hold(Shell *shell, SDL_Event *event) {
     WebUi *web = &shell->web;
     bool down = event->type == SDL_KEYDOWN;
     if (!web->open || (shell->dialog.kind && down) || !is_enter(event->key.keysym.sym)) return false;
+    if (web_site[0]) return down && event->key.repeat;
     if (!down) {
         bool tap = web->held == 1;
         web->held = 0;
@@ -760,11 +802,11 @@ static void draw_web(Shell *shell) {
         if (web_controls(shell)) draw_web_film(shell);
         return;
     }
-    if (web->load < 100 && !web->failed[0] && !web->ended) {
+    if ((!web_site[0] || empty) && web->load < 100 && !web->failed[0] && !web->ended) {
         fill(shell->renderer, 0, 0, UI_WIDTH, 4, (SDL_Color){0, 0, 0, 90});
         fill(shell->renderer, 0, 0, UI_WIDTH * SDL_max(web->load, 5) / 100, 4, theme.amber);
     }
-    if (!empty && (web->busy || web->load < 100 || SDL_GetTicks64() < web->bar_until)) {
+    if (!empty && !web_site[0] && (web->busy || web->load < 100 || SDL_GetTicks64() < web->bar_until)) {
         static const SDL_Color glass = {20, 20, 26, 232};
         char host[100], label[180];
         web_host(web->url, host, sizeof(host));

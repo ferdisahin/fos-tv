@@ -417,7 +417,7 @@ static void far_word(Shell *shell, char *text) {
 
 static bool far_live(const Shell *shell) {
     const FarUi *far = &shell->games.far;
-    return far->state == FAR_RUNS && !far->leaving && !shell->dialog.kind && !shell->saver && !shell->who.open && !shell->player.active;
+    return far->state == FAR_RUNS && !far->leaving && !shell->dialog.kind && !shell->saver && !shell->who.open && !shell->quick.open && !shell->player.active;
 }
 
 static int far_remote_button(SDL_Keycode key) {

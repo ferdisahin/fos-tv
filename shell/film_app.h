@@ -7,7 +7,7 @@
 #define FILM_APP_AGE (150 * 86400)
 
 /* Give an app to the archive thread, or take it away with NULL. */
-static void film_app_use(Films *films, const AppHandle *app) {
+static void film_app_use(Films *films, const AppHandle *app, bool sets) {
     static const AppHandle none;
     if (!films->mutex) return;
     if (!app) app = &none;
@@ -16,7 +16,8 @@ static void film_app_use(Films *films, const AppHandle *app) {
         films->app = *app;
         SDL_AtomicSet(&films->app_refused, 0);
     }
-    SDL_AtomicSet(&films->app_on, app->id[0] && !SDL_AtomicGet(&films->app_refused));
+    films->app_sets = sets;
+    SDL_AtomicSet(&films->app_on, !app->id[0] || SDL_AtomicGet(&films->app_refused) ? 0 : sets ? 2 : 1);
     SDL_CondBroadcast(films->condition);
     SDL_UnlockMutex(films->mutex);
 }
@@ -44,6 +45,7 @@ static bool film_app_info(Films *films, const Archive *archive, const Work *work
     bool series = work->kind == WORK_SERIES;
     SDL_LockMutex(films->mutex);
     app = films->app;
+    bool sets = films->app_sets;
     SDL_UnlockMutex(films->mutex);
     request_quote(work->name, name, sizeof(name));
     int used = snprintf(fields, sizeof(fields), "\"kind\":\"%s\",\"name\":\"%s\",\"year\":%d,\"seasons\":[", series ? "series" : "film", name, work->year);
@@ -75,6 +77,17 @@ static bool film_app_info(Films *films, const Archive *archive, const Work *work
         if (!info->poster[0] && json_text(json_member(data, "poster"), text, sizeof(info->poster)) && live_web(text)) strcpy(info->poster, text);
         if (json_text(json_member(data, "backdrop"), text, sizeof(info->backdrop)) && live_web(text)) strcpy(info->backdrop, text);
         film_app_text(json_member(data, "director"), info->director, sizeof(info->director));
+        if (sets) {
+            const char *set = json_member(data, "set");
+            int number = json_number(json_member(set, "id"));
+            info->set = -1;
+            /* A set in the viewer's own file stays as it is. */
+            if (!series && !info->set_name[0] && number > 0) {
+                film_app_text(json_member(set, "name"), info->set_name, sizeof(info->set_name));
+                if (info->set_name[0]) info->set = number;
+                if (json_text(json_member(set, "poster"), text, sizeof(info->set_poster)) && live_web(text)) strcpy(info->set_poster, text);
+            }
+        }
         size_t length = 0;
         for (const char *entry = json_first(json_member(data, "cast")); entry; entry = json_next(entry)) {
             char person[120], address[300];

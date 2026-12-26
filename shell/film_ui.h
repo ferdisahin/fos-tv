@@ -18,6 +18,8 @@ static bool intro_tick(Shell *shell);
 #define FACE_STEP 171
 #define FACE_COUNT 7
 #define EPISODE_H 84
+#define EPISODE_W 800 /* The summary of an episode. */
+#define EPISODE_LINES 6
 #define NEXT_EPISODE_MS 8000
 
 enum { ACTION_PLAY, ACTION_RESTART, ACTION_WATCHED, ACTION_SUBTITLE, ACTION_KIDS, ACTION_NAME, ACTION_COUNT };
@@ -118,12 +120,23 @@ static void refresh_continued(Shell *shell) {
 
 static const Archive *film_sorting;
 
+static const FilmSet *film_sorting_sets;
+
 static int film_name_compare(const void *left, const void *right) {
-    const Work *a = &film_sorting->works[*(const int *)left], *b = &film_sorting->works[*(const int *)right];
+    int one = *(const int *)left, two = *(const int *)right;
+    const FilmSet *first = one < 0 ? &film_sorting_sets[-1 - one] : NULL, *second = two < 0 ? &film_sorting_sets[-1 - two] : NULL;
+    const Work *a = &film_sorting->works[first ? first->first : one], *b = &film_sorting->works[second ? second->first : two];
     static const int order[] = {[WORK_SERIES] = 0, [WORK_FILM] = 1, [WORK_VIDEO] = 2};
     if (a->kind != b->kind) return order[a->kind] - order[b->kind];
-    int names = strcasecmp(a->name, b->name);
+    int names = strcasecmp(first ? first->name : a->name, second ? second->name : b->name);
     return names ? names : a->year - b->year;
+}
+
+/* The parts of a story in the order in which they came out. Without a year they come last. */
+static int film_year_compare(const void *left, const void *right) {
+    const Work *a = &film_sorting->works[*(const int *)left], *b = &film_sorting->works[*(const int *)right];
+    if (a->year != b->year) return !a->year ? 1 : !b->year ? -1 : a->year - b->year;
+    return strcasecmp(a->name, b->name);
 }
 
 static int film_date_compare(const void *left, const void *right) {
@@ -131,19 +144,162 @@ static int film_date_compare(const void *left, const void *right) {
     return a->modified != b->modified ? (a->modified < b->modified ? 1 : -1) : strcasecmp(a->name, b->name);
 }
 
-/* Sort the works of the wall. */
+/* Sets of films */
+
+static int film_set_find(const FilmUi *film, uint64_t key) {
+    for (int i = 0; key && i < film->set_count; ++i) if (film->sets[i].key == key) return i;
+    return -1;
+}
+
+/* The work that stands for a place on the wall: for a set its first film. */
+static int film_cell_work(const FilmUi *film, int cell) {
+    return cell < 0 ? film->sets[-1 - cell].first : cell;
+}
+
+static uint64_t film_cell_key(const FilmUi *film, int cell) {
+    return cell < 0 ? film->sets[-1 - cell].key : film->data->works[cell].key;
+}
+
+/* Collect the sets of which the library has at least two films. */
+static void film_sets(FilmUi *film) {
+    const Archive *data = film->data;
+    int count = data ? data->work_count : 0, kept = 0;
+    free(film->sets);
+    film->sets = count ? malloc(sizeof(*film->sets) * (size_t)count) : NULL;
+    film->set_count = 0;
+    if (!film->sets) return;
+    film_sorting = data;
+    for (int i = 0; i < count; ++i) {
+        const Work *work = &data->works[i];
+        if (!work->set) continue;
+        int at = film_set_find(film, work->set);
+        if (at < 0) film->sets[at = film->set_count++] = (FilmSet){work->set, work->set_name, work->set_poster, i, 0};
+        FilmSet *set = &film->sets[at];
+        ++set->count;
+        if (!set->poster[0]) set->poster = work->set_poster;
+        if (film_year_compare(&i, &set->first) < 0) set->first = i;
+    }
+    for (int i = 0; i < film->set_count; ++i) if (film->sets[i].count > 1) film->sets[kept++] = film->sets[i];
+    film->set_count = kept;
+}
+
+/* Genres */
+
+enum { FILTER_ALL, FILTER_SERIES, FILTER_FILMS, FILTER_GENRE };
+
+/* The next name of a list such as "Drama, Action & Adventure", which has three. */
+static bool genre_next(const char **at, char *name, size_t size) {
+    while (**at) {
+        *at += strspn(*at, " ,&");
+        size_t length = strcspn(*at, ",&"), kept = length;
+        while (kept && (*at)[kept - 1] == ' ') --kept;
+        snprintf(name, size, "%.*s", (int)kept, *at);
+        text_trim(name);
+        *at += length;
+        if (name[0]) return true;
+    }
+    return false;
+}
+
+/* Films have "Bilim-Kurgu" and series "Bilim Kurgu & Fantazi". */
+static void genre_fold(const char *name, char *folded, size_t size) {
+    text_fold(name, folded, size);
+    for (char *c = folded; *c; ++c) if (*c == '-') *c = ' ';
+}
+
+static bool film_matches(const FilmUi *film, const Work *work, int filter) {
+    if (film->filter_kinds[filter] == FILTER_ALL) return true;
+    if (film->filter_kinds[filter] == FILTER_SERIES) return work->kind == WORK_SERIES;
+    if (film->filter_kinds[filter] == FILTER_FILMS) return work->kind == WORK_FILM;
+    char name[40], folded[2][60];
+    genre_fold(film->filters[filter], folded[0], sizeof(folded[0]));
+    for (const char *at = work->genres; genre_next(&at, name, sizeof(name));) {
+        genre_fold(name, folded[1], sizeof(folded[1]));
+        if (strcmp(folded[0], folded[1]) == 0) return true;
+    }
+    return false;
+}
+
+/* What the library can be narrowed down to: only what is there, and the most frequent genres first. */
+static void film_filters(FilmUi *film) {
+    static struct { char name[40], folded[60]; int count; } genres[80];
+    const Archive *data = film->data;
+    int count = 0, series = 0, films = 0, kind = film->filter_count ? film->filter_kinds[film->filter] : FILTER_ALL;
+    char chosen[60], name[40], folded[60];
+    genre_fold(film->filters[film->filter], chosen, sizeof(chosen));
+    for (int i = 0; data && i < data->work_count; ++i) {
+        const Work *work = &data->works[i];
+        series += work->kind == WORK_SERIES;
+        films += work->kind == WORK_FILM;
+        for (const char *at = work->genres; genre_next(&at, name, sizeof(name));) {
+            int g = 0;
+            genre_fold(name, folded, sizeof(folded));
+            while (g < count && strcmp(genres[g].folded, folded) != 0) ++g;
+            if (g == COUNT_OF(genres) || !folded[0]) continue;
+            if (g == count) {
+                strcpy(genres[g].name, name);
+                strcpy(genres[g].folded, folded);
+                genres[count++].count = 0;
+            }
+            ++genres[g].count;
+        }
+    }
+    film->filter_count = film->filter = 0;
+#define FILTER_ADD(what, label) (film->filter_kinds[film->filter_count] = what, snprintf(film->filters[film->filter_count++], sizeof(film->filters[0]), "%s", label))
+    FILTER_ADD(FILTER_ALL, "");
+    if (series && films) {
+        FILTER_ADD(FILTER_SERIES, "");
+        FILTER_ADD(FILTER_FILMS, "");
+    }
+    while (film->filter_count < FILM_FILTERS) {
+        int best = -1;
+        for (int g = 0; g < count; ++g)
+            if (genres[g].count && (best < 0 || genres[g].count > genres[best].count || (genres[g].count == genres[best].count && strcmp(genres[g].folded, genres[best].folded) < 0))) best = g;
+        if (best < 0) break;
+        FILTER_ADD(FILTER_GENRE, genres[best].name);
+        genres[best].count = 0;
+    }
+#undef FILTER_ADD
+    /* The choice stays while the library changes. */
+    for (int i = 0; i < film->filter_count; ++i) {
+        genre_fold(film->filters[i], folded, sizeof(folded));
+        if (film->filter_kinds[i] == kind && (kind != FILTER_GENRE || strcmp(folded, chosen) == 0)) film->filter = i;
+    }
+}
+
+/* Put on the wall what was chosen, and sort it. */
 static void film_filter(Shell *shell) {
     FilmUi *film = &shell->film;
     const Archive *data = film->data;
+    if (film_set_find(film, film->set) < 0) film->set = 0;
     film->grid_count = film->series = film->films = 0;
     for (int i = 0; data && film->grid && i < data->work_count; ++i) {
         const Work *work = &data->works[i];
-        film->grid[film->grid_count++] = i;
+        int cell = i;
+        if (film->set ? work->set != film->set : !film_matches(film, work, film->filter)) continue;
+        int set = film->set ? -1 : film_set_find(film, work->set);
+        if (set >= 0) {
+            cell = -1 - set;
+            bool there = false;
+            for (int j = 0; j < film->grid_count && !there; ++j) there = film->grid[j] == cell;
+            if (there) continue;
+        }
+        film->grid[film->grid_count++] = cell;
         film->series += work->kind == WORK_SERIES;
         film->films += work->kind == WORK_FILM;
     }
     film_sorting = data;
-    if (film->grid_count) qsort(film->grid, (size_t)film->grid_count, sizeof(int), film_name_compare);
+    film_sorting_sets = film->sets;
+    if (film->grid_count) qsort(film->grid, (size_t)film->grid_count, sizeof(int), film->set ? film_year_compare : film_name_compare);
+}
+
+/* Whoever comes back to the library later sees all of it. */
+static void film_wall_reset(Shell *shell) {
+    FilmUi *film = &shell->film;
+    if (!film->set && !film->filter) return;
+    film->set = 0;
+    film->filter = 0;
+    film_filter(shell);
 }
 
 static void film_seasons(Shell *shell) {
@@ -257,8 +413,14 @@ static void film_layout(Shell *shell) {
         add_row(shell, ROW_EMPTY, 1, 352, WIDE_H, 0);
         return;
     }
-    add_row(shell, ROW_HERO, 3, 246, 44, 0);
-    int y = 384;
+    /* One genre alone is no choice. */
+    bool filters = !film->set && film->filter_count > 2;
+    add_row(shell, ROW_HERO, 3, filters ? 230 : 246, 44, 0);
+    int y = filters ? 388 : 384;
+    if (filters) {
+        add_row(shell, ROW_FILTERS, film->filter_count, 300, 40, 0);
+        shell->columns[2] = film->filter;
+    }
     for (int first = 0; first < film->grid_count;) {
         int section = first < film->series ? film->series : first < film->series + film->films ? film->series + film->films : film->grid_count;
         bool posters = first < film->series + film->films;
@@ -315,6 +477,8 @@ static void film_show(Shell *shell) {
             ++film->recent_count;
         }
     }
+    film_sets(film);
+    film_filters(film);
     film_filter(shell);
     if (film->open) {
         film->work = -1;
@@ -386,7 +550,7 @@ static bool films_sync(Shell *shell) {
     uint64_t focused = 0;
     const Row *row = &shell->rows[shell->row];
     if (shell->page == PAGE_FILMS && !film->open && (row->kind == ROW_POSTERS || row->kind == ROW_GRID))
-        focused = film->data->works[film->grid[row->first + shell->columns[shell->row]]].key;
+        focused = film_cell_key(film, film->grid[row->first + shell->columns[shell->row]]);
     if (film->data != film->full) archive_free(film->data);
     archive_free(film->full);
     film->full = film->data = archive;
@@ -396,7 +560,7 @@ static bool films_sync(Shell *shell) {
         const Row *item = &shell->rows[i];
         if (item->kind != ROW_POSTERS && item->kind != ROW_GRID) continue;
         for (int c = 0; c < item->count; ++c)
-            if (film->data->works[film->grid[item->first + c]].key == focused) {
+            if (film_cell_key(film, film->grid[item->first + c]) == focused) {
                 shell->row = i;
                 shell->columns[i] = c;
                 focused = 0;
@@ -434,6 +598,7 @@ static void film_free(Shell *shell) {
     if (film->data != film->full) archive_free(film->data);
     archive_free(film->full);
     free(film->grid);
+    free(film->sets);
     memset(film, 0, sizeof(*film));
 }
 
@@ -583,6 +748,47 @@ static void film_poster(Shell *shell, int index, int file, float x, float y, int
     text(shell, FONT_SMALL, detail, x + w / 2.0f, y + h + 39 + 6 * focus, 0.5f, w - 4, theme.muted, 1);
 }
 
+/* A set of films: the poster of all, with the edges of others behind it, and how many there are. */
+static void film_set_poster(Shell *shell, const FilmSet *set, float x, float y, float focus) {
+    if (y > UI_HEIGHT + 30 || y + POSTER_H + 30 < 0) return;
+    const Work *work = &shell->film.data->works[set->first];
+    const int w = POSTER_W, h = POSTER_H;
+    float grow = 0.045f * focus, top = y - h * grow / 2;
+    PictureSlot *slot = film_picture(shell, catalog_key(set->poster, 0), PICTURE_POSTER, set->poster);
+    bool poster = slot && (slot->surface || !slot->done);
+    if (!poster) {
+        slot = film_picture(shell, work->key, PICTURE_POSTER, work->poster);
+        poster = slot && (slot->surface || !slot->done);
+    }
+    if (!poster) slot = film_frame(shell, work->first);
+    static const SDL_Color far = {84, 84, 96, 255}, near = {128, 128, 142, 255};
+    art_shape(&shell->art, SPRITE_PANEL, x + 20, top - 10, w - 40, 40, 10, far, far, 0, 1);
+    art_shape(&shell->art, SPRITE_PANEL, x + 10, top - 5, w - 20, 40, 12, near, near, 0, 1);
+    if (focus > 0.01f) art_shape(&shell->art, SPRITE_GLOW, x, y, w, h, 14, theme.glow, theme.glow, grow, focus);
+    SDL_Texture *card = film_texture(shell, slot, w, h, 14, !poster);
+    if (card) SDL_RenderCopyF(shell->renderer, card, NULL, &(SDL_FRect){x - w * grow / 2, top, w * (1 + grow), h * (1 + grow)});
+    else film_plate(shell, set->key, ICON_FILM, x, y, w, h, grow);
+    if (!card || !poster) paragraph(shell, FONT_BODY, set->name, x + 14, y + h - 64, w - 28, 2, white, 1);
+    if (focus > 0.01f) art_shape(&shell->art, SPRITE_RING, x, y, w, h, 14, white, white, grow, focus);
+    char value[32];
+    snprintf(value, sizeof(value), T("%d film"), set->count);
+    int width = (int)text_width(shell, FONT_SMALL, value) + 22;
+    static const SDL_Color dark = {20, 20, 24, 215};
+    art_shape(&shell->art, SPRITE_PANEL, x + (float)(w - width) - 10, y + 10, width, 28, 14, dark, dark, 0, 1);
+    text(shell, FONT_SMALL, value, x + w - 10 - width / 2.0f, y + 24, 0.5f, 0, white, 1);
+    text(shell, FONT_SMALL, set->name, x + w / 2.0f, y + h + 18 + 6 * focus, 0.5f, w - 4, focus > 0.5f ? theme.strong : theme.soft, 1);
+}
+
+static void film_set_heading(Shell *shell, float y) {
+    const FilmUi *film = &shell->film;
+    int at = film_set_find(film, film->set);
+    char count[32], value[200];
+    if (at < 0) return;
+    snprintf(count, sizeof(count), T("%d film"), film->sets[at].count);
+    snprintf(value, sizeof(value), "%s  ·  %s", film->sets[at].name, count);
+    heading(shell, value, y);
+}
+
 static int film_action(const Shell *shell, int column) {
     int actions[ACTION_COUNT], count = film_actions(shell, actions);
     return actions[column < count ? column : count - 1];
@@ -595,13 +801,38 @@ static bool film_seen(const Shell *shell) {
     return true;
 }
 
-static void draw_episode(Shell *shell, int r, float y) {
+/* How much taller the row of an episode gets under the focus, so that all of its summary can be read. */
+static int film_row_extra(const Shell *shell, int r) {
+    if (shell->page != PAGE_FILMS || r < 1 || r >= shell->row_count || shell->rows[r].kind != ROW_EPISODE) return 0;
+    const char *value = shell->film.data->files[shell->rows[r].first].overview;
+    int lines = 0;
+    while (*value && lines < EPISODE_LINES) {
+        value = line_end((Shell *)shell, FONT_SMALL, value, EPISODE_W);
+        while (*value == ' ') ++value;
+        ++lines;
+    }
+    return lines > 1 ? (int)((float)(lines - 1) * font_sizes[FONT_SMALL] * 1.4f + 0.5f) : 0;
+}
+
+/* The rows below make room while the focus moves from one episode to the next. */
+static float film_row_shift(const Shell *shell, int r, int extra, int old_extra) {
+    float shift = 0;
+    if (r > shell->row) shift += (float)extra * shell->focus_ease;
+    if (r > shell->old_row && shell->old_row != shell->row && shell->page_ease >= 1) shift += (float)old_extra * (1 - shell->focus_ease);
+    return shift;
+}
+
+static void draw_episode(Shell *shell, int r, float y, int extra) {
     const ArchiveFile *file = &shell->film.data->files[shell->rows[r].first];
-    if (y > UI_HEIGHT || y + EPISODE_H < 0) return;
+    if (y > UI_HEIGHT || y + EPISODE_H + (float)extra < 0) return;
     float focus = focus_of(shell, r, 0);
     bool bright = focus > 0.5f;
     SDL_Color color = bright ? ink : theme.strong, quiet = bright ? quiet_ink : theme.muted;
-    panel(shell, PAGE_X, y, PAGE_W, EPISODE_H, 16, focus, 0.006f, 0.55f + 0.45f * focus);
+    if (extra && focus > 0.01f) {
+        /* Two panels of a fixed size: one for each height in between would be drawn anew every time. */
+        if (focus < 0.99f) panel(shell, PAGE_X, y, PAGE_W, EPISODE_H, 16, 0, 0, 0.55f * (1 - focus));
+        panel(shell, PAGE_X, y, PAGE_W, EPISODE_H + extra, 16, 1, 0.006f * focus, focus);
+    } else panel(shell, PAGE_X, y, PAGE_W, EPISODE_H, 16, focus, 0.006f, 0.55f + 0.45f * focus);
     PictureSlot *slot = film_frame(shell, shell->rows[r].first);
     SDL_Texture *card = film_texture(shell, slot, 121, 68, 10, false);
     if (card) SDL_RenderCopyF(shell->renderer, card, NULL, &(SDL_FRect){PAGE_X + 9, y + 8, 121, 68});
@@ -621,7 +852,8 @@ static void draw_episode(Shell *shell, int r, float y) {
     } else if (slot && slot->header.duration > 0) format_span(slot->header.duration, length, sizeof(length));
     bool line = file->overview[0] || resume;
     text(shell, FONT_BODY, name, PAGE_X + 150, y + (line ? 28 : 42), 0, 760, color, 1);
-    if (file->overview[0]) text(shell, FONT_SMALL, file->overview, PAGE_X + 150, y + 56, 0, 800, quiet, 1);
+    int lines = 1 + (int)((float)extra * focus / (font_sizes[FONT_SMALL] * 1.4f) + 0.05f);
+    if (file->overview[0]) paragraph(shell, FONT_SMALL, file->overview, PAGE_X + 150, y + 56, EPISODE_W, lines, quiet, 1);
     else if (resume) progress(shell, PAGE_X + 150, y + 56, 400, resume->position / resume->duration, color);
     float x = PAGE_RIGHT - 24;
     x -= text(shell, FONT_SMALL, length, x, y + 42, 1, 0, quiet, 1) + 14;
@@ -691,6 +923,45 @@ static void draw_about(Shell *shell, const Work *work, float y) {
     }
 }
 
+/* Words in a line, of which one is chosen. Many of them slide along with it. */
+static void draw_strip(Shell *shell, int r, float y, const char (*labels)[40], int count, int part, bool plate) {
+    float widths[FILM_TABS], total = 0, x = PAGE_X;
+    for (int i = 0; i < count; ++i) {
+        widths[i] = text_width(shell, FONT_HEAD, labels[i]) + 36;
+        total += widths[i] + 8;
+        if (i < part) x -= widths[i] + 8;
+    }
+    x = total <= PAGE_W ? PAGE_X - 18 : fminf(PAGE_X - 18, fmaxf(x + 300, PAGE_RIGHT - total));
+    /* Over a picture the words need something dark behind them. */
+    static const SDL_Color dark = {14, 14, 18, 170};
+    if (plate) art_shape(&shell->art, SPRITE_PANEL, PAGE_X - 24, y - 4, (int)fminf(total + 4, PAGE_W + 48), 49, 24, dark, dark, 0, 1);
+    /* What does not fit ends inside the plate. The page may have a clip of its own by now. */
+    bool cut = plate && total > PAGE_W, clipped = SDL_RenderIsClipEnabled(shell->renderer);
+    SDL_Rect before, inside = {PAGE_X - 24, (int)y - 24, PAGE_W + 48, 92};
+    SDL_RenderGetClipRect(shell->renderer, &before);
+    if (cut && clipped) SDL_IntersectRect(&before, &inside, &inside);
+    if (cut) SDL_RenderSetClipRect(shell->renderer, &inside);
+    for (int i = 0; i < count; ++i) {
+        float focus = i == part ? focus_of(shell, r, i) : 0;
+        if (focus > 0.01f) panel(shell, x, y, (int)widths[i], 40, 20, focus, 0, focus);
+        text(shell, FONT_HEAD, labels[i], x + widths[i] / 2, y + 20, 0.5f, 0, focus > 0.5f ? ink : i == part ? theme.strong : plate ? theme.soft : theme.muted, 1);
+        if (i == part && focus <= 0.5f) fill(shell->renderer, (int)x + 18, (int)y + 39, (int)widths[i] - 36, 3, theme.strong);
+        x += widths[i] + 8;
+    }
+    if (cut) SDL_RenderSetClipRect(shell->renderer, clipped ? &before : NULL);
+}
+
+static void draw_filters(Shell *shell, int r, float y) {
+    const FilmUi *film = &shell->film;
+    char labels[FILM_FILTERS][40];
+    if (y + 44 < 0) return;
+    for (int i = 0; i < film->filter_count; ++i) {
+        int kind = film->filter_kinds[i];
+        snprintf(labels[i], sizeof(labels[i]), "%s", kind == FILTER_ALL ? T("Tümü") : kind == FILTER_SERIES ? T("Diziler") : kind == FILTER_FILMS ? T("Filmler") : film->filters[i]);
+    }
+    draw_strip(shell, r, y, labels, film->filter_count, film->filter, !theme_light);
+}
+
 static void draw_detail(Shell *shell) {
     FilmUi *film = &shell->film;
     const Work *work = &film->data->works[film->work];
@@ -722,11 +993,12 @@ static void draw_detail(Shell *shell) {
     int parts[FILM_TABS], count = film_parts(film, parts), part = film_part(film, parts, count);
     if (parts[part] == PART_CAST) draw_cast(shell, work, top + DETAIL_BODY);
     if (parts[part] == PART_ABOUT) draw_about(shell, work, top + DETAIL_BODY);
+    int extra = film_row_extra(shell, shell->row), old_extra = film_row_extra(shell, shell->old_row);
     for (int pass = 0; pass < 2; ++pass)
         for (int r = 1; r < shell->row_count; ++r) {
             if ((r == shell->row) != (pass == 1)) continue;
             const Row *row = &shell->rows[r];
-            float y = row->y - shell->scroll.value;
+            float y = row->y - shell->scroll.value + film_row_shift(shell, r, extra, old_extra);
             if (row->kind == ROW_ACTIONS) {
                 char label[80];
                 float x = PAGE_X;
@@ -735,31 +1007,19 @@ static void draw_detail(Shell *shell) {
                     x += action(shell, icon, label, x, y, r, i, fade) + 14;
                 }
             } else if (row->kind == ROW_SEASONS) {
-                float widths[FILM_TABS], total = 0, x = PAGE_X;
-                char labels[FILM_TABS][32];
+                char labels[FILM_TABS][40];
                 for (int i = 0; i < count; ++i) {
                     if (parts[i] >= 0) snprintf(labels[i], sizeof(labels[i]), T("%d. Sezon"), film->seasons[parts[i]]);
                     else snprintf(labels[i], sizeof(labels[i]), "%s", parts[i] == PART_CAST ? T("Oyuncular") : parts[i] == PART_SIMILAR ? T("Benzerleri") : parts[i] == PART_FILES ? T("Dosyalar") : T("Ayrıntılar"));
-                    widths[i] = text_width(shell, FONT_HEAD, labels[i]) + 36;
-                    total += widths[i] + 8;
-                    if (i < part) x -= widths[i] + 8;
                 }
-                /* Many seasons slide along with the chosen one. */
-                x = total <= PAGE_W ? PAGE_X - 18 : fminf(PAGE_X - 18, fmaxf(x + 300, PAGE_RIGHT - total));
-                for (int i = 0; i < count; ++i) {
-                    float focus = i == part ? focus_of(shell, r, i) : 0;
-                    if (focus > 0.01f) panel(shell, x, y, (int)widths[i], 40, 20, focus, 0, focus);
-                    text(shell, FONT_HEAD, labels[i], x + widths[i] / 2, y + 20, 0.5f, 0, focus > 0.5f ? ink : i == part ? theme.strong : theme.muted, 1);
-                    if (i == part && focus <= 0.5f) fill(shell->renderer, (int)x + 18, (int)y + 39, (int)widths[i] - 36, 3, theme.strong);
-                    x += widths[i] + 8;
-                }
+                draw_strip(shell, r, y, labels, count, part, false);
             } else if (row->kind == ROW_SIMILAR) {
                 for (int order = 0; order <= row->count; ++order) {
                     int i = order < row->count ? order : shell->columns[r];
                     if ((order < row->count) == (r == shell->row && i == shell->columns[r])) continue;
                     film_poster(shell, film->similar[i], -1, PAGE_X + (float)POSTER_STEP * i, y, POSTER_W, POSTER_H, focus_of(shell, r, i), 1);
                 }
-            } else if (row->kind == ROW_EPISODE) draw_episode(shell, r, y);
+            } else if (row->kind == ROW_EPISODE) draw_episode(shell, r, y, r == shell->row ? extra : r == shell->old_row ? old_extra : 0);
         }
 }
 
@@ -797,6 +1057,40 @@ static void film_close(Shell *shell) {
     shell->scroll = (Spring){film->from_scroll, 0};
     shell->page_changed = SDL_GetTicks64();
     motion_start(shell);
+}
+
+static void film_set_open(Shell *shell, int index) {
+    FilmUi *film = &shell->film;
+    film->set_row = shell->row;
+    film->set_column = shell->columns[shell->row];
+    film->set_scroll = shell->scroll.value;
+    film->set = film->sets[index].key;
+    film_filter(shell);
+    page_open(shell, PAGE_FILMS, 2);
+    shell->scroll = (Spring){scroll_target(shell), 0};
+    shell->page_changed = SDL_GetTicks64();
+}
+
+static void film_set_close(Shell *shell) {
+    FilmUi *film = &shell->film;
+    film->set = 0;
+    film_filter(shell);
+    page_open(shell, PAGE_FILMS, film->set_row);
+    if (film->set_column < shell->rows[shell->row].count) shell->columns[shell->row] = film->set_column;
+    shell->scroll = (Spring){film->set_scroll, 0};
+    shell->page_changed = SDL_GetTicks64();
+    motion_start(shell);
+}
+
+static void film_filter_choose(Shell *shell, int column) {
+    FilmUi *film = &shell->film;
+    film->filter = SDL_clamp(column, 0, film->filter_count - 1);
+    film_filter(shell);
+    layout(shell);
+    for (int i = 3; i < shell->row_count; ++i) shell->columns[i] = 0;
+    /* The top of the page follows, but everything together begins with the newest again. */
+    film->lead_key = film->filter && film->grid_count ? film->data->works[film_cell_work(film, film->grid[0])].key : 0;
+    film->lead_changed = SDL_GetTicks64();
 }
 
 /* Show another season or another part of the page. */
@@ -838,7 +1132,13 @@ static bool film_activate(Shell *shell) {
     const Work *work = film->open ? &film->data->works[film->work] : NULL;
     switch (row->kind) {
         case ROW_POSTERS:
-        case ROW_GRID: film_open(shell, film->grid[row->first + column]); return true;
+        case ROW_GRID: {
+            int cell = film->grid[row->first + column];
+            if (cell < 0) film_set_open(shell, -1 - cell);
+            else film_open(shell, cell);
+            return true;
+        }
+        case ROW_FILTERS: return shell->row + 1 < shell->row_count ? (focus_move(shell, shell->row + 1, 0), true) : false;
         case ROW_SIMILAR: film_open(shell, film->similar[column]); return true;
         case ROW_SEASONS: return shell->row + 1 < shell->row_count ? (focus_move(shell, shell->row + 1, 0), true) : false;
         case ROW_EPISODE: return film_play(shell, row->first, false);

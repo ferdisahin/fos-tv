@@ -205,8 +205,9 @@ static void tile_focus(Shell *shell, int index);
 /* Tell the threads and the pages what is installed and what the settings say. */
 static void apps_apply(Shell *shell) {
     AppHandle handle;
-    app_for(shell, APP_FILMS, &handle);
-    film_app_use(&shell->films, handle.id[0] ? &handle : NULL);
+    bool films = app_for(shell, APP_FILMS, &handle);
+    const AppFacts *facts = films ? app_find(&shell->store.installed, handle.id) : NULL;
+    film_app_use(&shell->films, films ? &handle : NULL, facts && (facts->abilities & APP_SETS));
     shell->store.subtitles = app_for(shell, APP_SUBTITLES, &handle);
     app_for(shell, APP_HISTORY, &handle);
     history_use(&shell->history, handle.id[0] ? &handle : NULL);

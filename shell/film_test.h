@@ -179,6 +179,90 @@ static void film_wait(Shell *shell, int works) {
     films_sync(shell);
 }
 
+/* Sets of films and genres, with a library that is only in memory. */
+static bool film_test_sets(Shell *shell) {
+    bool failed = false;
+    static const struct { const char *name, *genres; int year; uint64_t set; WorkKind kind; } works[] = {
+        {"Part Three", "Aksiyon, Gerilim", 2006, 7, WORK_FILM}, {"Alone", "Korku, Bilim-Kurgu", 2010, 0, WORK_FILM}, {"Part One", "Aksiyon", 1996, 7, WORK_FILM},
+        {"Only One", "Korku, Gerilim", 1979, 9, WORK_FILM}, {"Show", "Aksiyon & Bilim Kurgu", 2001, 0, WORK_SERIES}, {"Part Two", "Aksiyon", 2000, 7, WORK_FILM},
+        {"Clip", "", 0, 0, WORK_VIDEO}};
+    static const char *const long_text = "Uzun bir bölüm açıklaması, tek satıra sığmayacak kadar uzun olmalı ki odak gelince satır genişlesin ve hepsi okunabilsin. "
+        "Bunun için iki cümle daha yazıyoruz, böylece en az üç satır tutar. Ekip geri dönmenin bir yolunu ararken yeni bir işaret alır ve yola çıkar.";
+    const int count = COUNT_OF(works);
+    FilmUi *film = &shell->film;
+    Archive *data = calloc(1, sizeof(*data));
+    data->works = calloc((size_t)count, sizeof(Work));
+    data->files = calloc((size_t)count + 1, sizeof(ArchiveFile));
+    for (int i = 0; i < count; ++i) {
+        int first = data->file_count;
+        for (int e = 0; e < (works[i].kind == WORK_SERIES ? 2 : 1); ++e)
+            data->files[data->file_count++] = (ArchiveFile){"/none", "", works[i].kind == WORK_SERIES ? long_text : "", 1000 + (uint64_t)data->file_count, 0, i, works[i].kind == WORK_SERIES, works[i].kind == WORK_SERIES ? e + 1 : 0};
+        data->works[i] = (Work){.key = 500 + (uint64_t)i, .name = works[i].name, .other = "", .overview = "", .genres = works[i].genres, .source = "", .poster = "", .backdrop = "",
+            .director = "", .cast = "", .set = works[i].set, .set_name = works[i].set ? "Parts" : "", .set_poster = "", .kind = works[i].kind, .year = works[i].year, .first = first, .count = data->file_count - first};
+    }
+    data->work_count = count;
+    film->version = SDL_AtomicGet(&shell->films.version); /* Nothing from the thread of the test before. */
+    film->full = data;
+    film_show(shell);
+    page_open(shell, PAGE_FILMS, 1);
+    draw(shell, NULL);
+    /* One film of a set stays a film. */
+    FILM_CHECK(film->set_count == 1 && film->sets[0].count == 3 && film->grid_count == 5 && film->series == 1 && film->films == 3);
+    FILM_CHECK(film->grid[3] == -1 && film_cell_work(film, film->grid[3]) == 2);
+    /* Everything, series, films, and the genres by how often they occur. */
+    FILM_CHECK(film->filter_count == 7 && strcmp(film->filters[3], "Aksiyon") == 0 && strcmp(film->filters[4], "Bilim-Kurgu") == 0 && strcmp(film->filters[5], "Gerilim") == 0 && strcmp(film->filters[6], "Korku") == 0);
+    FILM_CHECK(shell->rows[2].kind == ROW_FILTERS && shell->rows[2].count == 7);
+    handle_key(shell, SDLK_DOWN);
+    for (int i = 0; i < 3; ++i) handle_key(shell, SDLK_RIGHT);
+    draw(shell, NULL);
+    FILM_CHECK(shell->row == 2 && film->filter == 3 && film->grid_count == 2 && film->series == 1 && film->films == 1);
+    /* Into the set, into a film, and back again. */
+    handle_key(shell, SDLK_DOWN);
+    handle_key(shell, SDLK_DOWN);
+    FILM_CHECK(focused_work(shell) == 2 && kids_wall(shell) < 0);
+    handle_key(shell, SDLK_RETURN);
+    draw(shell, NULL);
+    FILM_CHECK(film->set == 7 && !film->open && film->grid_count == 3 && film->grid[0] == 2 && film->grid[1] == 5 && film->grid[2] == 0 && shell->rows[shell->row].kind == ROW_POSTERS);
+    handle_key(shell, SDLK_RIGHT);
+    handle_key(shell, SDLK_RETURN);
+    draw(shell, NULL);
+    FILM_CHECK(film->open && film->work == 5);
+    handle_key(shell, SDLK_ESCAPE);
+    FILM_CHECK(!film->open && film->set == 7 && shell->columns[shell->row] == 1);
+    handle_key(shell, SDLK_ESCAPE);
+    draw(shell, NULL);
+    FILM_CHECK(shell->page == PAGE_FILMS && !film->set && film->filter == 3 && shell->row == 4 && shell->columns[2] == 3 && focused_work(shell) == 2);
+    /* The choice stays with new data, and ends when the page is left. */
+    film_show(shell);
+    FILM_CHECK(film->filter == 3 && film->grid_count == 2);
+    /* The focus makes room for the whole summary of an episode. */
+    film_open(shell, 4);
+    FILM_CHECK(shell->rows[3].kind == ROW_EPISODE && !film_row_extra(shell, 1));
+    shell->row = 3;
+    int extra = film_row_extra(shell, 3);
+    FILM_CHECK(extra > 20 && film_row_shift(shell, 3, extra, 0) == 0 && film_row_shift(shell, 4, extra, 0) > 0);
+    draw(shell, NULL);
+    handle_key(shell, SDLK_DOWN);
+    draw(shell, NULL);
+    handle_key(shell, SDLK_ESCAPE);
+    handle_key(shell, SDLK_ESCAPE);
+    FILM_CHECK(shell->page == PAGE_HOME && !film->filter && film->grid_count == 5);
+    /* A set in the file of another program, and a number from the app. */
+    WorkInfo info = {0};
+    FILM_CHECK(!info_set(&info));
+    strcpy(info.set_name, "Parts");
+    uint64_t named = info_set(&info);
+    info.set = 7;
+    FILM_CHECK(named && info_set(&info) != named);
+    info.tmdb = 5;
+    snprintf(info.language, sizeof(info.language), "%s", language_code_now());
+    FILM_CHECK(!info_stale(&info, WORK_FILM, 2));
+    info.set = 0;
+    FILM_CHECK(info_stale(&info, WORK_FILM, 2) && !info_stale(&info, WORK_FILM, 1) && !info_stale(&info, WORK_SERIES, 2));
+    film_free(shell);
+    return failed;
+}
+
 /* A small library in the media directory of core_test, without the web. */
 static bool film_test(Shell *shell, const char *directory) {
     bool failed = film_test_names();
@@ -200,7 +284,7 @@ static bool film_test(Shell *shell, const char *directory) {
         film_write(path, files[i]);
     }
     snprintf(path, sizeof(path), "%s/Bir.Film.2020.nfo", root);
-    film_write(path, "<movie><title>Özgün Ad</title><plot>Kısa özet.</plot><genre>Dram</genre><rating>7.25</rating></movie>");
+    film_write(path, "<movie><title>Özgün Ad</title><plot>Kısa özet.</plot><genre>Dram</genre><rating>7.25</rating><set>\n<name>Bir Dizi Film</name><overview>x</overview></set><actor><name>Y</name></actor></movie>");
     SDL_AtomicSet(&shell->films.web, 0);
     FILM_CHECK(films_start(&shell->films));
     film_wait(shell, 4);
@@ -209,6 +293,7 @@ static bool film_test(Shell *shell, const char *directory) {
     FILM_CHECK(film->series == 1 && film->films == 2 && film->grid_count == 4 && film->recent_count == 4);
     const Work *first = &film->data->works[film->grid[1]];
     FILM_CHECK(strcmp(first->name, "Bir Film") == 0 && strcmp(first->overview, "Kısa özet.") == 0 && strcmp(first->genres, "Dram") == 0 && first->looked);
+    FILM_CHECK(strcmp(first->set_name, "Bir Dizi Film") == 0 && first->set && !film->set_count);
 
     /* The home page has nothing but the bar and the tiles, however many films there are. */
     page_open(shell, PAGE_HOME, 1);
@@ -219,7 +304,8 @@ static bool film_test(Shell *shell, const char *directory) {
     /* Down the wall: buttons, series, films, other videos. */
     page_open(shell, PAGE_FILMS, 1);
     draw(shell, NULL);
-    FILM_CHECK(shell->row_count == 5 && shell->rows[2].kind == ROW_POSTERS && shell->rows[4].kind == ROW_GRID);
+    FILM_CHECK(shell->row_count == 6 && shell->rows[2].kind == ROW_FILTERS && shell->rows[3].kind == ROW_POSTERS && shell->rows[5].kind == ROW_GRID);
+    handle_key(shell, SDLK_DOWN);
     handle_key(shell, SDLK_DOWN);
     handle_key(shell, SDLK_RETURN);
     draw(shell, NULL);
@@ -252,7 +338,7 @@ static bool film_test(Shell *shell, const char *directory) {
     watched_set(&film->watched, film->data->files[start].key, false);
     shell->resume.count = 0;
     handle_key(shell, SDLK_ESCAPE);
-    FILM_CHECK(!film->open && shell->row == 2 && shell->page == PAGE_FILMS);
+    FILM_CHECK(!film->open && shell->row == 3 && shell->page == PAGE_FILMS);
 
     /* Search by the original name, without marks, and go into the page of the film and back. */
     find_open(shell);
@@ -297,6 +383,9 @@ static bool film_test(Shell *shell, const char *directory) {
         strcpy(info.other, "Dizi & <Ad>");
         strcpy(info.overview, "Bir özet.");
         strcpy(info.source, "Kaynak: Vikipedi");
+        strcpy(info.set_name, "Set & Co");
+        strcpy(info.set_poster, "https://example.org/s.jpg");
+        info.set = 87;
         EpisodeInfo *episode = info_episode(&info, 1, 2);
         strcpy(episode->name, "İkinci");
         snprintf(path, sizeof(path), "%s/Zor.Film.1999.mkv", root);
@@ -306,6 +395,7 @@ static bool film_test(Shell *shell, const char *directory) {
         kept_write(&shell->films, data, home, root, &info);
         local_info(data, home, root, &back);
         FILM_CHECK(back.kept && back.year == 2020 && strcmp(back.other, info.other) == 0 && strcmp(back.overview, info.overview) == 0);
+        FILM_CHECK(back.set == 87 && strcmp(back.set_name, "Set & Co") == 0 && strcmp(back.set_poster, info.set_poster) == 0);
         FILM_CHECK(strcmp(back.source, info.source) == 0 && back.episode_count == 1 && strcmp(back.episodes[0].name, "İkinci") == 0);
         info_free(&back);
         data->works[home].named = true;
@@ -350,6 +440,7 @@ static bool film_test(Shell *shell, const char *directory) {
 
     films_stop(&shell->films);
     film_free(shell);
+    failed = film_test_sets(shell) || failed;
     shell->page = PAGE_HOME;
     shell->row = HOME_ROW;
     layout(shell);

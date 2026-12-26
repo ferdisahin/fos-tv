@@ -25,7 +25,7 @@
 #define APP_LOGOS 64
 #define APP_LOGO 256 /* Longest side */
 
-typedef enum { APP_BROWSE = 1, APP_FILMS = 2, APP_SUBTITLES = 4, APP_CHECK = 8, APP_SCREEN = 16, APP_CAST = 32, APP_HISTORY = 64, APP_DISC = 128, APP_GAMES = 256 } AppAbility;
+typedef enum { APP_BROWSE = 1, APP_FILMS = 2, APP_SUBTITLES = 4, APP_CHECK = 8, APP_SCREEN = 16, APP_CAST = 32, APP_HISTORY = 64, APP_DISC = 128, APP_GAMES = 256, APP_SETS = 512 } AppAbility;
 
 typedef struct {
     char id[24];
@@ -215,7 +215,7 @@ static bool app_read(const char *data, AppFacts *app) {
     };
     static const struct { const char *name; AppAbility ability; } abilities[] = {
         {"browse", APP_BROWSE}, {"films", APP_FILMS}, {"subtitles", APP_SUBTITLES}, {"check", APP_CHECK}, {"screen", APP_SCREEN}, {"cast", APP_CAST},
-        {"history", APP_HISTORY}, {"disc", APP_DISC}, {"games", APP_GAMES},
+        {"history", APP_HISTORY}, {"disc", APP_DISC}, {"games", APP_GAMES}, {"sets", APP_SETS},
     };
     char value[40];
     memset(app, 0, sizeof(*app));

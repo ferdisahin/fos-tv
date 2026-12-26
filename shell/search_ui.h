@@ -350,7 +350,7 @@ static bool find_erase(Shell *shell) {
 
 /* True while letters go into the field. */
 static bool find_typing(const Shell *shell) {
-    return shell->page == PAGE_SEARCH && !shell->dialog.kind && !shell->who.open && !shell->player.active && !shell->setup && !shell->web.open && !shell->games.open && !shell->cast.open &&
+    return shell->page == PAGE_SEARCH && !shell->dialog.kind && !shell->who.open && !shell->quick.open && !shell->player.active && !shell->setup && !shell->web.open && !shell->games.open && !shell->cast.open &&
            !shell->listen.open && !shell->photo.open && !shell->saver;
 }
 

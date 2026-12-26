@@ -84,6 +84,10 @@ static void draw_apps(Shell *shell);
 static void draw_app(Shell *shell);
 static void draw_app_detail(Shell *shell);
 static void draw_detail(Shell *shell);
+static void draw_filters(Shell *shell, int r, float y);
+static void film_set_poster(Shell *shell, const FilmSet *set, float x, float y, float focus);
+static void film_set_heading(Shell *shell, float y);
+static int film_row_extra(const Shell *shell, int r);
 static void draw_subtitles(Shell *shell, bool raised);
 static void draw_panel(Shell *shell);
 static void draw_next(Shell *shell);
@@ -287,7 +291,7 @@ static void layout(Shell *shell) {
 
 static float scroll_target(const Shell *shell) {
     const Row *row = &shell->rows[shell->row];
-    int bottom = row->y + row->height + (row->kind == ROW_TILES ? 48 : 34);
+    int bottom = row->y + row->height + film_row_extra(shell, shell->row) + (row->kind == ROW_TILES ? 48 : 34);
     return bottom > UI_HEIGHT ? (float)(bottom - UI_HEIGHT) : 0;
 }
 
@@ -731,6 +735,10 @@ static void draw_scenic(Shell *shell) {
                         text(shell, FONT_HEAD, side ? "›" : "‹", middle, top + TILE_H / 2.0f - 2, 0.5f, 0, ink, 1);
                     }
                 }
+            } else if (row->kind == ROW_FILTERS) {
+                if (shell->dim.value < 0.4f) theme_use(false); /* This lies over the picture, too. */
+                draw_filters(shell, r, y);
+                theme_use(page_light(shell));
             } else if (row->kind == ROW_EMPTY) {
                 float focus = focus_of(shell, r, 0);
                 SDL_Color color = focus > 0.5f ? ink : theme.strong;
@@ -743,7 +751,9 @@ static void draw_scenic(Shell *shell) {
             } else {
                 const FilmUi *film = &shell->film;
                 if (y > UI_HEIGHT + 40 || y + row->height < 0) continue;
-                if (row->first == 0 && film->series) heading(shell, T("Diziler"), y - 24);
+                if (film->set) {
+                    if (row->first == 0) film_set_heading(shell, y - 24);
+                } else if (row->first == 0 && film->series) heading(shell, T("Diziler"), y - 24);
                 else if (row->first == film->series && film->films) heading(shell, T("Filmler"), y - 24);
                 else if (row->first == film->series + film->films) heading(shell, T("Videolar"), y - 24);
                 for (int order = 0; order <= row->count; ++order) {
@@ -752,7 +762,9 @@ static void draw_scenic(Shell *shell) {
                     if (order < row->count && r == shell->row && i == shell->columns[r]) continue;
                     if (order == row->count && r != shell->row) continue;
                     float x = PAGE_X + (float)POSTER_STEP * i, focus = focus_of(shell, r, i);
-                    if (row->kind == ROW_POSTERS) film_poster(shell, film->grid[row->first + i], -1, x, y, POSTER_W, POSTER_H, focus, 1);
+                    int cell = film->grid[row->first + i];
+                    if (cell < 0) film_set_poster(shell, &film->sets[-1 - cell], x, y, focus);
+                    else if (row->kind == ROW_POSTERS) film_poster(shell, film->grid[row->first + i], -1, x, y, POSTER_W, POSTER_H, focus, 1);
                     else film_card(shell, film->data->works[film->grid[row->first + i]].first, x, y, POSTER_W, VIDEO_H, focus);
                 }
             }

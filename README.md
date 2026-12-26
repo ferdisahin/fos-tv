@@ -6,7 +6,7 @@ I started FOS because I wanted a TV system that could run on inexpensive hardwar
 
 ![FOS TV home screen with its apps](docs/screenshots/fos-0.9.17-home.png)
 
-**Status:** an early development version. Finished images are on the [releases page](https://github.com/ferdisahin/fos-tv/releases). The source in this branch is version 0.9.17.
+**Status:** an early development version. Finished images are on the [releases page](https://github.com/ferdisahin/fos-tv/releases). The source in this branch is version 0.9.18.
 
 [What it does](#what-it-does) · [Install](#install) · [Pictures](#pictures) · [Documentation](#documentation) · [Known limits](#known-limits) · [Licence](#licence)
 
@@ -14,7 +14,7 @@ I started FOS because I wanted a TV system that could run on inexpensive hardwar
 
 | | |
 | --- | --- |
-| **Films and series** | A library from the device, USB drives and network folders (SMB), with posters, summaries, cast, seasons and episodes |
+| **Films and series** | A library from the device, USB drives and network folders (SMB), with posters, summaries, cast, genres, film series, seasons and episodes |
 | **Playback** | Up to 4K HEVC with HDR10, subtitles, a choice of sound language, 5.1 sound, skipping the intro, and going on where you stopped |
 | **Live TV** | About 1,800 free channels from 132 countries and your own M3U lists, with a programme guide, pause and recording |
 | **Discs** | Plays and copies DVD, Blu-ray, audio CD and ISO with the Player app. Protected discs are not opened |

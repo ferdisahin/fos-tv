@@ -47,7 +47,7 @@ static bool launch_key(Shell *shell, SDL_Keycode key) {
 /* Opening may take a moment, so it waits until a picture with the full plate has been shown. */
 static void launch_step(Shell *shell) {
     if (!shell->launch.waiting) return;
-    if (shell->player.active || shell->saver || shell->who.open || shell->setup || shell->dialog.kind) {
+    if (shell->player.active || shell->saver || shell->who.open || shell->quick.open || shell->setup || shell->dialog.kind) {
         shell->launch.waiting = false; /* Something else came in between. */
         shell->launch.at = 0;
     } else if (shell->launch.covers) {
@@ -95,7 +95,7 @@ static void launch_draw(Shell *shell) {
         float left = 1 - fminf(1, age / LAUNCH_GROW);
         grown = 1 - left * left * left;
         shell->launch.covers = left <= 0;
-    } else if (age >= LAUNCH_HOLD + LAUNCH_FADE || shell->player.active || shell->saver || shell->who.open) {
+    } else if (age >= LAUNCH_HOLD + LAUNCH_FADE || shell->player.active || shell->saver || shell->who.open || shell->quick.open) {
         shell->launch.at = 0;
         return;
     } else if (age > LAUNCH_HOLD) {

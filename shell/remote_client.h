@@ -120,6 +120,7 @@ static SDL_Keycode remote_keysym(uint32_t key) {
         case 0x2b: case 0x3d: case 0x1008ff13: return SDLK_VOLUMEUP;
         case 0x2d: case 0x1008ff11: return SDLK_VOLUMEDOWN;
         case 0x6d: case 0x4d: case 0x1008ff12: return SDLK_AUDIOMUTE;
+        case 0x1008ff2a: return SDLK_POWER;
         default: return SDLK_UNKNOWN;
     }
 }

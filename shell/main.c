@@ -11,7 +11,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
-#define FOS_VERSION "0.9.17"
+#define FOS_VERSION "0.9.18"
 
 #include "languages.h"
 #include "system.h"
@@ -74,6 +74,7 @@
 #define MARGIN_LIMIT 5
 #define GRID_SIMILAR 6
 #define FILM_TABS (FILM_SEASONS + 4)
+#define FILM_FILTERS 27 /* Everything, series, films and the genres. */
 #define TILE_LIMIT (APP_LIMIT + 6)
 #define TILE_HOLD_MS 550
 #define REMOTE_WAIT_MS 90000
@@ -89,7 +90,7 @@ typedef enum {
     ROW_NAV, ROW_HERO, ROW_TILES, ROW_GRID, ROW_EMPTY, ROW_LIST, ROW_SETTINGS, ROW_TV,
     ROW_POSTERS, ROW_ACTIONS, ROW_SEASONS, ROW_EPISODE, ROW_SIMILAR, ROW_CARDS, ROW_APP_SEARCH, ROW_SHELF, ROW_SHEET, ROW_APP_WAIT,
     ROW_LETTERS, ROW_FOUND, ROW_PAST,
-    ROW_PHOTO_SHOW, ROW_ALBUMS, ROW_PHOTOS, ROW_NO_PHOTOS
+    ROW_FILTERS, ROW_PHOTO_SHOW, ROW_ALBUMS, ROW_PHOTOS, ROW_NO_PHOTOS
 } RowKind;
 
 typedef struct {
@@ -113,16 +114,35 @@ typedef struct {
     Uint64 asked;
 } PictureSlot;
 
+/* Films that belong together, such as all parts of a story. They share one place on the wall. */
+typedef struct {
+    uint64_t key;
+    const char *name;
+    const char *poster;
+    int first; /* The oldest one. */
+    int count;
+} FilmSet;
+
 /* What the film pages show, and the subtitles of the video that is playing. */
 typedef struct {
     Archive *full; /* Everything there is. */
     Archive *data; /* The same, or only what a child may see. */
     int version;
     bool ready;
-    int *grid; /* Works on the wall: series, then films, then other videos. */
+    int *grid; /* Works on the wall: series, then films, then other videos. A set is -1 minus its number. */
     int grid_count;
     int series;
     int films;
+    FilmSet *sets;
+    int set_count;
+    uint64_t set; /* The set that is open, or 0. */
+    int set_row;
+    int set_column;
+    float set_scroll;
+    char filters[FILM_FILTERS][40]; /* The first three are fixed, then come the genres. */
+    int filter_kinds[FILM_FILTERS];
+    int filter_count;
+    int filter;
     int recent[12];
     int recent_count;
     int continued[RESUME_LIMIT];
@@ -759,6 +779,13 @@ typedef struct {
     Uint64 wait_until;
 } WhoUi;
 
+/* The panel of the power key, see quick.h. */
+typedef struct {
+    bool open;
+    int at, old;
+    Uint64 opened, changed, closed; /* The last one while it fades, or 0. */
+} QuickUi;
+
 /* Radio and music */
 typedef struct {
     Player player;
@@ -822,6 +849,7 @@ typedef struct {
     GamesUi games;
     ListenUi listen;
     WhoUi who;
+    QuickUi quick;
     Updates updates;
     Intros intros;
     Weather weather;
@@ -971,6 +999,7 @@ static void app_leave(Shell *shell);
 static void tile_move_end(Shell *shell, bool keep);
 
 static bool kids_page(const Shell *shell, int page);
+static void film_wall_reset(Shell *shell);
 static void music_open(Shell *shell);
 static void music_forget(MusicUi *music);
 
@@ -1000,6 +1029,7 @@ static void page_open(Shell *shell, int page, int row) {
         shell->item_scroll = (Spring){0, 0};
     }
     if (changed) shell->page_changed = SDL_GetTicks64();
+    if (changed) film_wall_reset(shell);
     if (page == PAGE_SEARCH) find_shown(shell);
     if (is_library_page(page)) library_open(&shell->library, LIBRARY_ALL);
     if (page == PAGE_MUSIC) music_open(shell);
@@ -1110,6 +1140,7 @@ static void playback_start(Shell *shell, const char *path, const char *title, bo
 #include "phone_ui.h"
 #include "about_ui.h"
 #include "profile_ui.h"
+#include "quick.h"
 #include "history_ui.h"
 
 
@@ -1129,6 +1160,7 @@ static void draw_screen(Shell *shell) {
     else draw_page(shell);
     if (!shell->saver) {
         if (!shell->who.open && !shell->player.active && !shell->setup && !shell->web.open && !shell->games.open && !shell->cast.width && !shell->photo.open && !shell->disc.open) draw_edges(shell);
+        if (shell->quick.open || shell->quick.closed) draw_quick(shell);
         if (shell->dialog.kind) draw_dialog(shell);
         if (cast_chip(shell) && !shell->who.open) draw_cast_chip(shell);
         draw_notice(shell);
@@ -1160,7 +1192,7 @@ static void layer_draw(Shell *shell) {
     shell->layering = false;
     SDL_SetRenderTarget(renderer, NULL);
     bool subtitle = shell->film.choice >= 0 && shell->film.shown[0];
-    if (!shell->layer_controls && !cast_chip(shell) && !subtitle && !shell->film.panel && !shell->film.intro_shown && !shell->who.open && !shell->dialog.kind && !shell->notice[0]) screen_layer_hide();
+    if (!shell->layer_controls && !cast_chip(shell) && !subtitle && !shell->film.panel && !shell->film.intro_shown && !shell->who.open && !shell->quick.open && !shell->dialog.kind && !shell->notice[0]) screen_layer_hide();
     else screen_layer_show(renderer, shell->layer);
 }
 
@@ -1527,17 +1559,16 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
     if (key == SDLK_AC_BACK) key = SDLK_ESCAPE;
     if (key == SDLK_APPLICATION) key = SDLK_MENU;
     if (key == SDLK_POWER || key == SDLK_SLEEP) {
-        if (shell->player.active) playback_stop(shell);
-        dialog_confirm(shell, SET_POWEROFF, T("Cihaz kapatılsın mı?"), shell->tv.record.thread ? T("Süren kayıt burada biter.") : "", T("Kapat"));
+        quick_power(shell);
         return true;
     }
-    if (shell->dialog.kind && (!shell->player.active || shell->who.open || shell->dialog.id == SET_SUBTITLE_WAIT || shell->dialog.id == SET_SUBTITLE_PICK ||
+    if (shell->dialog.kind && (!shell->player.active || shell->who.open || shell->quick.open || shell->dialog.id == SET_SUBTITLE_WAIT || shell->dialog.id == SET_SUBTITLE_PICK ||
         shell->dialog.id == SET_LIVE_RECORD || shell->dialog.id == SET_LIVE_RECORD_END)) {
         bool typing = shell->dialog.kind == DIALOG_KEYBOARD || shell->dialog.kind == DIALOG_FORM;
         if (typing || (key != SDLK_HOME && key != SDLK_AC_HOME)) return dialog_key(shell, key);
         dialog_key(shell, SDLK_ESCAPE);
     }
-    if (shell->player.active && shell->film.panel && !shell->who.open && !shell->tv.playing && key != SDLK_HOME && key != SDLK_AC_HOME &&
+    if (shell->player.active && shell->film.panel && !shell->who.open && !shell->quick.open && !shell->tv.playing && key != SDLK_HOME && key != SDLK_AC_HOME &&
         key != SDLK_VOLUMEUP && key != SDLK_VOLUMEDOWN && key != SDLK_AUDIOMUTE) return panel_key(shell, key);
     if (key == SDLK_VOLUMEUP || key == SDLK_VOLUMEDOWN || key == SDLK_AUDIOMUTE ||
         key == SDLK_PLUS || key == SDLK_EQUALS || key == SDLK_MINUS || key == SDLK_m) {
@@ -1560,6 +1591,8 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
     }
     if (shell->setup && !shell->player.active) return setup_key(shell, key);
     if (shell->who.open) return who_key(shell, key);
+    if (shell->quick.open && key != SDLK_HOME && key != SDLK_AC_HOME) return quick_key(shell, key);
+    quick_close(shell);
     if (launch_key(shell, key)) return true;
     if (key == SDLK_HOME || key == SDLK_AC_HOME) {
         if (shell->player.active) playback_stop(shell);
@@ -1648,6 +1681,10 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
             film_close(shell);
             return true;
         }
+        if (shell->page == PAGE_FILMS && shell->film.set) {
+            film_set_close(shell);
+            return true;
+        }
         if (shell->page != PAGE_HOME) page_open(shell, PAGE_HOME, 1);
         else if (shell->row != HOME_ROW) focus_move(shell, HOME_ROW, shell->columns[HOME_ROW]);
         else return false;
@@ -1689,6 +1726,7 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
         focus_move(shell, down, row_group(shell->rows[down].kind) && row_group(kind) == row_group(shell->rows[down].kind) ? column : shell->columns[down]);
     } else return false;
     if (kind == ROW_SEASONS && shell->rows[shell->row].kind == ROW_SEASONS) film_tab_choose(shell, shell->columns[shell->row]);
+    if (kind == ROW_FILTERS && shell->rows[shell->row].kind == ROW_FILTERS) film_filter_choose(shell, shell->columns[shell->row]);
     return true;
 }
 
@@ -1699,6 +1737,12 @@ static bool handle_key(Shell *shell, SDL_Keycode key) {
 static bool hold_key(Shell *shell, SDL_Event *event) {
     StoreUi *store = &shell->store;
     bool down = event->type == SDL_KEYDOWN;
+    SDL_Keycode sym = event->key.keysym.sym;
+    if ((sym == SDLK_POWER || sym == SDLK_SLEEP) && (!down || event->key.repeat)) return true;
+    if (shell->quick.open && shell->dialog.kind != DIALOG_KEYBOARD) {
+        store->held = 0;
+        return !down || (event->key.repeat && is_enter(sym));
+    }
     if (games_event(shell, event)) return true;
     if (shell->who.open) {
         store->held = 0;

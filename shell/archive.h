@@ -50,6 +50,9 @@ typedef struct {
     const char *backdrop; /* The address of a wide picture, or empty. */
     const char *director; /* Or who created the series. */
     const char *cast; /* "name|address|name|address|…" */
+    const char *set_name; /* The films that belong together, or empty. */
+    const char *set_poster;
+    uint64_t set; /* The same for all films of the set, or 0. */
     char rating[8];
     int tmdb;
     WorkKind kind;
@@ -110,6 +113,9 @@ typedef struct {
     char cast[2400];
     char rating[8];
     int tmdb; /* Number of the work for the film app, -1 when it does not know it, 0 when not asked. */
+    int set; /* Number of the set of films there, -1 for none, 0 when not asked. */
+    char set_name[120];
+    char set_poster[300];
     EpisodeInfo *episodes;
     int episode_count;
     /* While looking up only: */
@@ -148,7 +154,8 @@ typedef struct {
     SDL_atomic_t web;
     SDL_atomic_t music_web, music_faces; /* The same for music, and whether photos of artists are wanted. */
     AppHandle app;           /* The app that knows films, such as TMDB. */
-    SDL_atomic_t app_on;
+    bool app_sets;           /* It also knows which films belong together. */
+    SDL_atomic_t app_on;     /* 0, 1, or 2 when it knows that. */
     SDL_atomic_t app_refused; /* The service did not accept the key. */
     uint64_t repainted[PICTURE_QUEUE]; /* Works with a new poster. */
     int repainted_count;
@@ -280,6 +287,9 @@ static bool info_load(uint64_t key, WorkInfo *info) {
         else if (strcmp(line, "when") == 0) info->when = atoll(value);
         else if (strcmp(line, "year") == 0) info->year = atoi(value);
         else if (strcmp(line, "tmdb") == 0) info->tmdb = atoi(value);
+        else if (strcmp(line, "set") == 0) info->set = atoi(value);
+        FIELD("setname", info->set_name);
+        FIELD("setposter", info->set_poster);
         FIELD("language", info->language);
         FIELD("other", info->other);
         FIELD("overview", info->overview);
@@ -315,9 +325,10 @@ static bool info_save(uint64_t key, const WorkInfo *info) {
         free(text);
         return false;
     }
-    used += (size_t)snprintf(text, size, "stamp\t%016llx\nweb\t%d\nfound\t%d\nwhen\t%lld\nlanguage\t%s\nyear\t%d\nother\t%s\noverview\t%s\ngenres\t%s\nsource\t%s\nposter\t%s\nrating\t%s\ntmdb\t%d\nbackdrop\t%s\ndirector\t%s\ncast\t%s\n",
+    used += (size_t)snprintf(text, size, "stamp\t%016llx\nweb\t%d\nfound\t%d\nwhen\t%lld\nlanguage\t%s\nyear\t%d\nother\t%s\noverview\t%s\ngenres\t%s\nsource\t%s\nposter\t%s\nrating\t%s\ntmdb\t%d\nbackdrop\t%s\ndirector\t%s\ncast\t%s\nset\t%d\nsetname\t%s\nsetposter\t%s\n",
         (unsigned long long)info->stamp, info->web ? 2 : 0, info->found, info->when, info->language, info->year, info->other, info->overview,
-        info->genres, info->source, info->poster, info->rating, info->tmdb, info->backdrop, info->director, info->cast);
+        info->genres, info->source, info->poster, info->rating, info->tmdb, info->backdrop, info->director, info->cast,
+        info->set, info->set_name, info->set_poster);
     for (int i = 0; i < info->episode_count && used < size; ++i)
         used += (size_t)snprintf(text + used, size - used, "episode\t%d %d %s\t%s\n", info->episodes[i].season, info->episodes[i].episode,
                                  info->episodes[i].name, info->episodes[i].overview);
@@ -502,6 +513,16 @@ static int scan_expect(Scan *scan, const Scan *memory) {
     return added;
 }
 
+/* The number of a set from the app counts, or else the name that the viewer gave it. */
+static uint64_t info_set(const WorkInfo *info) {
+    char folded[160], identity[180];
+    if (!info->set_name[0]) return 0;
+    text_fold(info->set_name, folded, sizeof(folded));
+    if (info->set > 0) snprintf(identity, sizeof(identity), "set/%d", info->set);
+    else snprintf(identity, sizeof(identity), "set/%s", folded);
+    return live_hash(identity);
+}
+
 static Archive *archive_build(const Scan *scan) {
     Archive *archive = calloc(1, sizeof(*archive));
     if (!archive) return NULL;
@@ -543,6 +564,9 @@ static Archive *archive_build(const Scan *scan) {
             work->backdrop = archive_keep(archive, info.backdrop);
             work->director = archive_keep(archive, info.director);
             work->cast = archive_keep(archive, info.cast);
+            work->set = work->kind == WORK_FILM ? info_set(&info) : 0;
+            work->set_name = archive_keep(archive, info.set_name);
+            work->set_poster = archive_keep(archive, info.set_poster);
             memcpy(work->rating, info.rating, sizeof(work->rating));
             work->tmdb = info.tmdb > 0 ? info.tmdb : 0;
             work->stamp = 1469598103934665603ull;
@@ -638,6 +662,11 @@ static bool nfo_read(const char *path, const Work *work, WorkInfo *info) {
     xml_text(data, "fosdirector", info->director, sizeof(info->director));
     xml_text(data, "foscast", info->cast, sizeof(info->cast));
     if (xml_text(data, "fostmdb", text, sizeof(text))) info->tmdb = atoi(text);
+    /* Kodi writes <set><name>…</name></set>, older files only <set>…</set>. */
+    const char *set = strstr(data, "<set>"), *set_end = set ? strstr(set, "</set>") : NULL, *set_name = set ? strstr(set, "<name>") : NULL;
+    if (set_end) xml_text(set, set_name && set_name < set_end ? "name" : "set", info->set_name, sizeof(info->set_name));
+    if (xml_text(data, "fosset", text, sizeof(text))) info->set = atoi(text);
+    if (xml_text(data, "fossetposter", text, sizeof(info->set_poster)) && live_web(text)) strcpy(info->set_poster, text);
     if (xml_text(data, "foswhen", text, sizeof(text)) && atoll(text) > 0) info->when = atoll(text);
     if (!xml_text(data, "foslanguage", info->language, sizeof(info->language))) strcpy(info->language, "tr");
     const char *at = data;
@@ -756,6 +785,10 @@ static void kept_write(Films *films, const Archive *archive, int index, const ch
     xml_put(file, "foswhen", value);
     snprintf(value, sizeof(value), "%d", info->tmdb);
     if (info->tmdb) xml_put(file, "fostmdb", value);
+    if (info->set_name[0]) xml_put(file, "set", info->set_name);
+    snprintf(value, sizeof(value), "%d", info->set);
+    if (info->set) xml_put(file, "fosset", value);
+    if (info->set_poster[0]) xml_put(file, "fossetposter", info->set_poster);
     if (info->backdrop[0]) xml_put(file, "fosbackdrop", info->backdrop);
     if (info->director[0]) xml_put(file, "fosdirector", info->director);
     if (info->cast[0]) xml_put(file, "foscast", info->cast);
@@ -1038,14 +1071,14 @@ static void films_photos(Films *films, Gallery *found) {
     SDL_AtomicAdd(&films->version, 1);
 }
 
-/* Details that are looked up again: in another language, not yet asked at TMDB, or older than its terms allow. */
+/* Details that are looked up again: in another language, not yet asked at TMDB or not for the set, or older than its terms allow. */
 static bool info_old(const WorkInfo *info) {
     long long now = (long long)time(NULL);
     return now > 1700000000 && strstr(info->source, "TMDB") && now - info->when > FILM_APP_AGE; /* Unless the clock is not set yet. */
 }
 
-static bool info_stale(const WorkInfo *info, bool tmdb) {
-    return strcmp(info->language, language_code_now()) != 0 || (tmdb && !info->tmdb) || info_old(info);
+static bool info_stale(const WorkInfo *info, WorkKind kind, int app) {
+    return strcmp(info->language, language_code_now()) != 0 || (app && !info->tmdb) || (app == 2 && kind == WORK_FILM && info->tmdb > 0 && !info->set) || info_old(info);
 }
 
 /* A new poster: forget the picture that was made from the old one. */
@@ -1061,12 +1094,12 @@ static void work_repaint(Films *films, uint64_t key) {
     SDL_UnlockMutex(films->mutex);
 }
 
-static bool info_wanted(const Work *work, bool web, bool tmdb) {
+static bool info_wanted(const Work *work, bool web, int app) {
     WorkInfo info;
     bool known = info_load(work->key, &info) && info.stamp == work->stamp;
     bool eligible = web && work->kind != WORK_VIDEO;
     long long age = (long long)time(NULL) - info.when;
-    if (known && eligible) known = info.web && !info_stale(&info, tmdb) &&
+    if (known && eligible) known = info.web && !info_stale(&info, work->kind, app) &&
                                    (info.found || (!info.dated && age >= 0 && age < ARCHIVE_WEB_AGE));
     info_free(&info);
     return !known;
@@ -1168,7 +1201,7 @@ static int archive_thread(void *context) {
                 local_info(own, next, scan.root, &info);
                 info.web = online && work->kind != WORK_VIDEO;
                 /* Details in another language are only given up for new ones. */
-                bool again = info.web && info.kept && info_stale(&info, tmdb);
+                bool again = info.web && info.kept && info_stale(&info, work->kind, tmdb);
                 if (again) {
                     old = info;
                     memset(&info, 0, sizeof(info));
@@ -1200,8 +1233,13 @@ static int archive_thread(void *context) {
                 if (old.found && old.overview[0] && (!reached || !info_old(&old)) && (!reached || (again && !info.overview[0]))) {
                     /* Not found in this language is an answer too, which is not asked for again. */
                     if (reached) snprintf(old.language, sizeof(old.language), "%s", language_code_now());
-                    info_free(&info);
                     int asked = reached ? info.tmdb : old.tmdb;
+                    if (reached && info.set) {
+                        old.set = info.set;
+                        strcpy(old.set_name, info.set_name);
+                        strcpy(old.set_poster, info.set_poster);
+                    }
+                    info_free(&info);
                     info = old;
                     info.web = true;
                     info.tmdb = asked;

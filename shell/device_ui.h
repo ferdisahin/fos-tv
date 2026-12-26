@@ -300,7 +300,7 @@ static void update_report(Shell *shell) {
 static bool update_tell(Shell *shell) {
     char told[24], message[160];
     if (!shell->updates_new[0] || !shell->options.news || strcmp(shell->updates_new, shell->updates_told) == 0) return false;
-    if (shell->player.active || shell->dialog.kind || shell->setup || shell->saver || shell->who.open || profile_child || shell->web.open || shell->games.open || shell->cast.open ||
+    if (shell->player.active || shell->dialog.kind || shell->setup || shell->saver || shell->who.open || shell->quick.open || profile_child || shell->web.open || shell->games.open || shell->cast.open ||
         shell->photo.open || shell->notice[0]) return false;
     snprintf(shell->updates_told, sizeof(shell->updates_told), "%s", shell->updates_new);
     if ((settings_text("update_told", told, sizeof(told)) && strcmp(told, shell->updates_new) == 0) ||

@@ -493,7 +493,7 @@ static void games_accept(Shell *shell, const Dialog *done) {
 
 /* The game gets the buttons and the time. */
 static bool game_live(const Shell *shell) {
-    return shell->games.running && !shell->dialog.kind && !shell->saver && !shell->who.open && !shell->player.active;
+    return shell->games.running && !shell->dialog.kind && !shell->saver && !shell->who.open && !shell->quick.open && !shell->player.active;
 }
 
 static int game_remote_button(SDL_Keycode key) {

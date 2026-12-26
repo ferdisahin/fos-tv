@@ -9,6 +9,8 @@ static void who_test_type(Shell *shell, const char *digits) {
     for (; *digits; ++digits) handle_key(shell, SDLK_0 + (*digits - '0'));
 }
 
+#include "quick_test.h"
+
 static bool profile_test(Shell *shell) {
     bool failed = false;
     WhoUi *who = &shell->who;
@@ -134,6 +136,8 @@ static bool profile_test(Shell *shell) {
     who->wait_until = 0;
     who_test_type(shell, "2580");
     WHO_CHECK(!shell->dialog.kind && !who->open && !profile_child && settings_profile == 0 && film->data == film->full);
+
+    if (quick_test(shell)) failed = true;
 
     /* Allow a film on the wall, and look again. */
     kids_turn(shell, true, allowed);

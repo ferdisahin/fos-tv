@@ -37,7 +37,7 @@ How the parts of FOS TV work, and what they send over the internet. Menu names a
 | Menu or Info during playback | Subtitles, sound language and volume |
 | Fast forward/rewind | Seek by 30 seconds |
 | Next | Next episode |
-| Power | Turn off, after a question |
+| Power | Control panel: turn off, sleep timer, network, Bluetooth, theme and profiles |
 | M | Mute/unmute |
 | Up/down or Page Up/Page Down on a live channel | Next/previous channel |
 | Left/right on a live channel | 10 seconds back/on |
@@ -58,6 +58,9 @@ How the parts of FOS TV work, and what they send over the internet. Menu names a
 
 - A film archive built from local, USB and network videos, with posters, summaries, search, and series sorted into seasons and episodes.
 - A page for each film with its director, cast and similar titles from your library.
+- Films of one series, such as a trilogy, share one poster with their number. OK opens them in the order of their years. This needs the TMDB app from 1.1.0, or a `<set>` in your own `.nfo` file. A series with only one film in your library stays a normal film.
+- A strip above the posters for series, films and the genres that your library has.
+- The whole summary of an episode when the focus is on it.
 - Film summaries in the language of the interface, where Wikipedia has them, and otherwise in English or Turkish.
 - USB drives shown with their own names, a message when they come and go, and a safe way to remove them.
 
@@ -135,7 +138,7 @@ The picture is limited to 1080 lines on HDMI and 720 on the remote display, and 
 
 - Up to six profiles, each with its own history, favourites and home screen. A child profile only shows the films, channels and apps that an adult allowed, and leaving it needs a PIN.
 
-Profiles are added under *Settings > Profiles*. With more than one, FOS TV asks who is watching when it starts, and the round sign in the bar at the top switches later. What was watched before belongs to the first profile. Films, network folders, apps and their keys, and the data of the browser are shared by all.
+Profiles are added under *Settings > Profiles*. With more than one, FOS TV asks who is watching when it starts, and the round sign in the bar at the top or the panel of the power key switches later. What was watched before belongs to the first profile. Films, network folders, apps and their keys, and the data of the browser are shared by all.
 
 A child profile starts empty. In your own profile, hold OK on a film or series in the library (or press Menu), or use the button on its page; in live TV press right on a channel. Photos, music and each app are allowed in the settings. An app is not filtered inside, so allowing the browser opens the whole internet. All child profiles share one list. There are no settings, files or store in a child profile, and phones can still show their screen with FOS Cast.
 
@@ -159,6 +162,7 @@ The PIN has four digits and is stored as a salted hash. It is asked for when goi
 
 ## System
 
+- A control panel on the power key, also over a film: turn off (Power, then OK), restart, sleep timer, network, Bluetooth, theme, screen saver, search, settings and the profiles.
 - A complete settings section: network, Bluetooth, sound, display, general, storage, system and power.
 - A dark and a light look, or both by the time of day. Films and their pages stay dark.
 - Automatic, light, and standard performance modes with persistent settings.

@@ -42,7 +42,7 @@ static int focused_work(const Shell *shell) {
     const Row *row = &shell->rows[shell->row];
     int column = shell->columns[shell->row];
     if (column >= row->count) return -1;
-    if (row->kind == ROW_POSTERS || row->kind == ROW_GRID) return film->grid[row->first + column];
+    if (row->kind == ROW_POSTERS || row->kind == ROW_GRID) return film_cell_work(film, film->grid[row->first + column]);
     return -1;
 }
 

@@ -15,7 +15,7 @@ The program runs under a user of its own, without any rights, and with limits fo
 | `name`, `summary`, `notice` | A text, or an object with `tr`, `en`, `de` and `zh` |
 | `icon`, `colors` | `radio`, `film`, `music`, `tv`, `subtitles`, `server`, `globe`, `star`, `play`, `cast`, `disc` or `game`, and two colours for the tile. Without a `logo`, FOS TV 0.9.9 and later show dull colours brighter |
 | `logo` | Made by `make-app.py` from a `logo.png` beside `app.json` (up to 256 pixels, transparent). Without it the icon is shown |
-| `abilities` | `browse` (pages), `films` (details of films), `subtitles`, `check` (try the settings), `screen` (draws its own pictures, see below), `cast` (receives the screen of another device), `history` (records what was watched in an account), `disc` (reads DVDs, Blu-ray discs and the like), `games` (runs games, see below) |
+| `abilities` | `browse` (pages), `films` (details of films), `sets` (together with `films`: the answer about a film may have `"set": {"id", "name", "poster"}`, the series it belongs to; used from FOS TV 0.9.18, ignored before), `subtitles`, `check` (try the settings), `screen` (draws its own pictures, see below), `cast` (receives the screen of another device), `history` (records what was watched in an account), `disc` (reads DVDs, Blu-ray discs and the like), `games` (runs games, see below) |
 | `settings` | Up to four fields with `id`, `name`, `hint`, `secret`, `required` and `limit` |
 
 ## Questions
@@ -72,6 +72,8 @@ An app with the ability `screen`, such as the [browser](https://github.com/ferdi
 The program sees nothing but that image, a private folder at `/data`, the graphics processor and the video decoder. It has its own user, processes and temporary files, and reaches neither the files of the device nor the remote control, the screen or the sound output. It does have the network. It hands over finished pictures and sound through sockets, and FOS puts its menus above them. `sdk/fos_screen.h` describes the packets. The words that FOS and the program exchange belong to one app each: the ability `screen` to the browser, `cast` to [FOS Cast](https://github.com/ferdisahin/fos-app-cast), and `games` to the [Game Center](https://github.com/ferdisahin/fos-app-games). For Android and Windows, FOS makes the Wi-Fi Direct connection itself (`shell/direct.h`), because an app has no access to the Wi-Fi, and tells the app the address of the device. Another app of this kind needs some work in the interface as well.
 
 Pictures can be RGB, or the YUV pictures of the video decoder as they are (`YU12`, `NV12`). `ScreenColors` after the planes tells their matrix and range.
+
+An app for a single site names it in `app.json` as `address`, with `http` or `https`. FOS then opens it at once in full screen, without the first page, the address and the menu of the browser, and passes the arrow keys, OK, Back and the media keys on as `SCREEN_KEY`. The app ends itself when the viewer leaves the site.
 
 A package can have up to 400 MB. It is stored on the data partition and removed completely with the app.
 

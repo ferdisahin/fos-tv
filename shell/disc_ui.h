@@ -414,7 +414,7 @@ static bool disc_tick(Shell *shell) {
     if (disc->open && !disc->image && disc->page != DISC_PAGE_JOB && (gone || disc->discs != before)) disc_show(shell, DISC_PAGE_ASK);
     if (disc->discs == before || profile_child) return redraw || disc->open;
     /* A disc was put in. */
-    bool busy = shell->player.active || shell->setup || shell->web.open || shell->games.open || shell->cast.open || shell->who.open || shell->dialog.kind || shell->photo.open || disc_busy(disc);
+    bool busy = shell->player.active || shell->setup || shell->web.open || shell->games.open || shell->cast.open || shell->who.open || shell->quick.open || shell->dialog.kind || shell->photo.open || disc_busy(disc);
     if (disc->open) return true;
     if (busy || now < DISC_SETTLED) {
         if (disc->state == DRIVE_READY && !shell->setup) notice(shell, T("Disk hazır. Seçenekler Player uygulamasında."));

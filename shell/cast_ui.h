@@ -146,6 +146,7 @@ static bool cast_turn(Shell *shell) {
         games_close(shell);
         listen_stop(shell);
         if (shell->dialog.kind) dialog_close(shell);
+        shell->quick.open = false;
         shell->saver = false;
         shell->last_input = now;
         cast->open = cast->guest = true;
